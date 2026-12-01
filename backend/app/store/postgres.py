@@ -17,6 +17,8 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    NEVER_SENT_EXPIRED_CODE,
+    NEVER_SENT_MAX_AGE_MINUTES,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -1342,13 +1344,29 @@ class PostgresIngestStore:
         # re-claimed. That threshold is two orders of magnitude above send_template's 20s timeout,
         # so a genuinely in-flight row (claimed moments ago, fresh updated_at) can NEVER collide
         # with this reclaim; only rows truly abandoned by a dead invocation are recovered.
+        #
+        # Age ceiling backstop (NEVER_SENT_MAX_AGE_MINUTES): FIRST expire any queued/processing row
+        # older than the ceiling (by created_at) to 'failed'/'never_sent_expired' WITHOUT sending,
+        # then claim — so a message that sat un-sent for over an hour can never be resurfaced and
+        # delivered stale/duplicate by a later drain. The claim WHERE also carries the same
+        # created_at guard (defence-in-depth: it holds even if the expiry UPDATE is ever removed).
+        # The interval minutes come from a trusted int constant, not user input.
+        max_age = f"interval '{NEVER_SENT_MAX_AGE_MINUTES} minutes'"
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                await conn.execute(
+                    "UPDATE outbound_messages"
+                    " SET state = 'failed', last_error_code = $1, updated_at = now()"
+                    " WHERE state IN ('queued', 'processing')"
+                    f"   AND created_at < now() - {max_age}",
+                    NEVER_SENT_EXPIRED_CODE,
+                )
                 rows = await conn.fetch(
                     "WITH claimed AS ("
                     " SELECT id FROM outbound_messages"
-                    " WHERE state = 'queued'"
-                    " OR (state = 'processing' AND updated_at < now() - interval '10 minutes')"
+                    " WHERE (state = 'queued'"
+                    " OR (state = 'processing' AND updated_at < now() - interval '10 minutes'))"
+                    f"   AND created_at >= now() - {max_age}"
                     " ORDER BY created_at"
                     " LIMIT $1"
                     " FOR UPDATE SKIP LOCKED"
@@ -1538,6 +1556,20 @@ class PostgresIngestStore:
                 max_attempts,
             )
         return str(row["state"]) if row else "failed"
+
+    async def fail_outbound_if_processing(self, id: int, code: str) -> None:
+        # Terminal 'processing' -> 'failed' write for the inline send path, guarded on the current
+        # state in the WHERE clause so it is a strict no-op on any non-'processing' row. The guard
+        # makes it safe to race against the shielded 'sent' write: if that write already landed
+        # (state = 'sent'), this UPDATE matches 0 rows and never clobbers it. It NEVER requeues —
+        # Meta may already have accepted the message, so an auto-resend would duplicate it.
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE outbound_messages SET state = 'failed', last_error_code = $2,"
+                " updated_at = now() WHERE id = $1 AND state = 'processing'",
+                id,
+                code,
+            )
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None:
         async with self._pool.acquire() as conn:

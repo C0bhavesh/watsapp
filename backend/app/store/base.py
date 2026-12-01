@@ -6,6 +6,13 @@ from typing import Protocol
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.shopify.models import Customer, Fulfillment, Order
 
+# A queued/processing outbound row older than this (by created_at) is NEVER sent: a claim run
+# expires it to state='failed' / last_error_code=NEVER_SENT_EXPIRED_CODE instead of claiming it, so
+# a message that sat un-sent for over an hour can never be resurfaced and delivered stale or
+# duplicate by a later drain. Two orders of magnitude above any legitimate inline/cron send window.
+NEVER_SENT_MAX_AGE_MINUTES = 60
+NEVER_SENT_EXPIRED_CODE = "never_sent_expired"
+
 
 class ConfigRepo(Protocol):
     async def get(self, key: str) -> str | None: ...
@@ -299,6 +306,14 @@ class IngestStore(Protocol):
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None: ...
 
     async def bump_outbound_attempt(self, id: int, code: str, max_attempts: int = 5) -> str: ...
+
+    # Terminal failure write for the inline send path (jobs.outbox_drain.send_inline_outbound):
+    # flips a row 'processing' -> 'failed' with last_error_code=code, but ONLY if it is still
+    # 'processing'. A strict no-op on any other state, so a Meta-accepted send already marked 'sent'
+    # (by the shielded terminal write) is never clobbered, and this NEVER requeues ('queued') —
+    # Meta may already have accepted the message, so an auto-resend would duplicate it. Used on a
+    # timeout/exception/cancellation after the claim; idempotent under retries.
+    async def fail_outbound_if_processing(self, id: int, code: str) -> None: ...
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None: ...
 

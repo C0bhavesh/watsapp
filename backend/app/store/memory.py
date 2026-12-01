@@ -13,6 +13,8 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    NEVER_SENT_EXPIRED_CODE,
+    NEVER_SENT_MAX_AGE_MINUTES,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -63,6 +65,10 @@ def _fulfillment_update_wins(existing: Fulfillment, incoming: Fulfillment) -> bo
 # (mirrors the Postgres claim's `interval '10 minutes'`). There is no real concurrency in the
 # in-memory store, but the staleness semantics must not regress behind Postgres's.
 _PROCESSING_STALE = timedelta(minutes=10)
+
+# Age ceiling (by created_at) past which a queued/processing row is expired to 'failed' instead of
+# claimed — mirrors the Postgres claim's `interval '60 minutes'`. See NEVER_SENT_MAX_AGE_MINUTES.
+_NEVER_SENT_MAX_AGE = timedelta(minutes=NEVER_SENT_MAX_AGE_MINUTES)
 
 # Cap on the reminder sweep, mirroring the Postgres query's LIMIT. Bounds a single tick's work on
 # the shared pool (matches the sibling capped reads: find_mappings_by_phone LIMIT 20, mirror LIMIT
@@ -816,9 +822,24 @@ class InMemoryIngestStore:
         # staleness threshold — mirroring the Postgres predicate so this store does not regress
         # behind it (a stranded 'processing' row would otherwise be lost forever).
         now = datetime.now(UTC)
+        # Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than the
+        # never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
+        # sending, so a future claim run can never resurface and deliver an ancient message.
+        for meta in self._outbound_meta.values():
+            if (
+                meta.state in ("queued", "processing")
+                and now - meta.created_at >= _NEVER_SENT_MAX_AGE
+            ):
+                meta.state = "failed"
+                meta.last_error_code = NEVER_SENT_EXPIRED_CODE
+                meta.updated_at = now
         claims: list[OutboundClaim] = []
         for key, draft in self.outbound.items():
             meta = self._outbound_meta[key]
+            # Never claim a row past the age ceiling (the expiry loop above already flipped it to
+            # 'failed'; this guard keeps the invariant explicit, mirroring the Postgres predicate).
+            if now - meta.created_at >= _NEVER_SENT_MAX_AGE:
+                continue
             is_stale_processing = (
                 meta.state == "processing" and now - meta.updated_at >= _PROCESSING_STALE
             )
@@ -941,6 +962,16 @@ class InMemoryIngestStore:
         # mirrors the Postgres bump's explicit ELSE 'queued'.
         meta.state = "queued"
         return "queued"
+
+    async def fail_outbound_if_processing(self, id: int, code: str) -> None:
+        # Terminal 'processing' -> 'failed' write, guarded on the current state so it is a strict
+        # no-op on any non-'processing' row (an already-'sent'/undeliverable/queued row is never
+        # clobbered). Mirrors the Postgres `WHERE id = $1 AND state = 'processing'` guard.
+        meta = self._meta_by_id(id)
+        if meta is not None and meta.state == "processing":
+            meta.state = "failed"
+            meta.last_error_code = code
+            meta.updated_at = datetime.now(UTC)
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None:
         self._mapping_status[order_gid] = status

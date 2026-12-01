@@ -208,6 +208,78 @@ async def test_reconcile_claim_reclaims_stale_reconciling_row() -> None:
     assert await store.orders_awaiting_cancel_reconcile() == [gid]  # stale -> reclaimed
 
 
+def test_never_sent_max_age_constant_is_60_minutes() -> None:
+    from app.store.base import NEVER_SENT_MAX_AGE_MINUTES
+
+    assert NEVER_SENT_MAX_AGE_MINUTES == 60
+
+
+async def test_claim_expires_ancient_queued_row_without_sending() -> None:
+    # Age ceiling backstop: a 'queued' row older than the never-sent ceiling (by created_at) must
+    # NEVER be claimed/sent — a drain run expires it to 'failed'/'never_sent_expired' so an ancient
+    # message can never be resurfaced and delivered stale.
+    from app.store.base import NEVER_SENT_MAX_AGE_MINUTES
+
+    store = InMemoryIngestStore()
+    await _seed(store, 1)
+    key = "order_created:gid://shopify/Order/1"
+    meta = store._outbound_meta[key]
+    meta.created_at = datetime.now(UTC) - timedelta(minutes=NEVER_SENT_MAX_AGE_MINUTES + 1)
+
+    claims = await store.claim_queued_outbound()
+
+    assert claims == []
+    assert meta.state == "failed"
+    assert meta.last_error_code == "never_sent_expired"
+
+
+async def test_claim_expires_ancient_processing_row_not_reclaim() -> None:
+    # An abandoned 'processing' row older than the ceiling is likewise expired, NOT reclaimed —
+    # stale-processing reclaim (10-minute threshold) must not resurrect an hour-old send.
+    from app.store.base import NEVER_SENT_MAX_AGE_MINUTES
+
+    store = InMemoryIngestStore()
+    await _seed(store, 1)
+    key = "order_created:gid://shopify/Order/1"
+    claim = (await store.claim_queued_outbound())[0]
+    assert claim.dedupe_key == key
+    meta = store._outbound_meta[key]
+    meta.created_at = datetime.now(UTC) - timedelta(minutes=NEVER_SENT_MAX_AGE_MINUTES + 1)
+    meta.updated_at = datetime.now(UTC) - timedelta(minutes=15)
+
+    claims = await store.claim_queued_outbound()
+
+    assert claims == []
+    assert meta.state == "failed"
+    assert meta.last_error_code == "never_sent_expired"
+
+
+async def test_fail_outbound_if_processing_only_acts_on_processing() -> None:
+    # The inline terminal-failure write: it flips a 'processing' row to 'failed' with the given
+    # code, but is a strict no-op on any other state — so a Meta-accepted send already marked 'sent'
+    # can never be clobbered to 'failed', and a 'queued' row is never terminally killed.
+    store = InMemoryIngestStore()
+    await _seed(store, 2)
+    k1 = "order_created:gid://shopify/Order/1"
+    k2 = "order_created:gid://shopify/Order/2"
+    id1 = store._outbound_meta[k1].id
+    id2 = store._outbound_meta[k2].id
+
+    await store.claim_outbound_by_id(id1)  # k1 -> processing
+    await store.fail_outbound_if_processing(id1, "inline_timeout")
+    assert store._outbound_meta[k1].state == "failed"
+    assert store._outbound_meta[k1].last_error_code == "inline_timeout"
+
+    # k2 is still 'queued' -> no-op.
+    await store.fail_outbound_if_processing(id2, "inline_timeout")
+    assert store._outbound_meta[k2].state == "queued"
+
+    # An already-'sent' row is never clobbered.
+    await store.mark_outbound_sent(id2, "w")
+    await store.fail_outbound_if_processing(id2, "inline_error")
+    assert store._outbound_meta[k2].state == "sent"
+
+
 async def test_record_order_action_persists() -> None:
     store = InMemoryIngestStore()
     await store.record_order_action(

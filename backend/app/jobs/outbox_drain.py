@@ -28,6 +28,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+import httpx
+
 from app.admin.controls import AdminControls, load_controls
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_sender import SendResult, WhatsAppSendError, send_template
@@ -65,17 +67,23 @@ _DEDUPE_PREFIXES = (
 # reclaimed by claim_queued_outbound's staleness predicate.
 _CLAIM_LIMIT = 5
 
-# Short, path-specific timeout for the INLINE order-confirmation send (send_inline_outbound),
+# Short, path-specific OVERALL BUDGET for the INLINE order-confirmation send (send_inline_outbound),
 # which runs synchronously inside the Shopify orders/create webhook request BEFORE the ack. It is
 # deliberately far below send_template's 20s default (used by the cron drain, which has no ack
 # constraint): the whole webhook handler — DB writes + this bounded send + overhead — must stay
 # safely under Shopify's <5s ack requirement even in the worst case (a slow/unresponsive Meta
-# endpoint). Enforced as a REAL total-elapsed bound via asyncio.wait_for around the whole send (a
-# bare-float httpx timeout only caps each connect/read/write op, not the total, so a slow-but-not-
-# hung endpoint could still exceed the budget). A send that does not finish in this window is cut
-# off; its row is left recoverable by the backstop drain (bumped to queued on a retryable failure,
-# or reclaimed from stale 'processing' by claim_queued_outbound's staleness predicate on timeout).
+# endpoint). This budget bounds ONLY the Meta HTTP send (via asyncio.wait_for inside
+# send_one_outbound); the terminal DB writes (mark sent + mapping status) run OUTSIDE it and are
+# shielded, so a Meta-accepted send always records its wamid even if the DB write overruns the
+# budget. On a genuine hang past the budget the row is written TERMINAL 'failed'/'inline_timeout'
+# (NOT requeued — Meta may already have accepted it, so a resend would duplicate).
 _INLINE_SEND_TIMEOUT_SECONDS = 3.0
+
+# The httpx per-operation timeout is set to this fraction of the overall wait_for budget, i.e.
+# STRICTLY smaller than it, so a slow-but-responding Meta surfaces as a typed WhatsAppSendError
+# (httpx read timeout) and flows through the normal send-error handling, instead of racing the
+# wait_for backstop — which exists only for a genuinely hung connection httpx cannot cut itself.
+_INLINE_HTTP_TIMEOUT_RATIO = 0.8
 
 # Meta send-error codes that mean "will never be delivered" (recipient not reachable / not on
 # WhatsApp / re-engagement outside the window) — terminal, do NOT retry. These are the provider's
@@ -202,12 +210,27 @@ OUTCOME_FAILED = "failed"
 OUTCOME_RETRY = "retry"
 
 
+async def _mark_sent(c: Container, row: OutboundClaim, gid: str, wamid: str | None) -> None:
+    """Terminal success write: mark the row sent (with wamid) and, for the order-confirmation
+    family only, advance the mapping status. Shielded by the caller so a Meta-accepted send always
+    records its wamid even under cancellation/timeout pressure from the surrounding request."""
+    await c.ingest.mark_outbound_sent(row.id, wamid)
+    # Only the order-confirmation family (original push + its 1-hour reminder) has anything to do
+    # with order_mappings' confirm/cancel state machine. A fulfillment notification's `gid` here is
+    # a FULFILLMENT gid, not an order gid -- writing it into order_mappings would be wrong even if
+    # it happened to not error, so this is gated on the dedupe_key's own prefix family, not on
+    # `gid`'s mere presence.
+    if row.dedupe_key.startswith(_ORDER_CONFIRMATION_DEDUPE_PREFIXES):
+        await c.ingest.set_mapping_status(gid, "template_sent")
+
+
 async def send_one_outbound(
     c: Container,
     cfg: WhatsAppConfig,
     controls: AdminControls,
     row: OutboundClaim,
     timeout: float | None = None,
+    overall_timeout: float | None = None,
 ) -> str:
     """Run the full per-row send state machine for ONE claimed outbound row; return its outcome.
 
@@ -219,13 +242,20 @@ async def send_one_outbound(
     error ``bump_outbound_attempt``, which moves the row ``processing -> queued`` (or ``failed`` at
     the attempt cap) so a LATER cron run can re-claim it — it is never left stuck in ``processing``.
 
-    ``timeout`` overrides the WhatsApp call's per-request timeout. When None (the cron-drain path)
-    ``send_template``'s own generous default (20s) applies — a cron invocation has no <5s ack
-    constraint. The inline order-confirmation send (``send_inline_outbound``) passes a SHORT
+    ``timeout`` overrides the WhatsApp call's per-request (httpx) timeout. When None (the cron-drain
+    path) ``send_template``'s own generous default (20s) applies — a cron invocation has no <5s ack
+    constraint. The inline order-confirmation send (``send_inline_outbound``) passes a SHORT httpx
     timeout so the Shopify webhook it runs inside stays well under Shopify's <5s ack budget.
 
-    Never raises ``WhatsAppSendError`` — a transport error is logged and the row bumped for a future
-    retry. Nothing here mutates a Shopify order; the outbox only SENDS.
+    ``overall_timeout`` (set only by the inline path) bounds ONLY the Meta HTTP send via
+    ``asyncio.wait_for`` — NOT the terminal DB writes, which run outside it and are shielded, so a
+    Meta-accepted send always reaches ``mark_outbound_sent``. When set, a hung send raises
+    ``TimeoutError`` and a transport error re-raises ``WhatsAppSendError``, both propagating to
+    ``send_inline_outbound`` which records the row TERMINAL 'failed' (never requeued — Meta may
+    already have accepted). When None (cron path) there is no wait_for and a transport error is
+    bumped for a future retry, exactly as before.
+
+    Nothing here mutates a Shopify order; the outbox only SENDS.
     """
     gid = _gid_from_dedupe_key(row.dedupe_key)
     if gid is None:
@@ -260,17 +290,25 @@ async def send_one_outbound(
     body_params = payload.body_params
     async def _send(header_image_url: str | None) -> SendResult:
         # Only pass `timeout` when the caller supplied one, so the default (cron) path keeps
-        # send_template's own 20s default untouched — the inline path passes a short timeout.
+        # send_template's own 20s default untouched — the inline path passes a short httpx timeout.
         if timeout is None:
-            return await send_template(
+            coro = send_template(
                 c.http, cfg, row.phone_e164, payload.template, payload.language,
                 body_params, button_payloads=buttons, header_image_url=header_image_url,
             )
-        return await send_template(
-            c.http, cfg, row.phone_e164, payload.template, payload.language,
-            body_params, button_payloads=buttons, header_image_url=header_image_url,
-            timeout=timeout,
-        )
+        else:
+            coro = send_template(
+                c.http, cfg, row.phone_e164, payload.template, payload.language,
+                body_params, button_payloads=buttons, header_image_url=header_image_url,
+                timeout=timeout,
+            )
+        # Inline path only: bound the HTTP send with a REAL total-elapsed wait_for, so a connection
+        # that hangs past the budget (beyond what the smaller httpx per-op timeout catches) cannot
+        # hold the Shopify ack. This wraps ONLY the send — the terminal DB writes below run outside
+        # it. A wait_for timeout raises TimeoutError, propagated to send_inline_outbound.
+        if overall_timeout is not None:
+            return await asyncio.wait_for(coro, overall_timeout)
+        return await coro
 
     try:
         result = await _send(payload.image_url)
@@ -292,22 +330,23 @@ async def send_one_outbound(
             )
             result = await _send(None)
     except WhatsAppSendError:
-        # Transport/timeout failure: retryable. Bump and move on — never abort the drain.
-        # The exception text (an httpx network error) carries no secret, but is not logged
-        # to keep the drain output clean; the row id is enough to trace.
+        # Inline path: a transport error / httpx timeout is an AMBIGUOUS-acceptance case (Meta may
+        # have received the request but we never read its response), so it must NOT be requeued.
+        # Re-raise so send_inline_outbound records the row TERMINAL 'failed' instead of bumping.
+        if overall_timeout is not None:
+            raise
+        # Cron path: retryable. Bump and move on — never abort the drain. The exception text (an
+        # httpx network error) carries no secret, but is not logged to keep the drain output clean;
+        # the row id is enough to trace.
         logger.warning("outbox drain: transport error sending row %s (retry queued)", row.id)
         await c.ingest.bump_outbound_attempt(row.id, "transport_error")
         return OUTCOME_RETRY
 
     if result.ok:
-        await c.ingest.mark_outbound_sent(row.id, result.wamid)
-        # Only the order-confirmation family (original push + its 1-hour reminder) has anything to
-        # do with order_mappings' confirm/cancel state machine. A fulfillment notification's `gid`
-        # here is a FULFILLMENT gid, not an order gid -- writing it into order_mappings would be
-        # wrong even if it happened to not error, so this is gated on the dedupe_key's own prefix
-        # family, not on `gid`'s mere presence.
-        if row.dedupe_key.startswith(_ORDER_CONFIRMATION_DEDUPE_PREFIXES):
-            await c.ingest.set_mapping_status(gid, "template_sent")
+        # The terminal success write runs OUTSIDE the wait_for (which bounded only the HTTP send)
+        # and is shielded, so a Meta-accepted send always records its wamid + mapping status even
+        # if the surrounding request is cancelled or the DB write overruns the inline budget.
+        await asyncio.shield(_mark_sent(c, row, gid, result.wamid))
         return OUTCOME_SENT
 
     code = _meta_error_code(result.error)
@@ -349,36 +388,58 @@ async def run_outbox_drain(c: Container) -> dict[str, object]:
     }
 
 
+def _inline_failure_code(exc: BaseException) -> str:
+    """Classify a post-claim failure for last_error_code: 'inline_timeout' for a hung/timed-out
+    send (the wait_for backstop or an httpx read/connect timeout), 'inline_error' for anything
+    else. Both are TERMINAL and never requeued — Meta may already have accepted the message."""
+    if isinstance(exc, TimeoutError):  # asyncio.wait_for backstop (asyncio.TimeoutError alias)
+        return "inline_timeout"
+    if isinstance(exc, WhatsAppSendError) and isinstance(exc.__cause__, httpx.TimeoutException):
+        return "inline_timeout"
+    return "inline_error"
+
+
 async def send_inline_outbound(
     c: Container, outbound_id: int | None, timeout: float = _INLINE_SEND_TIMEOUT_SECONDS,
 ) -> str | None:
-    """Send the JUST-QUEUED row inline, bounded by ``timeout`` (defaults to
-    ``_INLINE_SEND_TIMEOUT_SECONDS``, the order-confirmation call site's existing behavior,
-    unchanged for any caller that doesn't pass an override).
+    """Send the JUST-QUEUED row inline within the OVERALL budget ``timeout`` (defaults to
+    ``_INLINE_SEND_TIMEOUT_SECONDS``; a caller may pass a smaller budget, e.g. the fulfillment
+    notification path). ``timeout`` is the wait_for budget bounding the Meta HTTP send; the httpx
+    per-op timeout handed to the sender is a STRICTLY smaller fraction of it
+    (``_INLINE_HTTP_TIMEOUT_RATIO``), so a slow-but-responding Meta surfaces as a typed send error
+    before the wait_for backstop fires.
 
     Owner-directed reversal (ADR-001 amendment, 2026-08-15): the external scheduler that drove
     the outbox drain stopped working, so the primary confirmation send now happens inline in the
     Shopify ``orders/create`` webhook request — a genuine ``await`` before the ack, NOT a
     ``BackgroundTask``/``create_task`` (which do not reliably run after the response on Vercel's
-    Python runtime). Shopify's ack is therefore legitimately delayed by the send, so the WhatsApp
-    call is bounded by ``_INLINE_SEND_TIMEOUT_SECONDS`` to keep the handler under the <5s budget.
+    Python runtime). Shopify's ack is therefore legitimately delayed by the send, bounded by the
+    budget to keep the handler under the <5s ack requirement.
 
     Concurrency safety: this operates ONLY on the single row ``ingest_order_created`` just wrote
     (``outbound_id``). It claims exactly that row by id (``queued -> processing``, the same atomic
     discipline as ``claim_queued_outbound``), so the still-available backstop
     ``/internal/jobs/outbox_drain`` can never also claim and double-send it. If the row is already
     claimed (a drain raced it) or not queued, ``claim_outbound_by_id`` returns None and nothing is
-    sent. A retryable failure/timeout leaves the row re-claimable by that drain for a later retry.
+    sent.
+
+    Terminal-state invariant (owner decision, 2026-12-01): after a successful claim NO exit path
+    may leave the row in 'processing'. On a Meta-accepted send the shielded terminal write marks it
+    'sent'; on a timeout/exception after the claim this records it TERMINAL 'failed' with
+    last_error_code 'inline_timeout' (hung/timed-out send) or 'inline_error' (other) — NEVER
+    requeued, since Meta may already have accepted the message and a resend would duplicate it. A
+    genuine Meta error RESPONSE (a 5xx, not a timeout/exception) still flows through
+    ``send_one_outbound``'s unchanged bump/undeliverable branches.
 
     Mirrors ``run_outbox_drain``'s guards: ``send_mode == 'off'`` leaves the row queued and sends
     nothing; the ``send_mode`` kill switch is otherwise enforced per-row inside
     ``send_one_outbound`` (``send_decision`` -> shadow/allowlist-miss suppress with zero Meta
-    calls). Returns the per-row outcome, or None when nothing was attempted (no fresh row /
-    ``off`` / unconfigured / lost claim).
+    calls). Returns the per-row outcome (``OUTCOME_FAILED`` on a timeout/exception after the claim),
+    or None when nothing was attempted (no fresh row / ``off`` / unconfigured / lost claim).
 
-    NEVER raises: an inline-send failure must never block the webhook's 200 ack to Shopify.
-    ``send_one_outbound`` already swallows transport + Meta errors; this outer guard additionally
-    catches any unexpected error in loading controls/config or claiming the row.
+    Re-raises ``asyncio.CancelledError`` after a shielded best-effort terminal 'failed' write —
+    cancellation must never be swallowed. Any other failure is handled in-place and never blocks
+    the webhook's 200 ack to Shopify.
     """
     if outbound_id is None:
         return None
@@ -393,17 +454,37 @@ async def send_inline_outbound(
         claim = await c.ingest.claim_outbound_by_id(outbound_id)
         if claim is None:
             return None
-        # asyncio.wait_for gives a REAL total-elapsed bound, independent of how httpx internally
-        # splits connect/read/write timeouts — a slow-but-not-hung Meta endpoint can never hold
-        # the ack past the budget. A timeout raises TimeoutError, caught below like any other
-        # failure (row stays recoverable for the backstop drain; never propagates past the ack).
-        return await asyncio.wait_for(
-            send_one_outbound(c, cfg, controls, claim, timeout=timeout),
-            timeout=timeout,
-        )
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
+        # Pre-claim setup failure (controls / config / the atomic claim itself). No row is in
+        # 'processing' yet — claim_outbound_by_id is atomic, so it either returns a claimed row or
+        # leaves the row untouched — so there is nothing to mark terminal. Swallow so a signed
+        # webhook still 200-acks, exactly as before (never 500 a signed delivery).
         logger.warning(
-            "inline outbox send failed for row %s: %s (ack unaffected)",
+            "inline outbox send setup failed for row %s: %s (ack unaffected)",
             outbound_id, type(exc).__name__,
         )
         return None
+    http_timeout = timeout * _INLINE_HTTP_TIMEOUT_RATIO
+    try:
+        return await send_one_outbound(
+            c, cfg, controls, claim, timeout=http_timeout, overall_timeout=timeout,
+        )
+    except asyncio.CancelledError:
+        # The surrounding request task was cancelled (client disconnect / platform reclaim). Do a
+        # SHIELDED best-effort terminal 'failed' write (a no-op if the shielded 'sent' write already
+        # landed), then re-raise — never swallow cancellation.
+        await asyncio.shield(c.ingest.fail_outbound_if_processing(claim.id, "inline_error"))
+        raise
+    except Exception as exc:
+        # Timeout or any other post-claim error: write the row TERMINAL 'failed' (shielded, and a
+        # no-op if a 'sent' write already landed) — NEVER requeue. The error type name carries no
+        # secret; the row id + code are enough to trace. The webhook's 200 ack is unaffected.
+        code = _inline_failure_code(exc)
+        await asyncio.shield(c.ingest.fail_outbound_if_processing(claim.id, code))
+        logger.warning(
+            "inline outbox send failed for row %s: %s -> %s (ack unaffected)",
+            outbound_id, type(exc).__name__, code,
+        )
+        return OUTCOME_FAILED

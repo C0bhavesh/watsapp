@@ -1,5 +1,6 @@
 """Outbox drain job: send_mode kill switch, per-mode send/suppress, Meta code taxonomy."""
 
+import asyncio
 import json
 import logging
 
@@ -299,10 +300,10 @@ async def test_send_one_outbound_inline_uses_a_short_distinct_timeout(
 async def test_send_inline_outbound_accepts_a_timeout_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fulfillment notifications (Task 3) pass a SMALLER timeout than the order-confirmation inline
-    # send's default, since up to two of them (shipped + delivered) can fire in one webhook
-    # invocation and neither has an image-fetch step ahead of it. The default (no override) must
-    # stay IDENTICAL to today's behavior for the order-confirmation call site.
+    # Fulfillment notifications (Task 3) pass a SMALLER timeout BUDGET than the order-confirmation
+    # inline send's default. ``timeout`` here is the OVERALL (wait_for) budget; the httpx per-op
+    # timeout handed to the sender must be STRICTLY smaller than it, so a slow Meta response
+    # surfaces as a typed send error before the wait_for backstop fires.
     from app.jobs.outbox_drain import send_inline_outbound
 
     c = get_container()
@@ -317,7 +318,164 @@ async def test_send_inline_outbound_accepts_a_timeout_override(
     outcome = await send_inline_outbound(c, outbound_id, timeout=1.5)
 
     assert outcome == "sent"
-    assert sender.calls[0]["timeout"] == 1.5
+    http_timeout = sender.calls[0]["timeout"]
+    assert isinstance(http_timeout, float)
+    assert 0.0 < http_timeout < 1.5
+
+
+def _install_sender_fn(monkeypatch: pytest.MonkeyPatch, fn: object) -> None:
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fn)
+
+
+async def test_inline_hang_past_budget_marks_failed_not_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The core regression: a send that hangs past the overall budget must leave the row TERMINAL
+    # ('failed'/'inline_timeout'), never stranded 'processing', and never auto-requeued ('queued') —
+    # Meta may already have accepted it, so a backstop resend would duplicate.
+    from app.jobs.outbox_drain import OUTCOME_FAILED, send_inline_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    outbound_id = await _seed_row("gid://shopify/Order/1")
+    assert outbound_id is not None
+
+    async def _hang(*args: object, **kwargs: object) -> SendResult:
+        await asyncio.sleep(10.0)
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    _install_sender_fn(monkeypatch, _hang)
+
+    outcome = await send_inline_outbound(c, outbound_id, timeout=0.3)
+
+    assert outcome == OUTCOME_FAILED
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "failed"
+    assert meta.last_error_code == "inline_timeout"
+    assert meta.state != "processing"
+    assert meta.state != "queued"  # NEVER auto-requeued on timeout
+
+
+async def test_inline_exception_after_claim_marks_failed_inline_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Any non-timeout exception raised after the claim must also land the row terminal
+    # 'failed'/'inline_error' — not 'processing', not requeued.
+    from app.jobs.outbox_drain import OUTCOME_FAILED, send_inline_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    outbound_id = await _seed_row("gid://shopify/Order/1")
+    assert outbound_id is not None
+
+    async def _boom(*args: object, **kwargs: object) -> SendResult:
+        raise ValueError("unexpected")
+
+    _install_sender_fn(monkeypatch, _boom)
+
+    outcome = await send_inline_outbound(c, outbound_id, timeout=3.0)
+
+    assert outcome == OUTCOME_FAILED
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "failed"
+    assert meta.last_error_code == "inline_error"
+
+
+async def test_inline_meta_accepted_but_slow_db_write_still_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Meta accepted (the HTTP send returned ok), but the terminal DB write is slow and overruns the
+    # budget. Because wait_for now bounds ONLY the HTTP send and the terminal write is shielded and
+    # runs OUTSIDE it, the row must still end 'sent' WITH its wamid — never cut mid-write and left
+    # 'processing'.
+    from app.jobs.outbox_drain import OUTCOME_SENT, send_inline_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    outbound_id = await _seed_row("gid://shopify/Order/1")
+    assert outbound_id is not None
+
+    async def _fast_ok(*args: object, **kwargs: object) -> SendResult:
+        await asyncio.sleep(0.02)
+        return SendResult(ok=True, status_code=200, wamid="wamid.sent", error=None)
+
+    _install_sender_fn(monkeypatch, _fast_ok)
+
+    orig_mark = c.ingest.mark_outbound_sent
+
+    async def _slow_mark(id: int, wamid: str | None) -> None:
+        await asyncio.sleep(0.4)  # longer than the 0.3 budget -> would be cut if inside wait_for
+        await orig_mark(id, wamid)
+
+    monkeypatch.setattr(c.ingest, "mark_outbound_sent", _slow_mark)
+
+    outcome = await send_inline_outbound(c, outbound_id, timeout=0.3)
+
+    assert outcome == OUTCOME_SENT
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "sent"
+    assert meta.template_wamid == "wamid.sent"
+
+
+async def test_inline_cancelled_after_claim_marks_failed_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # If the surrounding request task is cancelled after the claim (client disconnect / platform
+    # reclaim), the inline send must do a shielded best-effort terminal 'failed'/'inline_error'
+    # write and then RE-RAISE the CancelledError (never swallow cancellation).
+    from app.jobs.outbox_drain import send_inline_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    outbound_id = await _seed_row("gid://shopify/Order/1")
+    assert outbound_id is not None
+
+    started = asyncio.Event()
+
+    async def _hang(*args: object, **kwargs: object) -> SendResult:
+        started.set()
+        await asyncio.sleep(10.0)
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    _install_sender_fn(monkeypatch, _hang)
+
+    task = asyncio.create_task(send_inline_outbound(c, outbound_id, timeout=5.0))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "failed"
+    assert meta.last_error_code == "inline_error"
+
+
+async def test_inline_genuine_meta_error_still_bumps_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A GENUINE Meta error RESPONSE (a 5xx, not a timeout/exception) is not an ambiguous-acceptance
+    # case: Meta explicitly did NOT accept it. The existing bump branch stays intact even on the
+    # inline path -> the row goes back to 'queued' for the backstop drain, NOT terminal 'failed'.
+    from app.jobs.outbox_drain import OUTCOME_RETRY, send_inline_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    outbound_id = await _seed_row("gid://shopify/Order/1")
+    assert outbound_id is not None
+    sender = FakeSender(SendResult(ok=False, status_code=500, wamid=None, error="code=500"))
+    _install_sender(monkeypatch, sender)
+
+    outcome = await send_inline_outbound(c, outbound_id, timeout=3.0)
+
+    assert outcome == OUTCOME_RETRY
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "queued"
+    assert meta.attempts == 1
 
 
 async def test_send_mode_off_short_circuits(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1048,7 +1048,11 @@ async def test_inline_send_fires_within_the_webhook_request(
     # the SHORT inline timeout (distinct from the cron 20s default).
     assert len(sender.calls) == 1
     assert sender.calls[0]["button_payloads"] == [f"order:confirm:{gid}", f"order:cancel:{gid}"]
-    assert sender.calls[0]["timeout"] == 3.0
+    # The httpx per-op timeout is STRICTLY smaller than the 3.0s overall (wait_for) budget, so a
+    # slow Meta surfaces as a typed send error before the wait_for backstop fires.
+    http_timeout = sender.calls[0]["timeout"]
+    assert isinstance(http_timeout, float)
+    assert 0.0 < http_timeout < 3.0
     # The row was marked sent by the inline path -> nothing left for the backstop drain.
     store = get_container().ingest
     assert await store.claim_queued_outbound() == []
@@ -1071,10 +1075,13 @@ async def test_inline_send_failure_still_acks_200(monkeypatch: pytest.MonkeyPatc
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "duplicate": False, "queued": True}
     assert len(sender.calls) == 1
-    # The transport error bumped the row back to 'queued' for the backstop drain to retry.
+    # Owner decision (2026-12-01): on the inline path a transport error is an ambiguous-acceptance
+    # case (Meta may already have received the request), so the row is written TERMINAL 'failed'
+    # with last_error_code 'inline_error' — NEVER requeued, so the backstop drain can't duplicate.
     store = get_container().ingest
     views = {v.dedupe_key: v for v in await store.recent_outbound(10)}
-    assert views[f"order_created:{gid}"].state == "queued"
+    assert views[f"order_created:{gid}"].state == "failed"
+    assert views[f"order_created:{gid}"].last_error_code == "inline_error"
 
 
 async def test_inline_send_unexpected_error_never_500s(monkeypatch: pytest.MonkeyPatch) -> None:

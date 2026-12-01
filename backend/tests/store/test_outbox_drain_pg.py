@@ -197,6 +197,66 @@ async def test_bump_reaches_failed_at_cap(pool: LazyPool) -> None:
     assert states == ["queued", "queued", "failed"]
 
 
+async def test_claim_expires_ancient_row_without_sending(pool: LazyPool) -> None:
+    # Age ceiling backstop: a 'queued' row older than NEVER_SENT_MAX_AGE_MINUTES (by created_at) is
+    # expired to 'failed'/'never_sent_expired' by a claim run — never claimed, never sent — so an
+    # ancient message can't be resurfaced and delivered stale.
+    from app.store.base import NEVER_SENT_EXPIRED_CODE, NEVER_SENT_MAX_AGE_MINUTES
+
+    store = PostgresIngestStore(pool)
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    await _seed(store, gid, phone)
+    async with pool.acquire() as conn:
+        ancient_id = int(
+            await conn.fetchval(
+                "UPDATE outbound_messages SET created_at ="
+                f" now() - interval '{NEVER_SENT_MAX_AGE_MINUTES + 1} minutes'"
+                " WHERE dedupe_key = $1 RETURNING id",
+                f"order_created:{gid}",
+            )
+        )
+
+    claimed_ids = {c.id for c in await store.claim_queued_outbound(limit=500)}
+
+    assert ancient_id not in claimed_ids  # never claimed
+    async with pool.acquire() as conn:
+        state, code = await conn.fetchrow(
+            "SELECT state, last_error_code FROM outbound_messages WHERE id = $1", ancient_id
+        )
+    assert state == "failed"
+    assert code == NEVER_SENT_EXPIRED_CODE
+
+
+async def test_fail_outbound_if_processing_is_state_guarded(pool: LazyPool) -> None:
+    # Flips a 'processing' row to 'failed'/code, but is a strict no-op on any other state — so a
+    # 'sent' row is never clobbered and a 'queued' row is never terminally killed.
+    store = PostgresIngestStore(pool)
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    await _seed(store, gid, phone)
+    claim = next(
+        c for c in await store.claim_queued_outbound(limit=50)
+        if c.dedupe_key == f"order_created:{gid}"
+    )  # -> 'processing'
+
+    await store.fail_outbound_if_processing(claim.id, "inline_timeout")
+    assert await _state(pool, claim.id) == "failed"
+    async with pool.acquire() as conn:
+        code = await conn.fetchval(
+            "SELECT last_error_code FROM outbound_messages WHERE id = $1", claim.id
+        )
+    assert code == "inline_timeout"
+
+    # Now 'failed' (not 'processing') -> a second call is a no-op (does not rewrite the code).
+    await store.fail_outbound_if_processing(claim.id, "inline_error")
+    async with pool.acquire() as conn:
+        code2 = await conn.fetchval(
+            "SELECT last_error_code FROM outbound_messages WHERE id = $1", claim.id
+        )
+    assert code2 == "inline_timeout"
+
+
 async def test_set_mapping_status_reconcile_and_action(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"

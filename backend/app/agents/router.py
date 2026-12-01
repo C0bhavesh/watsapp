@@ -78,6 +78,13 @@ async def classify_intent(
     plain "yes" after an offer) that carry no signal in isolation. Any failure (provider error
     or an unparseable/unrecognized completion) degrades to customer_support -- the safe
     catch-all, never leaving a message unrouted."""
+    # Classification is a cheap routing decision, not a reasoning task -- when the provider
+    # carries a reasoning_effort budget, call the model at 'low', overriding the (heavier)
+    # setting the specialist agents use. A fresh dict is built so the caller's extra_params,
+    # reused for the specialist call, is never mutated. Providers without a reasoning_effort
+    # (or without extra_params at all) are passed through unchanged.
+    if extra_params is not None and "reasoning_effort" in extra_params:
+        extra_params = {**extra_params, "reasoning_effort": "low"}
     recent_history = (history or [])[-_HISTORY_MESSAGES_FOR_ROUTING:]
     messages = [
         Message(role="system", content=_ROUTER_PROMPT),

@@ -13,7 +13,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from app.store.pg_factory import LazyPool
+from app.store.pg_factory import _POOL_MAX_SIZE, LazyPool
 
 _SUPABASE_DSN = "postgresql://u:p@db.abc.pooler.supabase.com:6543/postgres"
 _LOCAL_DSN = "postgresql://u:p@localhost:5432/postgres"
@@ -42,6 +42,12 @@ def _capturing_create_pool(
     return _stub
 
 
+def test_pool_max_size_capped_under_supavisor_limit() -> None:
+    # Per-instance cap must stay well under Supavisor's 15-client session-mode
+    # limit so many concurrent serverless instances cannot exhaust it.
+    assert _POOL_MAX_SIZE == 2
+
+
 async def test_supabase_host_pins_ipv4_and_ssl(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
     monkeypatch.setattr(
@@ -61,6 +67,7 @@ async def test_supabase_host_pins_ipv4_and_ssl(monkeypatch: pytest.MonkeyPatch) 
     assert captured["kwargs"]["host"] == _FAKE_IPV4
     assert captured["kwargs"]["ssl"] == "require"
     assert captured["kwargs"]["statement_cache_size"] == 0
+    assert captured["kwargs"]["max_size"] == _POOL_MAX_SIZE
 
 
 async def test_non_supabase_host_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,6 +87,7 @@ async def test_non_supabase_host_unchanged(monkeypatch: pytest.MonkeyPatch) -> N
     assert "host" not in captured["kwargs"]
     assert "ssl" not in captured["kwargs"]
     assert captured["kwargs"]["statement_cache_size"] == 0
+    assert captured["kwargs"]["max_size"] == _POOL_MAX_SIZE
 
 
 async def test_supabase_getaddrinfo_oserror_falls_back(
@@ -101,3 +109,4 @@ async def test_supabase_getaddrinfo_oserror_falls_back(
     assert "host" not in captured["kwargs"]
     assert "ssl" not in captured["kwargs"]
     assert captured["kwargs"]["statement_cache_size"] == 0
+    assert captured["kwargs"]["max_size"] == _POOL_MAX_SIZE

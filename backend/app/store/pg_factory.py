@@ -12,6 +12,14 @@ import asyncpg
 # and starve the live reply/webhook path. Generous enough for legitimate mirror/backfill reads.
 _COMMAND_TIMEOUT_SECONDS = 10.0
 
+# Per-instance pool ceiling. Each Vercel serverless instance opens its own pool, and
+# many instances can be live at once during a webhook burst; Supabase Supavisor caps
+# session-mode clients at 15 total, so an aggressive per-instance max_size (was 5)
+# lets a handful of concurrent cold starts exhaust that cap and surface as asyncpg
+# EMAXCONNSESSION "max clients reached in session mode". Keep this small so many
+# instances stay collectively under the Supavisor limit.
+_POOL_MAX_SIZE = 2
+
 
 class LazyPool:
     """Pool created on first acquire — never at import time (serverless cold-start rule)."""
@@ -33,7 +41,8 @@ class LazyPool:
                         # (6543) breaks asyncpg prepared statements; harmless on direct
                         # connections.
                         self._pool = await asyncpg.create_pool(
-                            self._dsn, min_size=0, max_size=5, statement_cache_size=0,
+                            self._dsn, min_size=0, max_size=_POOL_MAX_SIZE,
+                            statement_cache_size=0,
                             command_timeout=_COMMAND_TIMEOUT_SECONDS,
                         )
         return self._pool
@@ -52,7 +61,8 @@ class LazyPool:
             )[0][4][0]
         except OSError:
             return await asyncpg.create_pool(
-                self._dsn, min_size=0, max_size=5, statement_cache_size=0,
+                self._dsn, min_size=0, max_size=_POOL_MAX_SIZE,
+                statement_cache_size=0,
                 command_timeout=_COMMAND_TIMEOUT_SECONDS,
             )
         return await asyncpg.create_pool(
@@ -60,7 +70,7 @@ class LazyPool:
             host=ipv4,
             ssl="require",
             min_size=0,
-            max_size=5,
+            max_size=_POOL_MAX_SIZE,
             statement_cache_size=0,
             command_timeout=_COMMAND_TIMEOUT_SECONDS,
         )

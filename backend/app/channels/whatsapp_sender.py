@@ -1,3 +1,4 @@
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -7,8 +8,14 @@ import httpx
 
 from app.channels.whatsapp_config import WhatsAppConfig
 
+logger = logging.getLogger("app.channels.whatsapp_sender")
+
 MAX_BUTTONS = 3
 MAX_BUTTON_TITLE_LEN = 20
+
+# Typing indicator / read receipt is best-effort UX, not a reply -- keep it short so it can
+# never eat into the turn's budget, and fire-and-forget (never block or fail the turn).
+_TYPING_TIMEOUT_SECONDS = 3.0
 
 # Meta OAuth error bodies routinely echo the offending bearer token (e.g.
 # "Invalid OAuth access token EAA..."). Never persist that verbatim.
@@ -117,6 +124,42 @@ async def send_text(
         "text": {"body": body},
     }
     return await _post_message(http, cfg, payload, timeout)
+
+
+async def send_typing_indicator(
+    http: httpx.AsyncClient,
+    cfg: WhatsAppConfig,
+    message_id: str,
+    timeout: float = _TYPING_TIMEOUT_SECONDS,
+) -> None:
+    """Mark the inbound ``message_id`` read AND show a 'typing...' bubble (Meta keeps it for up to
+    25s, or until the next message is sent). Best-effort only: a short timeout, it NEVER raises
+    past the caller, and it logs only a secret-free error (same redaction as the senders), never
+    the access token. A failed typing hint must never break a turn.
+    """
+    payload = {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": message_id,
+        "typing_indicator": {"type": "text"},
+    }
+    headers = {
+        "Authorization": f"Bearer {cfg.access_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = await http.post(_messages_url(cfg), json=payload, headers=headers, timeout=timeout)
+    except httpx.HTTPError:
+        # Transport failure (timeout/network). Logged generically (no exception text, which could
+        # echo the URL) and swallowed -- the turn continues regardless.
+        logger.warning("whatsapp typing indicator failed (transport error)")
+        return
+    if resp.status_code >= 400:
+        logger.warning(
+            "whatsapp typing indicator failed: status=%s error=%s",
+            resp.status_code,
+            _safe_error(resp, cfg.access_token),
+        )
 
 
 async def send_template(

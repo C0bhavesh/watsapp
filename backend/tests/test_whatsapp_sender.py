@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -10,6 +11,7 @@ from app.channels.whatsapp_sender import (
     send_buttons,
     send_template,
     send_text,
+    send_typing_indicator,
 )
 
 CFG = WhatsAppConfig(
@@ -53,6 +55,55 @@ async def test_network_error_raises_whatsapp_send_error() -> None:
 
     with pytest.raises(WhatsAppSendError):
         await send_text(client_with(handler), CFG, "919999999999", "hi")
+
+
+async def test_send_typing_indicator_posts_read_receipt_with_typing() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers["Authorization"]
+        captured["body"] = json.loads(request.read())
+        return httpx.Response(200, json={"success": True})
+
+    result = await send_typing_indicator(client_with(handler), CFG, "wamid.inbound.1")
+
+    assert result is None
+    assert captured["url"] == "https://graph.facebook.com/v23.0/123/messages"
+    assert captured["auth"] == "Bearer tok"
+    assert captured["body"] == {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": "wamid.inbound.1",
+        "typing_indicator": {"type": "text"},
+    }
+
+
+async def test_send_typing_indicator_swallows_4xx_without_raising_or_leaking_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401, json={"error": {"message": "Invalid OAuth access token EAABADBIGTOKEN123"}}
+        )
+
+    with caplog.at_level(logging.WARNING, logger="app.channels.whatsapp_sender"):
+        result = await send_typing_indicator(client_with(handler), CFG, "wamid.x")
+
+    assert result is None  # never raises on a >=400 response
+    assert "EAABADBIGTOKEN123" not in caplog.text
+
+
+async def test_send_typing_indicator_swallows_transport_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out")
+
+    with caplog.at_level(logging.WARNING, logger="app.channels.whatsapp_sender"):
+        result = await send_typing_indicator(client_with(handler), CFG, "wamid.x")
+
+    assert result is None  # never raises past the caller
 
 
 async def test_send_template_builds_named_body_and_button_components() -> None:

@@ -11,6 +11,7 @@ an orchestration module, not an oversight.
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,7 @@ from app.agents.router import Intent, classify_intent
 from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText
-from app.channels.whatsapp_sender import WhatsAppSendError, send_text
+from app.channels.whatsapp_sender import WhatsAppSendError, send_text, send_typing_indicator
 from app.core.exchange_models import ExchangeRequest
 from app.core.memory import load_history, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
@@ -179,89 +180,116 @@ async def _run_turn(c: Container, event: InboundText) -> None:
         )
         return
 
-    # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so
-    # it stays unconditional and every agent's prompt can use it.
-    # count_orders (ingest) and active_llm (config) are independent reads with no ordering
-    # dependency, so run them concurrently. Both share the one pg pool (max_size=2), and
-    # active_llm issues its own reads sequentially, so at most 2 DB calls are ever in flight --
-    # within the cap. Nothing is cached: controls/active_llm are re-read live every turn.
-    async def _resolve_order_count() -> int:
-        async with timed("count_orders"):
-            return (await c.ingest.count_orders_by_phone(phone)) if phone else 0
-
-    async def _resolve_llm() -> tuple[LLMProvider, str, str, dict[str, object] | None] | None:
-        async with timed("active_llm"):
-            return await active_llm(c.settings, c.config)
-
-    order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
-    is_vip = order_count >= controls.vip_order_count_threshold
-    handoff = False
-    if llm is None:
-        reply_text = copy_for("error_fallback", controls.default_language)
-    else:
-        try:
-            reply_text, handoff = await _agent_reply(
-                c, event, history, phone, is_vip, llm, controls
-            )
-        except Exception:
-            # Each agent catches ProviderError itself; anything ELSE raised in this section
-            # (a KeyError in prompt formatting, an unexpected store error) used to reach
-            # run_turn's blanket handler, which logs and sends nothing. A specialist failure
-            # must degrade to the fixed copy and still be delivered -- never silence.
-            logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
-            reply_text = copy_for("error_fallback", controls.default_language)
-            handoff = False
-
-    if not reply_text.strip():
-        # A completion that's e.g. only a code fence, or an agent's own degraded reply, can
-        # strip down to nothing -- never persist/send a blank WhatsApp message.
-        reply_text = copy_for("error_fallback", controls.default_language)
-
-    if handoff:
-        # All five specialists ask the model for the same {"reply", "handoff"} contract and
-        # parse the flag, so a model-judged "I can't resolve this" (the multilingual path the
-        # English phrase list cannot match) escalates from whichever one answered -- previously
-        # only customer_support requested the flag, so the other four told the customer they
-        # were connecting the team while nothing paused. The reply itself is still sent below.
-        await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
-        await c.conversations.mark_handoff_attempted(conversation_id, now)
-
-    async with timed("persist_turn"):
-        assistant_message_id = await persist_turn(
-            c.conversations, conversation_id, event.text, reply_text
+    # Whether a reply will actually go out is fully decided by the send-mode gates + allowlist,
+    # and is knowable HERE -- before any LLM work (off and paused already returned above). We
+    # resolve it up front so the typing indicator fires ONLY for conversations that will get a
+    # reply: shadow / not-allowlisted / off / paused never show 'typing...'.
+    will_send = controls.send_mode == "live" or (
+        controls.send_mode == "allowlist"
+        and phone is not None
+        and phone in controls.allowlist_phones
+    )
+    typing_task: asyncio.Task[None] | None = None
+    if will_send:
+        # Mark the inbound message read + show 'typing...' concurrently with the rest of the
+        # turn, so the customer sees activity during the LLM latency. send_typing_indicator
+        # swallows its own errors; the finally below cancels/awaits this task so it can never
+        # leak nor let a failure break the turn.
+        typing_task = asyncio.create_task(
+            send_typing_indicator(c.http, wa_cfg, event.message_id)
         )
 
-    if controls.send_mode == "shadow":
-        return
-    if controls.send_mode == "allowlist":
-        if phone is None or phone not in controls.allowlist_phones:
+    try:
+        # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so
+        # it stays unconditional and every agent's prompt can use it. count_orders (ingest) and
+        # active_llm (config) are independent reads with no ordering dependency, so run them
+        # concurrently. Both share the one pg pool (max_size=2), and active_llm issues its own
+        # reads sequentially, so at most 2 DB calls are ever in flight -- within the cap. Nothing
+        # is cached: controls/active_llm are re-read live every turn.
+        async def _resolve_order_count() -> int:
+            async with timed("count_orders"):
+                return (await c.ingest.count_orders_by_phone(phone)) if phone else 0
+
+        async def _resolve_llm() -> tuple[LLMProvider, str, str, dict[str, object] | None] | None:
+            async with timed("active_llm"):
+                return await active_llm(c.settings, c.config)
+
+        order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
+        is_vip = order_count >= controls.vip_order_count_threshold
+        handoff = False
+        if llm is None:
+            reply_text = copy_for("error_fallback", controls.default_language)
+        else:
+            try:
+                reply_text, handoff = await _agent_reply(
+                    c, event, history, phone, is_vip, llm, controls
+                )
+            except Exception:
+                # Each agent catches ProviderError itself; anything ELSE raised in this section
+                # (a KeyError in prompt formatting, an unexpected store error) used to reach
+                # run_turn's blanket handler, which logs and sends nothing. A specialist failure
+                # must degrade to the fixed copy and still be delivered -- never silence.
+                logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
+                reply_text = copy_for("error_fallback", controls.default_language)
+                handoff = False
+
+        if not reply_text.strip():
+            # A completion that's e.g. only a code fence, or an agent's own degraded reply, can
+            # strip down to nothing -- never persist/send a blank WhatsApp message.
+            reply_text = copy_for("error_fallback", controls.default_language)
+
+        if handoff:
+            # All five specialists ask the model for the same {"reply", "handoff"} contract and
+            # parse the flag, so a model-judged "I can't resolve this" (the multilingual path the
+            # English phrase list cannot match) escalates from whichever one answered -- formerly
+            # only customer_support requested the flag, so the other four told the customer they
+            # were connecting the team while nothing paused. The reply itself is still sent below.
+            await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+            await c.conversations.mark_handoff_attempted(conversation_id, now)
+
+        async with timed("persist_turn"):
+            assistant_message_id = await persist_turn(
+                c.conversations, conversation_id, event.text, reply_text
+            )
+
+        # Same decision as `will_send` above (shadow / not-allowlisted never send; off/paused
+        # already returned earlier). persist + handoff-pause above still run for a shadow turn.
+        if not will_send:
             return
 
-    async with timed("send_text"):
-        result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
-    if not result.ok:
-        # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it is
-        # safe to log directly.
-        logger.warning(
-            "whatsapp send failed: status=%s error=%s", result.status_code, result.error
-        )
-    elif result.wamid:
-        # Only after a genuine, successful send: attach WhatsApp's wamid to the assistant row so
-        # a later delivery/read status callback can be routed back to this message. A transient
-        # failure here must NOT propagate: the customer's reply already went out, and an
-        # unhandled exception would abort the handoff owner-alert below (the customer would be
-        # told "connecting you to our team" while nobody is ever paged). Delivery-status tracking
-        # is best-effort telemetry -- swallow and warn, never block the alert.
-        try:
-            await c.conversations.set_message_wamid(assistant_message_id, result.wamid)
-        except Exception:
-            logger.exception("failed to record wamid for delivery-status tracking")
+        async with timed("send_text"):
+            result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
+        if not result.ok:
+            # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it
+            # is safe to log directly.
+            logger.warning(
+                "whatsapp send failed: status=%s error=%s", result.status_code, result.error
+            )
+        elif result.wamid:
+            # Only after a genuine, successful send: attach WhatsApp's wamid to the assistant row
+            # so a later delivery/read status callback can be routed back to this message. A
+            # transient failure here must NOT propagate: the customer's reply already went out,
+            # and an unhandled exception would abort the handoff owner-alert below (the customer
+            # would be told "connecting you to our team" while nobody is ever paged). Delivery-
+            # status tracking is best-effort telemetry -- swallow and warn, never block the alert.
+            try:
+                await c.conversations.set_message_wamid(assistant_message_id, result.wamid)
+            except Exception:
+                logger.exception("failed to record wamid for delivery-status tracking")
 
-    if handoff:
-        # Deliberately after the customer's reply and inside the same send_mode gating above:
-        # off/shadow suppress all outbound traffic, and in allowlist mode a conversation that
-        # was never answered must not page the owner either.
-        await _alert_owner(c, wa_cfg, controls.owner_alert_number, phone or event.wa_id)
+        if handoff:
+            # Deliberately after the customer's reply and inside the same send gating above:
+            # off/shadow suppress all outbound traffic, and in allowlist mode a conversation that
+            # was never answered must not page the owner either.
+            await _alert_owner(c, wa_cfg, controls.owner_alert_number, phone or event.wa_id)
+    finally:
+        if typing_task is not None:
+            # Cancel + await so the task never leaks if the turn returns early, raises, or is
+            # cancelled by the timeout. Suppress CancelledError (awaiting a cancelled task) and
+            # any stray error (send_typing_indicator already swallows its own).
+            typing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await typing_task
 
 
 async def _alert_owner(

@@ -29,7 +29,13 @@ the 157 legacy stuck rows (separate decision).
 |---|---|---|
 | `webhook_db_errors` | 3 or more `webhook_5xx` or `db_error` events in 10 min | `health_events` |
 | `outbound_stuck` | any `outbound_messages` row in `queued`/`processing` for over 15 min, created after monitoring go-live; or 5 or more delivery failures in 30 min | `outbound_messages` |
-| `turn_degraded` | 3 or more `turn_timeout`, `turn_fallback`, `slow_turn` (over 20 s) or `llm_error` events in 15 min | `health_events` |
+| `turn_degraded` | 3 or more `turn_timeout`, `turn_fallback` or `slow_turn` (over 20 s) events in 15 min | `health_events` |
+
+Deviation from the first draft: `llm_error` is NOT recorded in v1. Provider errors are caught inside
+seven separate agent modules that have no container handle, and the only central hook (the
+provider adapter) cannot import `app.deps` without breaking layering. An LLM outage still surfaces
+as `slow_turn` / `turn_timeout` / `turn_fallback`. A precise `llm_error` can be added later by
+threading the container into `AgentContext`.
 | `job_not_running` | no `succeeded` run of `delivery-confirm-sweep` in 30 min | `cron.job_run_details` |
 
 Thresholds are named constants in one module, not config-store keys (no admin UI in v1).
@@ -49,7 +55,8 @@ The app records problems; a checker job reads them and alerts. Ports and adapter
    never raises. If the DB write fails (the DB being the problem), the event is held in a bounded
    in-process buffer and flushed on the next successful write in that instance. Called from:
    webhook failure paths (`channels/whatsapp.py`, `channels/shopify_webhook.py`), DB-acquire errors
-   (`store/pg_factory.py` wrapper), `run_turn` (timeout, fallback, slow turn, provider error).
+   (classified from the exception type in one webhook middleware), `run_turn` (timeout, fallback,
+   slow turn).
 3. **Checker job** `health_check`, registered in the existing `/internal/jobs/{name}` router
    (`app/jobs/router.py`, protected by `CRON_SECRET`, constant-time compare). Scheduled every 5
    minutes by Supabase `pg_cron` + `pg_net`, same pattern as the live `delivery-confirm-sweep`

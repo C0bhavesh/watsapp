@@ -41,6 +41,10 @@ class Container:
     messages: MessageStore
     conversations: ConversationStore
     exchanges: ExchangeStore
+    # The shared pg pool when a DATABASE_URL is configured, else None (in-memory stores). Held
+    # here only so the unauthenticated /warmup primer can run a bare SELECT 1 through the live
+    # pool without reaching into a repo's internals.
+    pool: LazyPool | None = None
 
 
 _container: Container | None = None
@@ -51,6 +55,7 @@ def get_container() -> Container:
     if _container is None:
         settings = Settings()  # type: ignore[call-arg]  # app_master_key comes from env/.env
         vault = SecretVault(settings.app_master_key)
+        pool: LazyPool | None = None
         if settings.database_url:
             pool = LazyPool(settings.database_url)
             config_repo: ConfigRepo = PostgresConfigRepo(pool)
@@ -70,7 +75,7 @@ def get_container() -> Container:
         shopify = ShopifyClient(http, tokens, settings)
         _container = Container(
             settings, vault, config_repo, config, http, tokens, shopify, ingest, messages,
-            conversations, exchanges,
+            conversations, exchanges, pool=pool,
         )
     return _container
 

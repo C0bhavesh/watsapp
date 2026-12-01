@@ -20,6 +20,7 @@ from app.channels.whatsapp import router as whatsapp_router
 from app.config.settings import Settings
 from app.jobs.router import router as jobs_router
 from app.ratelimit import limiter
+from app.warmup import router as warmup_router
 
 
 def _configure_logging() -> None:
@@ -73,6 +74,7 @@ app = FastAPI(
 app.include_router(shopify_webhook_router)
 app.include_router(whatsapp_router)
 app.include_router(jobs_router)
+app.include_router(warmup_router)
 
 _VALIDATION_ERROR_DROP = ("input", "url", "ctx")
 

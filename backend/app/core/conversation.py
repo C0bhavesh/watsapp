@@ -36,6 +36,7 @@ from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
 from app.core.sanitize import strip_markdown
+from app.core.timing import timed
 from app.deps import Container, active_llm
 from app.knowledge.loader import SEEDS_DIR, KnowledgeLoader
 from app.providers.base import LLMProvider, Message
@@ -141,7 +142,7 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
         else min(budget_seconds, TURN_TIMEOUT_SECONDS)
     )
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout), timed("total"):
             await _run_turn(c, event)
     except TimeoutError:
         logger.warning("conversation turn timed out after %.2fs", timeout)
@@ -150,10 +151,12 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
 
 
 async def _run_turn(c: Container, event: InboundText) -> None:
-    controls = await load_controls(c.config)
+    async with timed("load_controls"):
+        controls = await load_controls(c.config)
     if controls.send_mode == "off":
         return
-    wa_cfg = await load_whatsapp_config(c.config)
+    async with timed("load_whatsapp_config"):
+        wa_cfg = await load_whatsapp_config(c.config)
     if wa_cfg is None:
         return
 
@@ -164,7 +167,8 @@ async def _run_turn(c: Container, event: InboundText) -> None:
     # rows -- the endpoint reported success while the whole chat history survived. Fall back to
     # the raw wa_id only when normalization fails, so an unparseable number degrades to a
     # working (if un-erasable) conversation rather than crashing the turn.
-    conversation_id, history = await load_history(c.conversations, phone or event.wa_id)
+    async with timed("load_history"):
+        conversation_id, history = await load_history(c.conversations, phone or event.wa_id)
     now = datetime.now(UTC)
     paused_until = await c.conversations.get_paused_until(conversation_id)
     if paused_until is not None and now < paused_until:
@@ -177,10 +181,12 @@ async def _run_turn(c: Container, event: InboundText) -> None:
 
     # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so
     # it stays unconditional and every agent's prompt can use it.
-    order_count = await c.ingest.count_orders_by_phone(phone) if phone else 0
+    async with timed("count_orders"):
+        order_count = await c.ingest.count_orders_by_phone(phone) if phone else 0
     is_vip = order_count >= controls.vip_order_count_threshold
 
-    llm = await active_llm(c.settings, c.config)
+    async with timed("active_llm"):
+        llm = await active_llm(c.settings, c.config)
     handoff = False
     if llm is None:
         reply_text = copy_for("error_fallback", controls.default_language)
@@ -212,9 +218,10 @@ async def _run_turn(c: Container, event: InboundText) -> None:
         await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
         await c.conversations.mark_handoff_attempted(conversation_id, now)
 
-    assistant_message_id = await persist_turn(
-        c.conversations, conversation_id, event.text, reply_text
-    )
+    async with timed("persist_turn"):
+        assistant_message_id = await persist_turn(
+            c.conversations, conversation_id, event.text, reply_text
+        )
 
     if controls.send_mode == "shadow":
         return
@@ -222,7 +229,8 @@ async def _run_turn(c: Container, event: InboundText) -> None:
         if phone is None or phone not in controls.allowlist_phones:
             return
 
-    result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
+    async with timed("send_text"):
+        result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
     if not result.ok:
         # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it is
         # safe to log directly.
@@ -355,9 +363,10 @@ async def _agent_reply(
 ) -> tuple[str, bool]:
     """Classify, dispatch to the specialist, and return its (reply text, handoff) pair."""
     provider, model, api_key, extra_params = llm
-    intent = await classify_intent(
-        provider, model, api_key, event.text, history=history, extra_params=extra_params
-    )
+    async with timed("classify_intent"):
+        intent = await classify_intent(
+            provider, model, api_key, event.text, history=history, extra_params=extra_params
+        )
     # Classify FIRST, then resolve: resolve_by_phone re-fetches every mapped order live from
     # Shopify, and order_tracking/exchange are the only agents that read context.orders. Doing
     # it unconditionally put that latency on every "hi".
@@ -382,36 +391,39 @@ async def _agent_reply(
         order_source: OrderSource = (
             c.shopify if intent == "exchange" else MirrorOrderSource(c.ingest, c.shopify)
         )
-        orders = await resolve_by_phone(order_source, c.ingest, event.wa_id)
-        # Always attempted, not only when the phone path found nothing: a customer can own
-        # more than one order, or ask about one placed under different contact info.
-        # Ownership re-checked, live-refetched, non-enumerable inside resolve_by_order_name.
-        extra_orders, order_number_format_hint = await _recover_order_by_name(
-            order_source, event.wa_id, event.text
-        )
-        for extra in extra_orders:
-            if not any(o.order.name == extra.order.name for o in orders):
-                orders.append(extra)
-        if intent == "exchange":
-            # A cheap DB-only read of our own store -- no mirror/live distinction applies here,
-            # unlike order resolution above. Guarded exactly like the admin thread-detail lookup
-            # (admin/router.py get_conversation_thread): a transient exchange-store failure (DB
-            # blip, schema drift, connection issue) must never crash the live customer's turn.
-            # The store sits behind the ExchangeStore Protocol, so the concrete failure (asyncpg
-            # PostgresError, OSError, ...) is caught as Exception here. On failure we degrade to
-            # an empty list -- identical to "no existing exchange requests found", which is how
-            # exchange_requests is consumed downstream (context.exchange_requests) -- and let the
-            # conversation flow continue rather than raising.
-            try:
-                exchange_requests = await c.exchanges.list_for_phone(phone or event.wa_id)
-            except Exception as exc:
-                logger.warning(
-                    "failed to load exchange requests for message %s: type=%s",
-                    event.message_id,
-                    type(exc).__name__,
-                )
-    loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)
-    knowledge = await loader.assemble_all()
+        async with timed("resolve_orders"):
+            orders = await resolve_by_phone(order_source, c.ingest, event.wa_id)
+            # Always attempted, not only when the phone path found nothing: a customer can own
+            # more than one order, or ask about one placed under different contact info.
+            # Ownership re-checked, live-refetched, non-enumerable inside resolve_by_order_name.
+            extra_orders, order_number_format_hint = await _recover_order_by_name(
+                order_source, event.wa_id, event.text
+            )
+            for extra in extra_orders:
+                if not any(o.order.name == extra.order.name for o in orders):
+                    orders.append(extra)
+            if intent == "exchange":
+                # A cheap DB-only read of our own store -- no mirror/live distinction applies
+                # here, unlike order resolution above. Guarded exactly like the admin thread-
+                # detail lookup (admin/router.py get_conversation_thread): a transient exchange-
+                # store failure (DB blip, schema drift, connection issue) must never crash the
+                # live customer's turn. The store sits behind the ExchangeStore Protocol, so the
+                # concrete failure (asyncpg PostgresError, OSError, ...) is caught as Exception
+                # here. On failure we degrade to an empty list -- identical to "no existing
+                # exchange requests found", which is how exchange_requests is consumed downstream
+                # (context.exchange_requests) -- and let the conversation flow continue rather
+                # than raising.
+                try:
+                    exchange_requests = await c.exchanges.list_for_phone(phone or event.wa_id)
+                except Exception as exc:
+                    logger.warning(
+                        "failed to load exchange requests for message %s: type=%s",
+                        event.message_id,
+                        type(exc).__name__,
+                    )
+    async with timed("knowledge"):
+        loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)
+        knowledge = await loader.assemble_all()
     context = AgentContext(
         wa_id=event.wa_id,
         phone_e164=phone or event.wa_id,
@@ -431,5 +443,6 @@ async def _agent_reply(
         order_number_format_hint=order_number_format_hint,
         exchange_requests=exchange_requests,
     )
-    agent_reply = await _run_agent(context, intent, c)
+    async with timed("agent_run"):
+        agent_reply = await _run_agent(context, intent, c)
     return strip_markdown(agent_reply.text), agent_reply.handoff

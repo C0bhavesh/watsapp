@@ -22,6 +22,7 @@ from app.config.crypto import VaultError
 from app.core.apply_status import apply_delivery_status
 from app.core.conversation import TURN_TIMEOUT_SECONDS, run_turn
 from app.core.order_actions import dispatch_button
+from app.core.timing import timed
 from app.deps import get_container
 
 logger = logging.getLogger("app.channels.whatsapp")
@@ -64,6 +65,11 @@ async def verify_webhook(request: Request) -> Response:
 
 @router.post("/webhook/whatsapp")
 async def receive_webhook(request: Request) -> Response:
+    async with timed("webhook_total"):
+        return await _handle_webhook(request)
+
+
+async def _handle_webhook(request: Request) -> Response:
     declared = request.headers.get("content-length")
     if declared is not None:
         try:

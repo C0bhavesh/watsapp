@@ -329,6 +329,35 @@
 - **Used in:** ConfigService, deps.Container, knowledge.KnowledgeLoader, admin.router (knowledge PUT).
 - **Notes:** `core` depends on the Protocol, never the concrete repo. deps picks Postgres when `database_url` is set, else in-memory. Knowledge overrides live in a separate `knowledge_overrides(kind PK, content, updated_at)` table (survives Vercel deploys, unlike seed files); `bump_config_int` writes a decimal-int string to `app_config` (`knowledge_version` → cache invalidation), created at "1" then `+1` (Postgres uses `(value::bigint + 1)::text`).
 
+## ConfigRepo.get_many + ConfigService.get_many_plain / get_many_secret (bulk config read, 2026-12-01)
+- **File:** backend/app/store/base.py (Protocol), memory.py, postgres.py (`get_many`); backend/app/config/service.py
+- **Purpose:** single-query bulk read of config keys (was one round trip per key on the turn hot path).
+- **Public API:** `ConfigRepo.get_many(keys: Sequence[str]) -> dict[str, str]`; `ConfigService.get_many_plain(keys) -> dict[str, str]`; `ConfigService.get_many_secret(keys) -> dict[str, str]` (each present value decrypted; a corrupt value raises `VaultError` like `get_secret`). Absent keys are omitted.
+- **Used in:** `channels.whatsapp_config.load_whatsapp_config`, `admin.controls` (controls load).
+- **Notes:** deliberately NO cross-request cache, so a `send_mode` kill-switch change takes effect on the very next request.
+
+## timed (turn_timing step logs, 2026-12-01)
+- **File:** backend/app/core/timing.py
+- **Purpose:** async context manager logging step wall-clock at INFO as `turn_timing step=<label> ms=<int>`; static label + int only, no PII.
+- **Public API:** `timed(label: str)` (`@asynccontextmanager`).
+- **Used in:** `core.conversation` (total, load_controls, load_whatsapp_config, load_history, active_llm, count_orders, classify_intent, resolve_orders, knowledge, agent_run, persist_turn, send_text), `channels.whatsapp` (`webhook_total`).
+
+## send_typing_indicator (read receipt + typing bubble, 2026-12-01)
+- **File:** backend/app/channels/whatsapp_sender.py
+- **Purpose:** marks the inbound message read and shows a typing bubble during the LLM latency.
+- **Public API:** `async send_typing_indicator(http, cfg, message_id, timeout=_TYPING_TIMEOUT_SECONDS) -> None`.
+- **Used in:** `core.conversation.run_turn`, fired only when a reply will actually be sent (not shadow/off/allowlist-miss).
+- **Notes:** best-effort, short timeout, never raises; failures log a secret-redacted warning only.
+
+## Container.pool (2026-12-01)
+- **File:** backend/app/deps.py
+- **Purpose:** exposes the shared `LazyPool | None` (None when no `DATABASE_URL`, i.e. in-memory stores) so callers need not reach into repo internals.
+- **Used in:** `app.warmup` (`SELECT 1`). Per-instance pool `max_size` is now 2 (see error_learnings 2026-12-01).
+
+## classify_intent low reasoning_effort override (2026-12-01)
+- **File:** backend/app/agents/router.py (`classify_intent`)
+- **Notes:** if the provider's `extra_params` carries `reasoning_effort`, the classifier call overrides it to `"low"` on a fresh dict (caller's dict, reused by the specialist agent, is never mutated). Providers without `reasoning_effort` pass through unchanged.
+
 ## IngestStore (Protocol) + InMemoryIngestStore + PostgresIngestStore + dataclasses
 - **File:** backend/app/store/base.py (Protocol + dataclasses), backend/app/store/memory.py (in-memory), backend/app/store/postgres.py (Postgres)
 - **Purpose:** ADR-001 atomic order ingest — dedupe (processed_webhooks) + mapping upsert (order_mappings) + outbox row (outbound_messages) in ONE transaction.

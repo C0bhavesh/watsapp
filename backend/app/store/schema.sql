@@ -344,6 +344,10 @@ CREATE TABLE IF NOT EXISTS pending_delivery_confirmations (
 -- Partial index for the sweep's WHERE state = 'pending' AND due_at <= now ORDER BY due_at scan.
 CREATE INDEX IF NOT EXISTS idx_pending_delivery_conf_due
     ON pending_delivery_confirmations (due_at) WHERE state = 'pending';
+-- Covers the order_gid foreign key (cascade deletes / DPDP erasure joins). Applied to production
+-- 2026-12-01 via migration idx_pending_delivery_conf_order_gid.
+CREATE INDEX IF NOT EXISTS idx_pending_delivery_conf_order_gid
+    ON pending_delivery_confirmations (order_gid);
 
 -- Our OWN normalized delivery-state mirror + cached ad2ship tracking snapshot on a fulfillment
 -- (RTO-aware delivery, 2026-08-29). shipment_status is monotonic (see

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -8,6 +9,12 @@ from app.shopify.models import Customer, Fulfillment, Order
 
 class ConfigRepo(Protocol):
     async def get(self, key: str) -> str | None: ...
+
+    # Bulk read: resolve every requested key in ONE round trip (WHERE key = ANY(...)). Absent
+    # keys are simply omitted from the result dict (same "missing -> not present" meaning as
+    # get() returning None). Deliberately NOT cached -- callers re-read live every turn so the
+    # send_mode kill switch takes effect immediately.
+    async def get_many(self, keys: Sequence[str]) -> dict[str, str]: ...
 
     async def set(self, key: str, value: str) -> None: ...
 

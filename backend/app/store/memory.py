@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -139,6 +140,9 @@ class InMemoryConfigRepo:
 
     async def get(self, key: str) -> str | None:
         return self._data.get(key)
+
+    async def get_many(self, keys: Sequence[str]) -> dict[str, str]:
+        return {k: self._data[k] for k in keys if k in self._data}
 
     async def set(self, key: str, value: str) -> None:
         self._data[key] = value

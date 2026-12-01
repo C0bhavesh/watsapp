@@ -181,12 +181,20 @@ async def _run_turn(c: Container, event: InboundText) -> None:
 
     # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so
     # it stays unconditional and every agent's prompt can use it.
-    async with timed("count_orders"):
-        order_count = await c.ingest.count_orders_by_phone(phone) if phone else 0
-    is_vip = order_count >= controls.vip_order_count_threshold
+    # count_orders (ingest) and active_llm (config) are independent reads with no ordering
+    # dependency, so run them concurrently. Both share the one pg pool (max_size=2), and
+    # active_llm issues its own reads sequentially, so at most 2 DB calls are ever in flight --
+    # within the cap. Nothing is cached: controls/active_llm are re-read live every turn.
+    async def _resolve_order_count() -> int:
+        async with timed("count_orders"):
+            return (await c.ingest.count_orders_by_phone(phone)) if phone else 0
 
-    async with timed("active_llm"):
-        llm = await active_llm(c.settings, c.config)
+    async def _resolve_llm() -> tuple[LLMProvider, str, str, dict[str, object] | None] | None:
+        async with timed("active_llm"):
+            return await active_llm(c.settings, c.config)
+
+    order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
+    is_vip = order_count >= controls.vip_order_count_threshold
     handoff = False
     if llm is None:
         reply_text = copy_for("error_fallback", controls.default_language)

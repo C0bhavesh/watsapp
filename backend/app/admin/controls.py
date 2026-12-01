@@ -112,14 +112,20 @@ _JSON_KEYS: tuple[str, ...] = ("allowlist_phones", "reveal_fields", "tags")
 
 
 async def load_controls(config: ConfigService) -> AdminControls:
-    """Read stored values; anything unset/unparseable falls back to the model default."""
+    """Read stored values; anything unset/unparseable falls back to the model default.
+
+    One bulk read fetches every control key in a single round trip (NOT cached -- read live each
+    call so the send_mode kill switch takes effect immediately). Per-field validation/fail-closed
+    behaviour below is unchanged: a missing key stays absent and an unparseable value is dropped.
+    """
+    raw = await config.get_many_plain((*_STR_KEYS, *_INT_KEYS, *_JSON_KEYS))
     data: dict[str, object] = {}
     for key in _STR_KEYS:
-        value = await config.get_plain(key)
+        value = raw.get(key)
         if value is not None:
             data[key] = value
     for key in _INT_KEYS:
-        raw_int = await config.get_plain(key)
+        raw_int = raw.get(key)
         # Require ASCII digits, not str.isdigit()/int() alone. int("٣٠") == 30, so a bare int()
         # (or a plain isdigit(), which is Unicode-aware) would silently accept an Arabic-Indic
         # stored value and enable an unintended retention period; str.isascii() AND str.isdigit()
@@ -127,10 +133,10 @@ async def load_controls(config: ConfigService) -> AdminControls:
         if raw_int is not None and raw_int.isascii() and raw_int.isdigit():
             data[key] = int(raw_int)
     for key in _JSON_KEYS:
-        raw = await config.get_plain(key)
-        if raw is not None:
+        raw_json = raw.get(key)
+        if raw_json is not None:
             try:
-                data[key] = json.loads(raw)
+                data[key] = json.loads(raw_json)
             except ValueError:
                 pass  # corrupt stored value -> default (never crash the panel)
     return _validate_per_field(data)

@@ -19,8 +19,12 @@ class WhatsAppConfig:
 
 
 async def load_whatsapp_config(config: ConfigService) -> WhatsAppConfig | None:
-    secrets = {f: await config.get_secret(f"whatsapp:{f}") for f in WHATSAPP_SECRET_FIELDS}
-    plains = {f: await config.get_plain(f"whatsapp:{f}") for f in WHATSAPP_PLAIN_FIELDS}
+    # One bulk read per group (secrets vs plains) instead of one per key. VaultError on a
+    # corrupt secret still propagates exactly as a per-key get_secret would (fail closed).
+    secret_map = await config.get_many_secret([f"whatsapp:{f}" for f in WHATSAPP_SECRET_FIELDS])
+    plain_map = await config.get_many_plain([f"whatsapp:{f}" for f in WHATSAPP_PLAIN_FIELDS])
+    secrets = {f: secret_map.get(f"whatsapp:{f}") for f in WHATSAPP_SECRET_FIELDS}
+    plains = {f: plain_map.get(f"whatsapp:{f}") for f in WHATSAPP_PLAIN_FIELDS}
     values = {**secrets, **plains}
     if any(not v for v in values.values()):
         return None

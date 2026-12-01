@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -362,6 +363,14 @@ class PostgresConfigRepo:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow("SELECT value FROM app_config WHERE key = $1", key)
         return None if row is None else str(row["value"])
+
+    async def get_many(self, keys: Sequence[str]) -> dict[str, str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT key, value FROM app_config WHERE key = ANY($1::text[])",
+                list(keys),
+            )
+        return {str(r["key"]): str(r["value"]) for r in rows}
 
     async def set(self, key: str, value: str) -> None:
         async with self._pool.acquire() as conn:

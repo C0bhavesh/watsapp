@@ -262,5 +262,11 @@
 ## [GET /warmup]
 - **Handler:** backend/app/warmup.py (`warmup()`, router included in `main.py`)
 - **Request:** none
-- **Response:** `dict[str, bool]` -> `{"ok": true}` always (each step independently guarded; failures only log a warning).
-- **Notes:** unauthenticated cold-start primer (2026-12-01). Lazily imports `litellm` and runs `SELECT 1` through the shared pool (`get_container().pool`, skipped when None/in-memory). Touches no secrets/config/data. Scheduled every 5 min by Supabase pg_cron job `warmup-ping` (jobid 2) via pg_net.
+- **Response:** 200 `{"ok": true}`; **503 `{"ok": false, "db": "down"}` when `SELECT 1` fails or exceeds 3s (2026-12-02, monitoring feature)**. The `litellm` import step is still independently guarded (failure only logs a warning).
+- **Notes:** unauthenticated cold-start primer (2026-12-01). Lazily imports `litellm` and runs `SELECT 1` through the shared pool (`get_container().pool`, skipped when None/in-memory). Touches no secrets/config/data. Scheduled every 5 min by Supabase pg_cron job `warmup-ping` (jobid 2) via pg_net. Doubles as the DB-down probe: the owner's UptimeRobot monitor (to be created) alerts on its status code (503 when the DB is down).
+
+## [GET|POST /internal/jobs/health_check]
+- **Handler:** backend/app/jobs/router.py (`run_job()` -> `JOBS["health_check"]` = `run_health_check` in backend/app/jobs/health_check.py). Same auth/handler as the generic `/internal/jobs/{name}` entry above.
+- **Request:** `CRON_SECRET` — `POST` reads `X-Cron-Secret`, `GET` reads `Authorization: Bearer <CRON_SECRET>` (each method reads only its own header).
+- **Response:** 200 `{"job": "health_check", "result": {"firing": [rule keys], "unknown": [rule keys], "purged": int, "alerting": "enabled"|"disabled", "messages_sent": int}}` (`messages_sent` absent when `alerting` is `"disabled"`: no `owner_alert_number` or WhatsApp config). 403/503/404/502 as the generic job entry.
+- **Notes:** evaluates the 4 health rules, drives the per-rule alert state machine, WhatsApps the owner via the `ops_alert` template (sent regardless of `send_mode` — owner-only), and purges `health_events` older than 14 days. Scheduled **every 5 min by Supabase pg_cron job `health-check` (jobid 3)** via pg_net, using the vault secret named `delivery_confirm_cron_secret` for the `X-Cron-Secret` header (reuse that exact name — see error_learnings 2026-12-02). Verify a tick via `net._http_response` status codes. Idempotent/safe to re-run (atomic claim + cooldown). See component_registry `run_health_check`.

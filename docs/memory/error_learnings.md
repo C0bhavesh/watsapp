@@ -584,3 +584,23 @@
 **Mistake/Issue:** Vercel Hobby keeps logs only briefly, so incident evidence there vanishes fast.
 **Correct:** use Supabase logs and the DB (outbound_messages, processed_webhooks, etc.) for forensics. Vercel CLI prints local time (IST); Supabase logs are UTC (IST = UTC+5:30), so convert before correlating.
 **Pattern:** pull evidence from durable stores first and normalise timezones before comparing.
+
+## [2026-12-02] asyncpg parameter type inference: `timestamptz <= $2 - $3::interval` fails to PREPARE
+**Mistake/Issue:** the health store's cooldown claim used `last_alerted_at <= $2 - $3::interval`; Postgres inferred `$2` as interval and failed to PREPARE ("operator does not exist: timestamptz <= interval"). In-memory store tests cannot catch this.
+**Correct:** compute the cutoff in Python (`now - cooldown`) and pass a plain timestamp parameter.
+**Pattern:** verify any new SQL via a PREPARE on a temp table through the Supabase MCP (temp table + PREPARE is harmless) before trusting in-memory-only tests.
+
+## [2026-12-02] Cloning a pg_cron job with `replace()` on the command also renamed the vault secret lookup
+**Mistake/Issue:** the `health-check` cron job was cloned from the existing job with `replace()` on the command text; that also rewrote the `vault.decrypted_secrets` name lookup, so it resolved to null, the `X-Cron-Secret` header was null, and the endpoint returned 403.
+**Correct:** always reuse the existing vault secret name `delivery_confirm_cron_secret`; after the first tick check `net._http_response` status codes.
+**Pattern:** when cloning a scheduled job, diff the final command, not just the intended substitution, and confirm the first run's HTTP status.
+
+## [2026-12-02] Meta re-categorised the `ops_alert` template UTILITY -> MARKETING at approval
+**Mistake/Issue:** `ops_alert` (template id 2769355513502501) was submitted as UTILITY but approved as MARKETING. Marketing templates have per-user frequency caps (error 131049) and higher cost.
+**Correct:** check actual delivery after the first real alert (Meta accepting the send does not prove delivery); owner decides whether to appeal the category.
+**Pattern:** read the approved category back from Meta, not the submitted one, and treat "accepted by API" as not-yet-delivered for owner-critical alerts.
+
+## [2026-12-02] SDD reviewers caught bugs unit tests could not (SQL PREPARE failure, alert flap-spam)
+**Mistake/Issue:** during the monitoring feature, SDD workflow reviewers found a production-breaking SQL bug (see PREPARE entry) and a flap-spam bug in the alert state machine; the in-memory unit tests passed both.
+**Correct:** keep the gated Postgres tests runnable (they need `TEST_DATABASE_URL` pointing at a scratch DB; currently ~95 are skipped without it).
+**Pattern:** in-memory parity is not Postgres parity; run the gated PG tests for any store change and keep the independent review step.

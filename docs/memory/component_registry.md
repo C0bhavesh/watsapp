@@ -354,6 +354,42 @@
 - **Purpose:** exposes the shared `LazyPool | None` (None when no `DATABASE_URL`, i.e. in-memory stores) so callers need not reach into repo internals.
 - **Used in:** `app.warmup` (`SELECT 1`). Per-instance pool `max_size` is now 2 (see error_learnings 2026-12-01).
 
+## HealthStore (Protocol) + InMemoryHealthStore + PostgresHealthStore (monitoring, 2026-12-02)
+- **File:** backend/app/store/health.py (own file; postgres.py already huge)
+- **Purpose:** `health_events` + per-rule `alert_state` persistence and the read-side counts the health rules need.
+- **Public API:** `HealthStore`: `add_event(kind, severity, detail, created_at)`, `count_events(kinds, since)`, `purge_events_before(cutoff)`, `count_stuck_outbound(older_than, created_after)`, `count_outbound_failures(since)`, `last_job_success(jobname)` (raises `HealthSourceUnavailable` if cron history unreadable), `ensure_golive(now)`, `get_alert_state(rule_key) -> AlertState`, `set_state(rule_key, expected, new, now) -> bool` (compare-and-set), `claim_alert(rule_key, now, cooldown) -> bool` (atomic), `release_alert(rule_key)`. Also `AlertState`, `HealthSourceUnavailable`. `InMemoryHealthStore()`; `PostgresHealthStore(pool: LazyPool)`.
+- **Used in:** `Container.health`, `core.health`, `core.health_rules`, `jobs.health_check`.
+- **Notes:** cooldown cutoff is computed in Python and passed as a timestamp (a `$2 - $3::interval` expression fails to PREPARE; error_learnings 2026-12-02). Known deferred debt: Protocol/`AlertState`/`HealthSourceUnavailable` should move to `store/base.py` (core currently imports `app.store.health`).
+
+## core/health.py — record_event / safe_detail / classify_failure (2026-12-02)
+- **File:** backend/app/core/health.py
+- **Purpose:** best-effort recording of operational failures as `health_events`.
+- **Public API:** `async record_event(c, kind, detail="", severity="error") -> None`; `safe_detail(text) -> str` (redacts token- and phone-shaped substrings, collapses whitespace, caps 200 chars); `classify_failure(exc) -> str` (`db_error` for `OSError`/asyncpg exceptions by module name so core never imports asyncpg, else `webhook_5xx`). Kind constants `KIND_WEBHOOK_5XX`, `KIND_DB_ERROR`, `KIND_TURN_TIMEOUT`, `KIND_TURN_FALLBACK`, `KIND_SLOW_TURN`.
+- **Used in:** `core.conversation`, `channels.whatsapp`, `channels.shopify_webhook`, `health_middleware`.
+- **Notes:** never raises; bounded by a 1s `asyncio.timeout`. On failure the event goes to a module-level in-process buffer (`deque`, maxlen 50) flushed on the next call; flush pops before writing and restores on failure, so concurrent flushes are race-safe. `llm_error` is NOT recorded (owner decision; spec documents the limit).
+
+## core/health_rules.py — evaluate_rules + thresholds (2026-12-02)
+- **File:** backend/app/core/health_rules.py
+- **Purpose:** pure rule evaluation over `HealthStore` counts.
+- **Public API:** `async evaluate_rules(store, now, golive) -> list[RuleResult]`; `RuleResult` (key, firing, unknown, ...); `alert_text(result)`, `clear_text(key)`. Rule keys `webhook_db_errors`, `outbound_stuck`, `turn_degraded`, `job_not_running`. Thresholds: webhook/db >=3 in 10 min; outbound stuck after 15 min or >=5 delivery failures in 30 min; turn >=3 in 15 min; job `delivery-confirm-sweep` silent >30 min.
+- **Notes:** a rule that raises is logged and skipped; `HealthSourceUnavailable` makes `job_not_running` `unknown` (not firing).
+
+## run_health_check (jobs/health_check.py, 2026-12-02)
+- **File:** backend/app/jobs/health_check.py
+- **Public API:** `async run_health_check(c: Container) -> dict[str, Any]`; `ALERT_COOLDOWN = 1h`, `EVENT_RETENTION = 14 days`. Registered as `health_check` in `jobs.router.JOBS` (see api_registry).
+- **Notes:** alert state machine per rule: `ok -> firing` via atomic `claim_alert` (one alert per cooldown); a failed send calls `release_alert` so the next tick retries; `last_alerted_at` is never cleared on re-fire; all-clear is held until the cooldown has elapsed since the last alert (flap damping) and is silent if the owner was never alerted. Alerting is disabled (logged) when `owner_alert_number` or WhatsApp config is missing. One rule's failure never blocks the others.
+
+## send_ops_alert (whatsapp_sender, 2026-12-02)
+- **File:** backend/app/channels/whatsapp_sender.py
+- **Public API:** `async send_ops_alert(http, cfg, to, text, timeout=...) -> SendResult` using template `OPS_ALERT_TEMPLATE = "ops_alert"` (lang `en`, one body param, single line).
+- **Used in:** `jobs.health_check`.
+- **Notes:** Meta re-categorised `ops_alert` from UTILITY to MARKETING at approval (template id 2769355513502501); marketing frequency caps (error 131049) may drop alerts.
+
+## health_middleware.WebhookHealthMiddleware + Container.health (2026-12-02)
+- **File:** backend/app/health_middleware.py (`BaseHTTPMiddleware`, added in `main.py`); backend/app/deps.py (`Container.health: HealthStore`, Postgres when `database_url` set else in-memory).
+- **Purpose:** records an unhandled exception or 5xx on `/webhook*` paths as `webhook_5xx`/`db_error` events.
+- **Notes:** `/webhook*` only (admin/jobs/health traffic never pollutes the signal); never alters the response. Deferred: rewrite as pure ASGI.
+
 ## classify_intent low reasoning_effort override (2026-12-01)
 - **File:** backend/app/agents/router.py (`classify_intent`)
 - **Notes:** if the provider's `extra_params` carries `reasoning_effort`, the classifier call overrides it to `"low"` on a fresh dict (caller's dict, reused by the specialist agent, is never mutated). Providers without `reasoning_effort` pass through unchanged.

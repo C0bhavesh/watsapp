@@ -69,9 +69,8 @@ perfection, changing what is sent to customers.
 - The admin page's Content-Security-Policy (`AdminSecurityHeadersMiddleware`) is `default-src 'self'`
   with no `img-src`, which blocks CDN images. Showing the real photo needs
   `img-src 'self' https://*.shopify.com https://*.shopifycdn.com` plus an updated pinned CSP assertion in
-  `tests/admin/test_security_headers.py`. STATUS: this security-header change is PENDING explicit owner
-  approval; the plan's frontend task must not run until the owner approves it (otherwise the panel keeps
-  the placeholder and the CSP stays untouched).
+  `tests/admin/test_security_headers.py`. STATUS: the owner explicitly approved this security-header change
+  on 2026-12-02 (allow Shopify image hosts only; nothing else in the policy changes).
 
 ### 4. Frontend (`app/admin/static/chats.js`, `chats.html`)
 

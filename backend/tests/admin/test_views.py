@@ -1416,6 +1416,89 @@ def test_manual_reply_sends_persists_and_pauses_ai(
     assert paused_until > datetime.now(UTC) + timedelta(hours=23)
 
 
+def test_manual_reply_marks_the_customers_unanswered_messages_answered(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    store = get_container().conversations
+    thread_id = asyncio.run(store.get_or_create("+919876500043"))
+    asyncio.run(store.append_inbound(thread_id, "where is it", None))
+    asyncio.run(store.append_inbound(thread_id, "hello??", None))
+    fake = _FakeTextSender(SendResult(ok=True, status_code=200, wamid="wamid.M3", error=None))
+    monkeypatch.setattr("app.admin.router.send_text", fake)
+
+    resp = client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "On it"})
+
+    assert resp.status_code == 200
+    assert asyncio.run(store.unanswered_user_messages(thread_id)) == []
+
+
+def test_leftover_clear_failure_after_a_sent_manual_reply_still_succeeds(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    store = get_container().conversations
+    normalized = "+919876500045"
+    thread_id = asyncio.run(store.get_or_create(normalized))
+    fake = _FakeTextSender(SendResult(ok=True, status_code=200, wamid="wamid.M5", error=None))
+    monkeypatch.setattr("app.admin.router.send_text", fake)
+
+    async def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("db blip secret-detail")
+
+    attached: list[tuple[int, str]] = []
+    real_attach = store.set_message_wamid
+
+    async def spy_attach(message_id: int, wamid: str) -> None:
+        attached.append((message_id, wamid))
+        await real_attach(message_id, wamid)
+
+    monkeypatch.setattr(store, "set_message_wamid", spy_attach)
+    monkeypatch.setattr(store, "unanswered_user_messages", boom)
+    monkeypatch.setattr(store, "mark_answered", boom)
+
+    with caplog.at_level("INFO"):
+        resp = client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "On it"})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "wamid": "wamid.M5"}
+    assert [w for _, w in attached] == ["wamid.M5"]
+    assert "admin_manual_reply" in caplog.text and "outcome=success" in caplog.text
+    assert "secret-detail" not in caplog.text
+    from datetime import UTC, datetime, timedelta
+
+    count = asyncio.run(
+        get_container().health.count_events(
+            ["turn_fallback"], datetime.now(UTC) - timedelta(minutes=1)
+        )
+    )
+    assert count == 1
+
+
+def test_failed_manual_reply_leaves_the_customers_messages_unanswered(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    store = get_container().conversations
+    thread_id = asyncio.run(store.get_or_create("+919876500044"))
+    asyncio.run(store.append_inbound(thread_id, "where is it", None))
+    fake = _FakeTextSender(SendResult(ok=False, status_code=500, wamid=None, error="boom"))
+    monkeypatch.setattr("app.admin.router.send_text", fake)
+
+    client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "On it"})
+
+    assert len(asyncio.run(store.unanswered_user_messages(thread_id))) == 1
+
+
 def test_manual_reply_send_mode_off_still_sends(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1540,9 +1623,9 @@ def test_manual_reply_row_visible_to_memory_and_retry(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """End-to-end: a row CREATED BY THE ENDPOINT (via a real POST) must be visible to the AI's
-    memory window (core/memory.load_history) and findable by delivery_retry's wamid lookup."""
+    memory window (core/memory.history_for) and findable by delivery_retry's wamid lookup."""
     from app.channels.whatsapp_sender import SendResult
-    from app.core.memory import load_history
+    from app.core.memory import history_for, open_conversation
 
     login(client)
     _seed_whatsapp_config()
@@ -1560,7 +1643,8 @@ def test_manual_reply_row_visible_to_memory_and_retry(
     assert resp.status_code == 200
 
     # (1) The manually-sent row is replayed into the AI's memory window as an assistant turn.
-    _conv_id, history = asyncio.run(load_history(get_container().conversations, normalized))
+    store = get_container().conversations
+    history = asyncio.run(history_for(store, asyncio.run(open_conversation(store, normalized))))
     assert any(m.role == "assistant" and m.content == "shipped today" for m in history)
 
     # (2) The same row is findable by delivery_retry via its wamid (so a delivery-failure webhook

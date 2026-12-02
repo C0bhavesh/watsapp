@@ -85,9 +85,9 @@ async def test_find_messages_by_user_id_includes_sender() -> None:
 
 async def test_manual_reply_row_is_visible_to_ai_memory() -> None:
     """A manual reply (role='assistant', sender='admin') must load into AI context exactly like
-    an AI-generated row -- core/memory.py::load_history only branches on `role`, never `sender`.
+    an AI-generated row -- core/memory.py::history_for only branches on `role`, never `sender`.
     """
-    from app.core.memory import load_history
+    from app.core.memory import history_for, open_conversation
 
     store = InMemoryConversationStore()
     user_id = "+919876500096"
@@ -96,7 +96,7 @@ async def test_manual_reply_row_is_visible_to_ai_memory() -> None:
     await store.append_message(
         conversation_id, "assistant", "It shipped yesterday.", sender="admin"
     )
-    _, history = await load_history(store, user_id)
+    history = await history_for(store, await open_conversation(store, user_id))
     assert any(m.role == "assistant" and m.content == "It shipped yesterday." for m in history)
 
 
@@ -224,11 +224,11 @@ async def test_find_messages_by_user_id_includes_sender_postgres() -> None:
 @pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="needs TEST_DATABASE_URL")
 async def test_manual_reply_row_is_visible_to_ai_memory_postgres() -> None:
     """A manual reply (role='assistant', sender='admin') must load into AI context exactly like
-    an AI-generated row -- core/memory.py::load_history only branches on `role`, never `sender`.
+    an AI-generated row -- core/memory.py::history_for only branches on `role`, never `sender`.
     """
     import uuid
 
-    from app.core.memory import load_history
+    from app.core.memory import history_for, open_conversation
     from app.store.pg_factory import LazyPool
     from app.store.postgres import PostgresConversationStore
 
@@ -240,7 +240,7 @@ async def test_manual_reply_row_is_visible_to_ai_memory_postgres() -> None:
     await store.append_message(
         conversation_id, "assistant", "It shipped yesterday.", sender="admin"
     )
-    _, history = await load_history(store, user_id)
+    history = await history_for(store, await open_conversation(store, user_id))
     assert any(m.role == "assistant" and m.content == "It shipped yesterday." for m in history)
     await pool.close()
 

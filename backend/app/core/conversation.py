@@ -15,6 +15,9 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import Sequence
+from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from app.admin.controls import AdminControls, load_controls
@@ -39,12 +42,13 @@ from app.core.health import (
     KIND_TURN_TIMEOUT,
     record_event,
 )
-from app.core.memory import load_history, persist_turn
+from app.core.memory import history_for, inbound_created_at, open_conversation, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
 from app.core.sanitize import strip_markdown
 from app.core.timing import timed
+from app.core.turn_batching import Batch, lead_turns, monotonic_now
 from app.deps import Container, active_llm
 from app.knowledge.loader import SEEDS_DIR, KnowledgeLoader
 from app.providers.base import LLMProvider, Message
@@ -66,8 +70,23 @@ logger = logging.getLogger("app.core.conversation")
 # reply, and nothing is logged. A caught TimeoutError here at least leaves a WARNING.
 TURN_TIMEOUT_SECONDS = 55.0
 
+# Another batched round starts only if at least this much of the turn budget is left (a round
+# is the debounce plus one LLM call plus the send); otherwise the leftover messages wait for the
+# next inbound message rather than risk the turn timeout cutting a round off. Must stay well
+# below TURN_TIMEOUT_SECONDS, and the turn lease (turn_batching.LEASE_SECONDS) above it.
+MIN_ROUND_BUDGET_SECONDS = 25.0
+# Most further same-sender texts of one Meta delivery folded into a single turn (the handler
+# starts another turn for any overflow, so no message is dropped).
+MAX_SIBLINGS = 10
+
+# Monotonic deadline of the turn in progress, set by run_turn so _run_turn (whose signature
+# tests patch) can tell how much budget is left. None outside run_turn.
+_turn_deadline: ContextVar[float | None] = ContextVar("turn_deadline", default=None)
+
 # A turn that completes but takes longer than this is recorded as a slow_turn health event.
-SLOW_TURN_SECONDS = 20.0
+# 30 s, not 20: the 3-8 s burst debounce is part of every leader's turn, so a healthy leader
+# already spends most of that before the LLM starts.
+SLOW_TURN_SECONDS = 30.0
 
 # How long the AI stays silent after a handoff, so a human can take the conversation over in
 # the same chat. Self-expiring -- no admin action is needed to resume (design spec).
@@ -134,7 +153,12 @@ async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> Age
     return await customer_support.run(context)
 
 
-async def run_turn(c: Container, event: InboundText, budget_seconds: float | None = None) -> None:
+async def run_turn(
+    c: Container,
+    event: InboundText,
+    budget_seconds: float | None = None,
+    siblings: Sequence[InboundText] = (),
+) -> None:
     """Run one conversation turn for a fresh inbound text message and send the reply.
 
     Failures anywhere in this pipeline (Shopify, the LLM provider, sending the reply) are
@@ -146,6 +170,10 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
     ``budget_seconds`` is what is left of the CALLER's whole-request budget (the webhook
     handler batches several messages per delivery); the turn gets whichever of that and
     ``TURN_TIMEOUT_SECONDS`` is smaller, so neither ceiling can be exceeded.
+
+    ``siblings`` are further new texts from the SAME sender delivered in the same Meta webhook:
+    they are stored right after ``event`` (arrival order) and answered in the same batch, so a
+    burst delivered together gets one reply instead of one debounce + reply per message.
     """
     timeout = (
         TURN_TIMEOUT_SECONDS
@@ -153,9 +181,13 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
         else min(budget_seconds, TURN_TIMEOUT_SECONDS)
     )
     started = time.monotonic()
+    deadline_token = _turn_deadline.set(monotonic_now() + timeout)
     try:
         async with asyncio.timeout(timeout), timed("total"):
-            await _run_turn(c, event)
+            if siblings:
+                await _run_turn(c, event, siblings)
+            else:
+                await _run_turn(c, event)
     except TimeoutError:
         logger.warning("conversation turn timed out after %.2fs", timeout)
         await record_event(c, KIND_TURN_TIMEOUT, f"budget={timeout:.0f}s")
@@ -166,17 +198,37 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
         elapsed = time.monotonic() - started
         if elapsed > SLOW_TURN_SECONDS:
             await record_event(c, KIND_SLOW_TURN, f"elapsed={elapsed:.0f}s", severity="warning")
+    finally:
+        _turn_deadline.reset(deadline_token)
 
 
-async def _run_turn(c: Container, event: InboundText) -> None:
+def _will_send(controls: AdminControls, phone: str | None) -> bool:
+    """Whether a reply will actually go out for this sender under these controls.
+
+    Fully decided by the send-mode gates + allowlist, so it is knowable BEFORE any LLM work:
+    the typing indicator fires only for conversations that will get a reply, and shadow /
+    not-allowlisted turns still persist their reply but never send it (off and paused never
+    reach this point)."""
+    return controls.send_mode == "live" or (
+        controls.send_mode == "allowlist"
+        and phone is not None
+        and phone in controls.allowlist_phones
+    )
+
+
+async def _run_turn(
+    c: Container, event: InboundText, siblings: Sequence[InboundText] = ()
+) -> None:
+    siblings = siblings[:MAX_SIBLINGS]
     async with timed("load_controls"):
         controls = await load_controls(c.config)
     if controls.send_mode == "off":
         return
     async with timed("load_whatsapp_config"):
-        wa_cfg = await load_whatsapp_config(c.config)
-    if wa_cfg is None:
+        loaded_cfg = await load_whatsapp_config(c.config)
+    if loaded_cfg is None:
         return
+    wa_cfg: WhatsAppConfig = loaded_cfg
 
     phone = normalize_phone(event.wa_id)
     # DPDP right-to-erasure depends on this key: POST /admin/erasure deletes conversations and
@@ -185,130 +237,271 @@ async def _run_turn(c: Container, event: InboundText) -> None:
     # rows -- the endpoint reported success while the whole chat history survived. Fall back to
     # the raw wa_id only when normalization fails, so an unparseable number degrades to a
     # working (if un-erasable) conversation rather than crashing the turn.
-    async with timed("load_history"):
-        conversation_id, history = await load_history(c.conversations, phone or event.wa_id)
-    now = datetime.now(UTC)
+    async with timed("store_inbound"):
+        conversation_id = await open_conversation(c.conversations, phone or event.wa_id)
+        now = datetime.now(UTC)
+        # Stored the moment it arrives, stamped with the customer's send time (Meta `timestamp`),
+        # so the admin thread shows customer messages in the order they were sent (spec
+        # 2026-12-02). Unanswered until a reply that considered it is persisted.
+        inbound_id = await c.conversations.append_inbound(
+            conversation_id, event.text, inbound_created_at(event.timestamp, now)
+        )
+        inbound_ids = [inbound_id]
+        for sibling in siblings:
+            inbound_ids.append(
+                await c.conversations.append_inbound(
+                    conversation_id, sibling.text, inbound_created_at(sibling.timestamp, now)
+                )
+            )
     paused_until = await c.conversations.get_paused_until(conversation_id)
     if paused_until is not None and now < paused_until:
-        await c.conversations.append_message(conversation_id, "user", event.text)
+        # Marked answered at once, so it is never answered after the pause ends -- together with
+        # any leftovers (budget cut, round cap, kill switch, failed persist), so none of them is
+        # pulled into a prompt once the pause expires.
+        leftovers = await c.conversations.unanswered_user_messages(conversation_id)
+        await c.conversations.mark_answered(
+            sorted({*inbound_ids, *(m.id for m in leftovers if m.id is not None)})
+        )
         logger.info(
             "inbound message stored but not answered: conversation %s is paused until %s",
             conversation_id, paused_until,
         )
         return
 
-    # Whether a reply will actually go out is fully decided by the send-mode gates + allowlist,
-    # and is knowable HERE -- before any LLM work (off and paused already returned above). We
-    # resolve it up front so the typing indicator fires ONLY for conversations that will get a
-    # reply: shadow / not-allowlisted / off / paused never show 'typing...'.
-    will_send = controls.send_mode == "live" or (
-        controls.send_mode == "allowlist"
-        and phone is not None
-        and phone in controls.allowlist_phones
-    )
-    typing_task: asyncio.Task[None] | None = None
-    if will_send:
-        # Mark the inbound message read + show 'typing...' concurrently with the rest of the
-        # turn, so the customer sees activity during the LLM latency. send_typing_indicator
-        # swallows its own errors; the finally below cancels/awaits this task so it can never
-        # leak nor let a failure break the turn.
-        typing_task = asyncio.create_task(
-            send_typing_indicator(c.http, wa_cfg, event.message_id)
-        )
+    # Burst batching (spec 2026-12-02): this invocation answers only if it wins the
+    # conversation's turn lease. Otherwise its message is already stored unanswered and the
+    # current leader picks it up, so this webhook simply acks. The leader re-reads the kill
+    # switch before every follow-up round, so "off" still stops replies mid-burst.
+    deadline = _turn_deadline.get() or monotonic_now() + TURN_TIMEOUT_SECONDS
+    round_controls = controls
+    rounds_started = 0
 
-    try:
-        # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so
-        # it stays unconditional and every agent's prompt can use it. count_orders (ingest) and
-        # active_llm (config) are independent reads with no ordering dependency, so run them
-        # concurrently. Both share the one pg pool (max_size=2), and active_llm issues its own
-        # reads sequentially, so at most 2 DB calls are ever in flight -- within the cap. Nothing
-        # is cached: controls/active_llm are re-read live every turn.
-        async def _resolve_order_count() -> int:
-            async with timed("count_orders"):
-                return (await c.ingest.count_orders_by_phone(phone)) if phone else 0
+    # Every inbound message gets its OWN read receipt + 'typing...' (Meta's mark-read covers only
+    # that message and earlier ones), leader and non-leader alike, as soon as it is stored and the
+    # conversation is known not to be paused. Fires ONLY for conversations that will get a reply
+    # (live / allowlisted); follow-up rounds send none. send_typing_indicator swallows its own
+    # errors; the finally below makes sure the task never leaks or breaks the turn.
+    typing_tasks: list[asyncio.Task[None]] = []
+    if _will_send(controls, phone):
+        typing_tasks = [
+            asyncio.create_task(send_typing_indicator(c.http, wa_cfg, e.message_id))
+            for e in (event, *siblings)
+        ]
 
-        async def _resolve_llm() -> tuple[LLMProvider, str, str, dict[str, object] | None] | None:
-            async with timed("active_llm"):
-                return await active_llm(c.settings, c.config)
-
-        order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
-        is_vip = order_count >= controls.vip_order_count_threshold
-        handoff = False
-        if llm is None:
-            await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
-            reply_text = copy_for("error_fallback", controls.default_language)
-        else:
-            try:
-                reply_text, handoff = await _agent_reply(
-                    c, event, history, phone, is_vip, llm, controls
+    async def before_round() -> bool:
+        nonlocal round_controls, rounds_started
+        if rounds_started > 0:
+            round_controls = await load_controls(c.config)
+            if round_controls.send_mode == "off":
+                return False
+            if deadline - monotonic_now() < MIN_ROUND_BUDGET_SECONDS:
+                logger.info(
+                    "no follow-up round for conversation %s: too little turn budget left",
+                    conversation_id,
                 )
-            except Exception:
-                # Each agent catches ProviderError itself; anything ELSE raised in this section
-                # (a KeyError in prompt formatting, an unexpected store error) used to reach
-                # run_turn's blanket handler, which logs and sends nothing. A specialist failure
-                # must degrade to the fixed copy and still be delivered -- never silence.
-                logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
-                await record_event(c, KIND_TURN_FALLBACK, "agent_exception")
-                reply_text = copy_for("error_fallback", controls.default_language)
-                handoff = False
+                return False
+        rounds_started += 1
+        return True
 
-        if not reply_text.strip():
-            # A completion that's e.g. only a code fence, or an agent's own degraded reply, can
-            # strip down to nothing -- never persist/send a blank WhatsApp message.
-            reply_text = copy_for("error_fallback", controls.default_language)
+    mark_failed = False
 
-        if handoff:
-            # All five specialists ask the model for the same {"reply", "handoff"} contract and
-            # parse the flag, so a model-judged "I can't resolve this" (the multilingual path the
-            # English phrase list cannot match) escalates from whichever one answered -- formerly
-            # only customer_support requested the flag, so the other four told the customer they
-            # were connecting the team while nothing paused. The reply itself is still sent below.
-            await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
-            await c.conversations.mark_handoff_attempted(conversation_id, now)
-
-        async with timed("persist_turn"):
-            assistant_message_id = await persist_turn(
-                c.conversations, conversation_id, event.text, reply_text
+    async def answer(batch: Batch) -> bool:
+        nonlocal mark_failed
+        try:
+            return await _answer_batch(
+                c, event, round_controls, wa_cfg, phone, conversation_id, batch
             )
+        except _BatchMarkFailedError:
+            mark_failed = True
+            return False
 
-        # Same decision as `will_send` above (shadow / not-allowlisted never send; off/paused
-        # already returned earlier). persist + handoff-pause above still run for a shadow turn.
-        if not will_send:
-            return
-
-        async with timed("send_text"):
-            result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
-        if not result.ok:
-            # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it
-            # is safe to log directly.
-            logger.warning(
-                "whatsapp send failed: status=%s error=%s", result.status_code, result.error
-            )
-        elif result.wamid:
-            # Only after a genuine, successful send: attach WhatsApp's wamid to the assistant row
-            # so a later delivery/read status callback can be routed back to this message. A
-            # transient failure here must NOT propagate: the customer's reply already went out,
-            # and an unhandled exception would abort the handoff owner-alert below (the customer
-            # would be told "connecting you to our team" while nobody is ever paged). Delivery-
-            # status tracking is best-effort telemetry -- swallow and warn, never block the alert.
-            try:
-                await c.conversations.set_message_wamid(assistant_message_id, result.wamid)
-            except Exception:
-                logger.exception("failed to record wamid for delivery-status tracking")
-
-        if handoff:
-            # Deliberately after the customer's reply and inside the same send gating above:
-            # off/shadow suppress all outbound traffic, and in allowlist mode a conversation that
-            # was never answered must not page the owner either.
-            await _alert_owner(c, wa_cfg, controls.owner_alert_number, phone or event.wa_id)
+    completed = False
+    try:
+        answered_rounds = await lead_turns(
+            c.conversations, conversation_id, answer, before_round=before_round
+        )
+        completed = True
+        left = (
+            await c.conversations.unanswered_user_messages(conversation_id)
+            if answered_rounds > 0 and not mark_failed
+            else []
+        )
+        if left:
+            # This leader stopped (round cap, turn budget, kill switch, failed mark) with customer
+            # messages still unanswered; they wait for the next inbound message.
+            await record_event(c, KIND_TURN_FALLBACK, "batch_leftover")
     finally:
-        if typing_task is not None:
-            # Cancel + await so the task never leaks if the turn returns early, raises, or is
-            # cancelled by the timeout. Suppress CancelledError (awaiting a cancelled task) and
-            # any stray error (send_typing_indicator already swallows its own).
-            typing_task.cancel()
+        for typing_task in typing_tasks:
+            # A normal finish awaits the call (bounded by its own short timeout) so a non-leader
+            # that returns at once still delivers its receipt; a raise or the turn timeout
+            # cancels it. Either way it is awaited, so it never leaks. Suppress CancelledError
+            # (awaiting a cancelled task) and any stray error.
+            if not completed:
+                typing_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await typing_task
+    if answered_rounds == 0:
+        logger.info(
+            "inbound message %s left to the active turn of conversation %s",
+            inbound_id, conversation_id,
+        )
+
+
+class _BatchMarkFailedError(Exception):
+    """Persist/mark failed (already recorded as a health event): stop leading, no leftover alarm."""
+
+
+async def _answer_batch(
+    c: Container,
+    event: InboundText,
+    controls: AdminControls,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+) -> bool:
+    """Answer one debounced batch of customer messages with ONE reply, exactly as a single
+    message used to be answered (classify, resolve, agent, persist, send, handoff alert).
+
+    Raises _BatchMarkFailedError (caught by the caller, which stops leading) if persisting or
+    marking fails. Returns False -- stop leading -- when the conversation was paused meanwhile
+    (a handoff in an earlier round, or an admin manual reply during the debounce), after
+    marking the batch answered exactly like a message that arrives during a pause.
+    """
+    now = datetime.now(UTC)
+    paused_until = await c.conversations.get_paused_until(conversation_id)
+    if paused_until is not None and now < paused_until:
+        await c.conversations.mark_answered(batch.ids)
+        logger.info(
+            "batch of %d message(s) stored but not answered: conversation %s is paused until %s",
+            len(batch.ids), conversation_id, paused_until,
+        )
+        return False
+
+    # The combined text feeds the SAME classifier and agents a single message did. Ownership is
+    # still enforced downstream (resolve_by_phone / resolve_by_order_name re-fetch and check the
+    # sender), never by anything the text claims; the LLM still triggers no mutation.
+    batch_event = replace(event, text=batch.text)
+    async with timed("load_history"):
+        history = await history_for(c.conversations, conversation_id, exclude_ids=batch.ids)
+
+    # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so it
+    # stays unconditional and every agent's prompt can use it. count_orders (ingest) and
+    # active_llm (config) are independent reads with no ordering dependency, so run them
+    # concurrently. Both share the one pg pool (max_size=2), and active_llm issues its own reads
+    # sequentially, so at most 2 DB calls are ever in flight -- within the cap. Nothing is
+    # cached: controls/active_llm are re-read live every turn.
+    async def _resolve_order_count() -> int:
+        async with timed("count_orders"):
+            return (await c.ingest.count_orders_by_phone(phone)) if phone else 0
+
+    async def _resolve_llm() -> tuple[LLMProvider, str, str, dict[str, object] | None] | None:
+        async with timed("active_llm"):
+            return await active_llm(c.settings, c.config)
+
+    order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
+    is_vip = order_count >= controls.vip_order_count_threshold
+    handoff = False
+    if llm is None:
+        await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
+        reply_text = copy_for("error_fallback", controls.default_language)
+    else:
+        try:
+            reply_text, handoff = await _agent_reply(
+                c, batch_event, history, phone, is_vip, llm, controls
+            )
+        except Exception:
+            # Each agent catches ProviderError itself; anything ELSE raised in this section (a
+            # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
+            # blanket handler, which logs and sends nothing. A specialist failure must degrade to
+            # the fixed copy and still be delivered -- never silence.
+            logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
+            await record_event(c, KIND_TURN_FALLBACK, "agent_exception")
+            reply_text = copy_for("error_fallback", controls.default_language)
+            handoff = False
+
+    if not reply_text.strip():
+        # A completion that's e.g. only a code fence, or an agent's own degraded reply, can strip
+        # down to nothing -- never persist/send a blank WhatsApp message.
+        reply_text = copy_for("error_fallback", controls.default_language)
+
+    # Kill-switch freshness: controls may have changed during the 3-8 s debounce or the LLM call
+    # above, so re-read them right before anything is persisted or sent. "off" mid-turn behaves
+    # like a kill switch flipped between rounds (before_round): stop leading, send nothing and
+    # leave the batch unanswered (no reply persisted, no handoff pause or alert). Shadow /
+    # not-allowlisted still persist + mark answered, but never send.
+    async with timed("reload_controls"):
+        controls = await load_controls(c.config)
+    if controls.send_mode == "off":
+        logger.info(
+            "send mode switched off mid-turn, batch left unanswered: conversation=%s messages=%d",
+            conversation_id, len(batch.ids),
+        )
+        return False
+    will_send = _will_send(controls, phone)
+
+    # The coordinator requires the batch to be marked answered BEFORE this returns True. A failure
+    # here raises _BatchMarkFailedError by design; the `answer` closure in _run_turn catches it
+    # and stops leading, so it never reaches a retry that re-answers the batch. Nothing has been
+    # sent yet, so the messages simply stay unanswered for the next inbound message.
+    try:
+        async with timed("persist_turn"):
+            assistant_message_id = await persist_turn(
+                c.conversations, conversation_id, reply_text
+            )
+            await c.conversations.mark_answered(batch.ids)
+    except Exception as exc:
+        logger.warning(
+            "batch not marked answered, leaving it for the next turn: conversation=%s "
+            "messages=%d type=%s",
+            conversation_id, len(batch.ids), type(exc).__name__,
+        )
+        await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
+        raise _BatchMarkFailedError from exc
+
+    # Only after the reply is persisted and the batch marked answered: a failed persist/mark must
+    # never leave the conversation paused for 24 h with nothing sent (and the paused branch
+    # clearing the leftovers).
+    if handoff:
+        # All five specialists ask the model for the same {"reply", "handoff"} contract and parse
+        # the flag, so a model-judged "I can't resolve this" escalates from whichever one
+        # answered. The reply itself is still sent below; the pause also stops any follow-up
+        # round of this burst (checked at the top of the next _answer_batch).
+        await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+        await c.conversations.mark_handoff_attempted(conversation_id, now)
+
+    # `will_send` comes from the freshly re-read controls above (shadow / not-allowlisted never
+    # send). persist + handoff-pause above still run for a shadow turn.
+    if not will_send:
+        return True
+
+    async with timed("send_text"):
+        result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
+    if not result.ok:
+        # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it is
+        # safe to log directly.
+        logger.warning(
+            "whatsapp send failed: status=%s error=%s", result.status_code, result.error
+        )
+        # The batch is already marked answered, so there is no retry; surface it for health.
+        await record_event(c, KIND_TURN_FALLBACK, "send_failed")
+    elif result.wamid:
+        # Only after a genuine, successful send: attach WhatsApp's wamid to the assistant row so
+        # a later delivery/read status callback can be routed back to this message. A transient
+        # failure here must NOT propagate: the customer's reply already went out, and an
+        # unhandled exception would abort the handoff owner-alert below. Delivery-status tracking
+        # is best-effort telemetry -- swallow and warn, never block the alert.
+        try:
+            await c.conversations.set_message_wamid(assistant_message_id, result.wamid)
+        except Exception:
+            logger.exception("failed to record wamid for delivery-status tracking")
+
+    if handoff:
+        # Deliberately after the customer's reply and inside the same send gating above:
+        # off/shadow suppress all outbound traffic, and in allowlist mode a conversation that was
+        # never answered must not page the owner either.
+        await _alert_owner(c, wa_cfg, controls.owner_alert_number, phone or event.wa_id)
+    return True
 
 
 async def _alert_owner(

@@ -2,6 +2,7 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -20,7 +21,7 @@ from app.channels.whatsapp_inbound import (
 from app.channels.whatsapp_signature import verify_meta_hmac
 from app.config.crypto import VaultError
 from app.core.apply_status import apply_delivery_status
-from app.core.conversation import TURN_TIMEOUT_SECONDS, run_turn
+from app.core.conversation import MAX_SIBLINGS, TURN_TIMEOUT_SECONDS, run_turn
 from app.core.health import classify_failure, record_event
 from app.core.order_actions import dispatch_button
 from app.core.timing import timed
@@ -62,6 +63,28 @@ async def verify_webhook(request: Request) -> Response:
     if mode == "subscribe" and challenge is not None and _ascii_compare(cfg.verify_token, token):
         return PlainTextResponse(challenge, status_code=200)
     return PlainTextResponse("forbidden", status_code=403)
+
+
+def _group_new_texts(
+    events: Sequence[Any], new_flags: Sequence[bool]
+) -> tuple[dict[int, list[InboundText]], set[int]]:
+    """Group the NEW text events of each sender (by wa_id, arrival order) into chunks of at most
+    1 + MAX_SIBLINGS. Returns ({index of a chunk's first text: its sibling events}, {indexes of
+    the siblings, which are handled by the first text's turn instead of their own})."""
+    by_sender: dict[str, list[int]] = {}
+    for index, event in enumerate(events):
+        if new_flags[index] and isinstance(event, InboundText):
+            by_sender.setdefault(event.wa_id, []).append(index)
+    group_siblings: dict[int, list[InboundText]] = {}
+    grouped_away: set[int] = set()
+    size = 1 + MAX_SIBLINGS
+    for indexes in by_sender.values():
+        for start in range(0, len(indexes), size):
+            chunk = indexes[start : start + size]
+            if len(chunk) > 1:
+                group_siblings[chunk[0]] = [events[i] for i in chunk[1:]]
+                grouped_away.update(chunk[1:])
+    return group_siblings, grouped_away
 
 
 @router.post("/webhook/whatsapp")
@@ -155,11 +178,30 @@ async def _handle_webhook(request: Request) -> Response:
     # ceiling let an N-message batch run for N x the ceiling with nothing capping the request
     # itself. Every event is still recorded and acked below, so a loop that stops early leaves
     # nothing unacknowledged to Meta.
-    for event in events:
-        is_new = await c.messages.record_if_new(event.message_id)
+    # Dedupe every event first (is_new False events are never processed), then group the NEW texts
+    # of each sender: a customer's burst is often delivered in ONE webhook, and it must be
+    # answered with one reply, not one debounce + reply per message. The group's first text runs
+    # ONE turn carrying the rest as siblings; the siblings are not run separately. A group is at
+    # most 1 + MAX_SIBLINGS texts -- overflow forms further groups, so no message is dropped.
+    # If a dedupe call raises for event k, events 0..k-1 are already recorded as seen, so they are
+    # still processed below and only THEN is the original error re-raised (the webhook fails for
+    # this delivery as before; Meta's retry reaches event k onwards, never silently losing 0..k-1).
+    new_flags: list[bool] = []
+    dedupe_error: Exception | None = None
+    for e in events:
+        try:
+            new_flags.append(await c.messages.record_if_new(e.message_id))
+        except Exception as exc:
+            dedupe_error = exc
+            break
+    group_siblings, grouped_away = _group_new_texts(events[: len(new_flags)], new_flags)
+    for index, event in enumerate(events[: len(new_flags)]):
+        is_new = new_flags[index]
         if is_new:
             processed += 1
-            if isinstance(event, InboundText):
+            if index in grouped_away:
+                pass
+            elif isinstance(event, InboundText):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     logger.warning(
@@ -168,7 +210,11 @@ async def _handle_webhook(request: Request) -> Response:
                         len(events) - processed + 1,
                     )
                 else:
-                    await run_turn(c, event, budget_seconds=remaining)
+                    siblings = group_siblings.get(index)
+                    if siblings:
+                        await run_turn(c, event, budget_seconds=remaining, siblings=siblings)
+                    else:
+                        await run_turn(c, event, budget_seconds=remaining)
             elif isinstance(event, InboundImage):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -235,6 +281,9 @@ async def _handle_webhook(request: Request) -> Response:
                 "event_type": type(event).__name__,
             }
         )
+
+    if dedupe_error is not None:
+        raise dedupe_error
 
     return JSONResponse(
         {"ok": True, "processed": processed, "duplicate": duplicate, "results": results}

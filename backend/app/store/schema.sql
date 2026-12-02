@@ -163,6 +163,29 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS last_error_code text;
 -- documented here as the source-of-truth DDL.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender text;
 
+-- Message arrival storage + burst batching (2026-12-02,
+-- docs/superpowers/specs/2026-12-02-message-batching-design.md). A customer row stored at ARRIVAL
+-- (ConversationStore.append_inbound) starts answered = false and is flipped to true by
+-- mark_answered once a reply that considered it is persisted (or at once when the chat is paused).
+-- Every other insert path (assistant replies, admin manual replies) writes answered = true
+-- explicitly. The column DEFAULT is true ON PURPOSE (owner/controller decision 2026-12-02): every
+-- existing row, and any customer row written by pre-batching code (between the migration and the
+-- deploy, or after a rollback), counts as already answered and can never be answered twice; only
+-- append_inbound writes answered = false, explicitly. Adding the column with a constant DEFAULT
+-- fills existing rows with true, so NO backfill UPDATE is needed. NOTE: an OWNER-RUN manual
+-- migration -- nothing in the app executes schema.sql automatically; documented here as the
+-- source-of-truth DDL.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS answered boolean NOT NULL DEFAULT true;
+-- Partial index: the coordinator's unanswered_user_messages read is
+-- WHERE conversation_id = $1 AND role = 'user' AND NOT answered, and almost every row is answered.
+CREATE INDEX IF NOT EXISTS idx_messages_unanswered ON messages (conversation_id)
+    WHERE role = 'user' AND NOT answered;
+-- Per-conversation turn lease: exactly one webhook invocation (the "leader") answers a burst.
+-- claim_turn is one atomic conditional UPDATE (free, or lease expired); release_turn clears it
+-- only for the same owner. turn_owner is a random uuid4 hex, never PII.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS turn_owner text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS turn_lease_until timestamptz;
+
 CREATE TABLE IF NOT EXISTS knowledge_overrides (
     kind        text PRIMARY KEY,
     content     text NOT NULL,

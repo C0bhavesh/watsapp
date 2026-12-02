@@ -479,6 +479,10 @@ class StoredMessage:
     created_at: str | None
     delivery_status: str | None = None
     sender: str | None = None
+    # The messages-row id (message batching, 2026-12-02): the coordinator marks exactly these ids
+    # answered and excludes them from the LLM history. Populated by every store read; defaulted so
+    # keyword construction sites stay valid.
+    id: int | None = None
 
 
 class ConversationStore(Protocol):
@@ -525,11 +529,41 @@ class ConversationStore(Protocol):
         self, limit: int = 50, *, before: str | None = None, phone_like: str | None = None
     ) -> list[ConversationSummary]: ...
 
-    async def recent_messages(self, conversation_id: int, limit: int) -> list[StoredMessage]: ...
+    # exclude_ids (message batching, 2026-12-02): ids of the batch being answered, which must not
+    # also be replayed as history. Ordered oldest-first by (created_at, id).
+    async def recent_messages(
+        self, conversation_id: int, limit: int, exclude_ids: Sequence[int] = ()
+    ) -> list[StoredMessage]: ...
 
+    # Writes answered = true: a row stored through this method never needs a reply (assistant
+    # replies, admin manual replies). Customer messages arrive through append_inbound instead.
     async def append_message(
         self, conversation_id: int, role: str, content: str, sender: str | None = None
     ) -> int: ...
+
+    # --- Message arrival storage + burst batching (2026-12-02 spec) ---
+
+    # Stores a customer (role='user') message the moment it arrives, answered = false, stamped
+    # with the customer's send time when known (created_at) else the DB clock. Returns the id.
+    async def append_inbound(
+        self, conversation_id: int, content: str, created_at: datetime | None = None
+    ) -> int: ...
+
+    # role='user' AND NOT answered for this conversation, ordered by id (arrival order).
+    async def unanswered_user_messages(self, conversation_id: int) -> list[StoredMessage]: ...
+
+    # answered = true for exactly these ids. An empty sequence is a no-op.
+    async def mark_answered(self, message_ids: Sequence[int]) -> None: ...
+
+    # ONE atomic conditional UPDATE: takes the conversation's turn lease for `owner` until
+    # `lease_until` if it is free or expired (turn_lease_until <= now). True = this caller leads.
+    # `now`/`lease_until` are computed by the caller in Python (no SQL interval arithmetic).
+    async def claim_turn(
+        self, conversation_id: int, owner: str, now: datetime, lease_until: datetime
+    ) -> bool: ...
+
+    # Clears the lease only if `owner` still holds it (a late release never frees a successor's).
+    async def release_turn(self, conversation_id: int, owner: str) -> None: ...
 
     # Attaches WhatsApp's message id to an already-persisted message row, once the actual send
     # (which happens AFTER persist_turn writes the row) succeeds and returns a wamid. No-op if the

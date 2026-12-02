@@ -28,6 +28,7 @@ from app.channels.whatsapp_config import (
 from app.channels.whatsapp_sender import SendResult, WhatsAppSendError, send_text
 from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
+from app.core.health import KIND_TURN_FALLBACK, record_event
 from app.core.phone import normalize_phone
 from app.deps import build_provider, get_container
 from app.jobs.outbox_drain import OUTCOME_SENT, OUTCOME_SUPPRESSED, send_inline_outbound
@@ -1278,6 +1279,16 @@ async def send_manual_reply(
             logger.exception("failed to record wamid for manual admin reply")
 
     _audit("admin_manual_reply", "success", resource=f"thread:{thread_id}")
+    # The human has handled whatever the customer was waiting on: clear their unanswered rows so
+    # the AI never answers them (or folds them into a prompt) once the pause ends. Runs LAST and
+    # guarded: the message already went out, so a store error here must not turn the response
+    # into a 500 (inviting a duplicate resend) or skip the wamid / audit above.
+    try:
+        leftovers = await c.conversations.unanswered_user_messages(thread_id)
+        await c.conversations.mark_answered([m.id for m in leftovers if m.id is not None])
+    except Exception as exc:
+        logger.warning("admin reply leftover clear failed: type=%s", type(exc).__name__)
+        await record_event(c, KIND_TURN_FALLBACK, "admin_leftover_clear_failed")
     return {"ok": True, "wamid": result.wamid}
 
 

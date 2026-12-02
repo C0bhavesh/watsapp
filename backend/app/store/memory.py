@@ -101,6 +101,11 @@ class _MessageRow:
     # Display-only marker distinguishing a manually-typed admin reply from an AI-generated one.
     # Defaulted to None (AI) so the existing append_message construction site stays unchanged.
     sender: str | None = None
+    # Message batching (2026-12-02): False only for a customer row stored at arrival by
+    # append_inbound and not yet considered by a reply. Defaulted True so append_message rows
+    # (assistant replies, admin replies, seeded history) never look unanswered -- the in-memory
+    # analogue of the Postgres append_message writing answered = true explicitly.
+    answered: bool = True
 
 
 def _message_view(row: _MessageRow) -> StoredMessage:
@@ -111,7 +116,18 @@ def _message_view(row: _MessageRow) -> StoredMessage:
         created_at=row.created_at,
         delivery_status=row.delivery_status,
         sender=row.sender,
+        id=row.id,
     )
+
+
+_MIN_TS = datetime.min.replace(tzinfo=UTC)
+
+
+def _message_sort_key(row: _MessageRow) -> tuple[datetime, int]:
+    """(created_at, id) -- mirrors the Postgres ORDER BY created_at, id. created_at can now be the
+    customer's send time (append_inbound), so insertion order alone is no longer chronological, and
+    two messages sent in the same second keep their arrival (id) order."""
+    return (_parse_iso(row.created_at) or _MIN_TS, row.id)
 
 
 @dataclass
@@ -1062,6 +1078,10 @@ class InMemoryConversationStore:
         # Mirrors conversations.last_read_at (DEFAULT now() in Postgres). Stamped at row creation
         # so a brand-new thread starts with zero unread, exactly like the Postgres column default.
         self._last_read_at: dict[int, datetime] = {}
+        # Turn lease (message batching, 2026-12-02): mirrors conversations.turn_owner /
+        # turn_lease_until. claim_turn / release_turn are the only writers.
+        self._turn_owner: dict[int, str] = {}
+        self._turn_lease_until: dict[int, datetime] = {}
         self._next_id = 1
 
     async def get_or_create(self, user_id: str) -> int:
@@ -1104,7 +1124,7 @@ class InMemoryConversationStore:
             conversation_id = self._conversations.get(user_id)
             if conversation_id is None:
                 continue
-            rows = self._messages.get(conversation_id, [])
+            rows = self._ordered_rows(conversation_id)
             if rows:
                 result[user_id] = _message_view(rows[-1])
         return result
@@ -1115,8 +1135,13 @@ class InMemoryConversationStore:
                 return user_id
         return None
 
-    async def recent_messages(self, conversation_id: int, limit: int) -> list[StoredMessage]:
-        return [_message_view(r) for r in self._messages.get(conversation_id, [])[-limit:]]
+    async def recent_messages(
+        self, conversation_id: int, limit: int, exclude_ids: Sequence[int] = ()
+    ) -> list[StoredMessage]:
+        # exclude_ids: the batch being answered must not also appear as history (2026-12-02).
+        excluded = set(exclude_ids)
+        rows = [r for r in self._ordered_rows(conversation_id) if r.id not in excluded]
+        return [_message_view(r) for r in rows[-limit:]]
 
     async def append_message(
         self, conversation_id: int, role: str, content: str, sender: str | None = None
@@ -1136,6 +1161,61 @@ class InMemoryConversationStore:
         self._messages.setdefault(conversation_id, []).append(row)
         self._messages_by_id[row.id] = row
         return row.id
+
+    async def append_inbound(
+        self, conversation_id: int, content: str, created_at: datetime | None = None
+    ) -> int:
+        # A customer message stored the moment it arrives (unanswered), stamped with the
+        # customer's send time when known, else now -- mirrors the Postgres
+        # COALESCE($3::timestamptz, now()).
+        row = _MessageRow(
+            id=self._message_next_id,
+            role="user",
+            content=content,
+            created_at=(created_at or datetime.now(UTC)).isoformat(),
+            wamid=None,
+            delivery_status=None,
+            answered=False,
+        )
+        self._message_next_id += 1
+        self._messages.setdefault(conversation_id, []).append(row)
+        self._messages_by_id[row.id] = row
+        return row.id
+
+    async def unanswered_user_messages(self, conversation_id: int) -> list[StoredMessage]:
+        rows = [
+            r
+            for r in self._messages.get(conversation_id, [])
+            if r.role == "user" and not r.answered
+        ]
+        return [_message_view(r) for r in sorted(rows, key=lambda r: r.id)]
+
+    async def mark_answered(self, message_ids: Sequence[int]) -> None:
+        for message_id in message_ids:
+            row = self._messages_by_id.get(message_id)
+            if row is not None:
+                row.answered = True
+
+    async def claim_turn(
+        self, conversation_id: int, owner: str, now: datetime, lease_until: datetime
+    ) -> bool:
+        # Same predicate as the Postgres UPDATE: the row must exist, and the lease must be free
+        # (turn_owner IS NULL) or expired (turn_lease_until <= now). No await between the check
+        # and the write, so this is atomic under asyncio's cooperative scheduling.
+        if conversation_id not in self._last_active_at:
+            return False
+        current = self._turn_owner.get(conversation_id)
+        lease = self._turn_lease_until.get(conversation_id)
+        if current is not None and not (lease is not None and lease <= now):
+            return False
+        self._turn_owner[conversation_id] = owner
+        self._turn_lease_until[conversation_id] = lease_until
+        return True
+
+    async def release_turn(self, conversation_id: int, owner: str) -> None:
+        if self._turn_owner.get(conversation_id) == owner:
+            del self._turn_owner[conversation_id]
+            self._turn_lease_until.pop(conversation_id, None)
 
     async def set_message_wamid(self, message_id: int, wamid: str) -> None:
         # Attach WhatsApp's message id to an already-persisted row (no-op if the id is unknown,
@@ -1206,6 +1286,9 @@ class InMemoryConversationStore:
             self._message_by_wamid[new_wamid] = row
             row.delivery_status = None
 
+    def _ordered_rows(self, conversation_id: int) -> list[_MessageRow]:
+        return sorted(self._messages.get(conversation_id, []), key=_message_sort_key)
+
     def _conversation_id_of(self, message_id: int) -> int | None:
         for conversation_id, rows in self._messages.items():
             if any(r.id == message_id for r in rows):
@@ -1218,7 +1301,7 @@ class InMemoryConversationStore:
         conversation_id = self._conversations.get(user_id)
         if conversation_id is None:
             return []
-        return [_message_view(r) for r in self._messages.get(conversation_id, [])[-limit:]]
+        return [_message_view(r) for r in self._ordered_rows(conversation_id)[-limit:]]
 
     async def recent_conversations(
         self, limit: int = 50, *, before: str | None = None, phone_like: str | None = None

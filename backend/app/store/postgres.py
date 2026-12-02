@@ -1657,6 +1657,17 @@ class PostgresMessageStore:
         return _rows_affected(result) > 0
 
 
+def _stored_message(r: asyncpg.Record) -> StoredMessage:
+    return StoredMessage(
+        role=str(r["role"]),
+        content=str(r["content"]),
+        created_at=r["created_at"].isoformat() if r["created_at"] else None,
+        delivery_status=r["delivery_status"],
+        sender=r["sender"],
+        id=int(r["id"]),
+    )
+
+
 class PostgresConversationStore:
     def __init__(self, pool: LazyPool) -> None:
         self._pool = pool
@@ -1717,23 +1728,14 @@ class PostgresConversationStore:
             return {}
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT DISTINCT ON (c.user_id) c.user_id, m.role, m.content, m.created_at,"
+                "SELECT DISTINCT ON (c.user_id) c.user_id, m.id, m.role, m.content, m.created_at,"
                 " m.delivery_status, m.sender"
                 " FROM messages m JOIN conversations c ON c.id = m.conversation_id"
                 " WHERE c.user_id = ANY($1)"
-                " ORDER BY c.user_id, m.created_at DESC",
+                " ORDER BY c.user_id, m.created_at DESC, m.id DESC",
                 user_ids,
             )
-        return {
-            str(r["user_id"]): StoredMessage(
-                role=str(r["role"]),
-                content=str(r["content"]),
-                created_at=r["created_at"].isoformat() if r["created_at"] else None,
-                delivery_status=r["delivery_status"],
-                sender=r["sender"],
-            )
-            for r in rows
-        }
+        return {str(r["user_id"]): _stored_message(r) for r in rows}
 
     async def get_user_id(self, conversation_id: int) -> str | None:
         # Read-only reverse lookup (id -> user_id) for the unified thread view; None on unknown id.
@@ -1743,25 +1745,21 @@ class PostgresConversationStore:
             )
         return None if row is None else str(row["user_id"])
 
-    async def recent_messages(self, conversation_id: int, limit: int) -> list[StoredMessage]:
+    async def recent_messages(
+        self, conversation_id: int, limit: int, exclude_ids: Sequence[int] = ()
+    ) -> list[StoredMessage]:
+        # id DESC breaks created_at ties: customer messages are stamped with Meta's whole-second
+        # send time, so two sent in the same second must keep their arrival (id) order.
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT role, content, created_at, delivery_status, sender FROM messages"
-                " WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT $2",
+                "SELECT id, role, content, created_at, delivery_status, sender FROM messages"
+                " WHERE conversation_id = $1 AND NOT (id = ANY($3::bigint[]))"
+                " ORDER BY created_at DESC, id DESC LIMIT $2",
                 conversation_id,
                 limit,
+                list(exclude_ids),
             )
-        ordered = list(reversed(rows))
-        return [
-            StoredMessage(
-                role=str(r["role"]),
-                content=str(r["content"]),
-                created_at=r["created_at"].isoformat() if r["created_at"] else None,
-                delivery_status=r["delivery_status"],
-                sender=r["sender"],
-            )
-            for r in ordered
-        ]
+        return [_stored_message(r) for r in reversed(rows)]
 
     async def find_messages_by_user_id(
         self, user_id: str, limit: int = 100
@@ -1770,23 +1768,13 @@ class PostgresConversationStore:
         # user_id yet) returns an empty list via the JOIN yielding zero rows, never creates one.
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT m.role, m.content, m.created_at, m.delivery_status, m.sender"
+                "SELECT m.id, m.role, m.content, m.created_at, m.delivery_status, m.sender"
                 " FROM messages m"
                 " JOIN conversations c ON c.id = m.conversation_id"
-                " WHERE c.user_id = $1 ORDER BY m.created_at DESC LIMIT $2",
+                " WHERE c.user_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2",
                 user_id, limit,
             )
-        ordered = list(reversed(rows))
-        return [
-            StoredMessage(
-                role=str(r["role"]),
-                content=str(r["content"]),
-                created_at=r["created_at"].isoformat() if r["created_at"] else None,
-                delivery_status=r["delivery_status"],
-                sender=r["sender"],
-            )
-            for r in ordered
-        ]
+        return [_stored_message(r) for r in reversed(rows)]
 
     async def recent_conversations(
         self, limit: int = 50, *, before: str | None = None, phone_like: str | None = None
@@ -1822,14 +1810,77 @@ class PostgresConversationStore:
     ) -> int:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
-                "INSERT INTO messages (conversation_id, role, content, sender) VALUES"
-                " ($1, $2, $3, $4) RETURNING id",
+                "INSERT INTO messages (conversation_id, role, content, sender, answered) VALUES"
+                " ($1, $2, $3, $4, true) RETURNING id",
                 conversation_id,
                 role,
                 content,
                 sender,
             )
         return int(row["id"])
+
+    async def append_inbound(
+        self, conversation_id: int, content: str, created_at: datetime | None = None
+    ) -> int:
+        # The customer's send time when known; COALESCE falls back to the DB clock, the same clock
+        # domain as every other messages.created_at. The ::timestamptz cast pins $3's type so a
+        # None still PREPAREs (error_learnings 2026-12-02: never leave a parameter's type to guess).
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "INSERT INTO messages (conversation_id, role, content, answered, created_at)"
+                " VALUES ($1, 'user', $2, false, COALESCE($3::timestamptz, now())) RETURNING id",
+                conversation_id,
+                content,
+                created_at,
+            )
+        return int(row["id"])
+
+    async def unanswered_user_messages(self, conversation_id: int) -> list[StoredMessage]:
+        # Served by the partial index idx_messages_unanswered.
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, role, content, created_at, delivery_status, sender FROM messages"
+                " WHERE conversation_id = $1 AND role = 'user' AND NOT answered ORDER BY id",
+                conversation_id,
+            )
+        return [_stored_message(r) for r in rows]
+
+    async def mark_answered(self, message_ids: Sequence[int]) -> None:
+        if not message_ids:
+            return
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE messages SET answered = true WHERE id = ANY($1::bigint[])",
+                list(message_ids),
+            )
+
+    async def claim_turn(
+        self, conversation_id: int, owner: str, now: datetime, lease_until: datetime
+    ) -> bool:
+        # ONE atomic conditional UPDATE. Two concurrent claims serialize on the row lock; the
+        # second re-evaluates the WHERE after the first commits and matches nothing, so exactly
+        # one caller gets a row back. now / lease_until are plain Python timestamps -- each
+        # parameter is used once and its type is inferred from its column (no interval math).
+        async with self._pool.acquire() as conn:
+            claimed = await conn.fetchval(
+                "UPDATE conversations SET turn_owner = $2, turn_lease_until = $4"
+                " WHERE id = $1 AND (turn_owner IS NULL OR turn_lease_until <= $3)"
+                " RETURNING id",
+                conversation_id,
+                owner,
+                now,
+                lease_until,
+            )
+        return claimed is not None
+
+    async def release_turn(self, conversation_id: int, owner: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE conversations SET turn_owner = NULL, turn_lease_until = NULL"
+                " WHERE id = $1 AND turn_owner = $2",
+                conversation_id,
+                owner,
+            )
 
     async def set_message_wamid(self, message_id: int, wamid: str) -> None:
         async with self._pool.acquire() as conn:

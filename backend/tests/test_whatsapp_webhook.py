@@ -610,14 +610,14 @@ async def test_post_text_event_send_mode_off_does_not_send(
         called["active_llm"] = True
         return None
 
-    async def fake_load_history(*args, **kwargs):
+    async def fake_open_conversation(*args, **kwargs):
         called["loaded_history"] = True
-        return 1, []
+        return 1
 
     monkeypatch.setattr("app.core.conversation.send_text", fake_send_text)
     monkeypatch.setattr("app.core.conversation.resolve_by_phone", fake_resolve_by_phone)
     monkeypatch.setattr("app.core.conversation.active_llm", fake_active_llm)
-    monkeypatch.setattr("app.core.conversation.load_history", fake_load_history)
+    monkeypatch.setattr("app.core.conversation.open_conversation", fake_open_conversation)
     # send_mode defaults to "off" -- no controls saved in this test.
 
     body = json.dumps(
@@ -1488,7 +1488,7 @@ async def test_post_batch_stops_running_turns_once_the_request_budget_is_spent(
         "entry": [{"changes": [{"value": {
             "metadata": {"phone_number_id": PHONE_NUMBER_ID},
             "messages": [
-                {"from": "919999999999", "id": f"wamid.budget{i}", "timestamp": str(i),
+                {"from": f"91999999999{i}", "id": f"wamid.budget{i}", "timestamp": str(i),
                  "type": "text", "text": {"body": "hello"}}
                 for i in range(1, 4)
             ],
@@ -1519,7 +1519,7 @@ async def test_post_batch_within_budget_runs_every_turn(
         "entry": [{"changes": [{"value": {
             "metadata": {"phone_number_id": PHONE_NUMBER_ID},
             "messages": [
-                {"from": "919999999999", "id": f"wamid.ok{i}", "timestamp": str(i),
+                {"from": f"91999999999{i}", "id": f"wamid.ok{i}", "timestamp": str(i),
                  "type": "text", "text": {"body": "hello"}}
                 for i in range(1, 4)
             ],

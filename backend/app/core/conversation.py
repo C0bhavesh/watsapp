@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from datetime import UTC, datetime, timedelta
 
 from app.admin.controls import AdminControls, load_controls
@@ -32,6 +33,12 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText
 from app.channels.whatsapp_sender import WhatsAppSendError, send_text, send_typing_indicator
 from app.core.exchange_models import ExchangeRequest
+from app.core.health import (
+    KIND_SLOW_TURN,
+    KIND_TURN_FALLBACK,
+    KIND_TURN_TIMEOUT,
+    record_event,
+)
 from app.core.memory import load_history, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
@@ -58,6 +65,9 @@ logger = logging.getLogger("app.core.conversation")
 # retry of the same message get silently dropped as a duplicate -- the customer never gets a
 # reply, and nothing is logged. A caught TimeoutError here at least leaves a WARNING.
 TURN_TIMEOUT_SECONDS = 55.0
+
+# A turn that completes but takes longer than this is recorded as a slow_turn health event.
+SLOW_TURN_SECONDS = 20.0
 
 # How long the AI stays silent after a handoff, so a human can take the conversation over in
 # the same chat. Self-expiring -- no admin action is needed to resume (design spec).
@@ -142,13 +152,20 @@ async def run_turn(c: Container, event: InboundText, budget_seconds: float | Non
         if budget_seconds is None
         else min(budget_seconds, TURN_TIMEOUT_SECONDS)
     )
+    started = time.monotonic()
     try:
         async with asyncio.timeout(timeout), timed("total"):
             await _run_turn(c, event)
     except TimeoutError:
         logger.warning("conversation turn timed out after %.2fs", timeout)
+        await record_event(c, KIND_TURN_TIMEOUT, f"budget={timeout:.0f}s")
     except Exception:
         logger.exception("conversation turn failed for a fresh inbound text message")
+        await record_event(c, KIND_TURN_FALLBACK, "turn_exception")
+    else:
+        elapsed = time.monotonic() - started
+        if elapsed > SLOW_TURN_SECONDS:
+            await record_event(c, KIND_SLOW_TURN, f"elapsed={elapsed:.0f}s", severity="warning")
 
 
 async def _run_turn(c: Container, event: InboundText) -> None:
@@ -218,6 +235,7 @@ async def _run_turn(c: Container, event: InboundText) -> None:
         is_vip = order_count >= controls.vip_order_count_threshold
         handoff = False
         if llm is None:
+            await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
             reply_text = copy_for("error_fallback", controls.default_language)
         else:
             try:
@@ -230,6 +248,7 @@ async def _run_turn(c: Container, event: InboundText) -> None:
                 # run_turn's blanket handler, which logs and sends nothing. A specialist failure
                 # must degrade to the fixed copy and still be delivered -- never silence.
                 logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
+                await record_event(c, KIND_TURN_FALLBACK, "agent_exception")
                 reply_text = copy_for("error_fallback", controls.default_language)
                 handoff = False
 

@@ -75,6 +75,12 @@ def envelope(message: dict, phone_number_id: str = PHONE_NUMBER_ID) -> dict:
     }
 
 
+def envelope_many(messages: list[dict]) -> dict:
+    out = envelope({})
+    out["entry"][0]["changes"][0]["value"]["messages"] = messages
+    return out
+
+
 def sign(body: bytes) -> str:
     return "sha256=" + hmac_lib.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
 
@@ -2374,3 +2380,76 @@ async def test_post_image_event_stores_image_under_the_same_phone_key_run_turn_u
     assert len(saved) == 1
     assert saved[0].mime_type == "image/jpeg"
     assert sent["body"] == "That hoodie is Rs. 1499, in stock in M/L."
+
+
+def _recorded_details() -> list[str]:
+    return [e[2] for e in get_container().health._events]  # type: ignore[attr-defined]
+
+
+async def test_status_processing_failure_records_one_event_per_request_and_acks_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def exploding_apply(c, wa_cfg, status):
+        raise RuntimeError("secret-detail-do-not-record")
+
+    monkeypatch.setattr("app.channels.whatsapp.apply_delivery_status", exploding_apply)
+    body = json.dumps({
+        "entry": [{"changes": [{"value": {
+            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+            "statuses": [
+                {"id": "wamid.A", "status": "delivered", "timestamp": "1"},
+                {"id": "wamid.B", "status": "delivered", "timestamp": "1"},
+            ],
+        }}]}],
+    }).encode()
+
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+
+    assert resp.status_code == 200
+    assert _recorded_details() == ["whatsapp_status_apply"]  # once, fixed string only
+
+
+async def test_image_intake_failure_records_event_and_acks_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def exploding_intake(c, cfg, event, budget_seconds):
+        raise RuntimeError("secret-detail-do-not-record")
+
+    async def noop_turn(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.channels.whatsapp.handle_inbound_image", exploding_intake)
+    monkeypatch.setattr("app.channels.whatsapp.run_turn", noop_turn)
+    body = json.dumps(
+        envelope({
+            "from": "919999999999", "id": "wamid.imgfail", "timestamp": "1", "type": "image",
+            "image": {"id": "MEDIA1", "mime_type": "image/jpeg"},
+        })
+    ).encode()
+
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+
+    assert resp.status_code == 200
+    assert resp.json()["processed"] == 1
+    assert _recorded_details() == ["whatsapp_image_intake"]
+
+
+async def test_button_dispatch_failure_records_one_event_per_request_and_acks_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def exploding_dispatch(c, event):
+        raise RuntimeError("secret-detail-do-not-record")
+
+    monkeypatch.setattr("app.channels.whatsapp.dispatch_button", exploding_dispatch)
+    await _set_send_mode("live")
+    body = json.dumps(envelope_many([
+        {"from": "919999999999", "id": f"wamid.btn{i}", "timestamp": "1", "type": "button",
+         "button": {"text": "Confirm Order", "payload": "order:confirm:gid://shopify/Order/1"}}
+        for i in range(2)
+    ])).encode()
+
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+
+    assert resp.status_code == 200
+    assert resp.json()["processed"] == 2
+    assert _recorded_details() == ["whatsapp_button_dispatch"]

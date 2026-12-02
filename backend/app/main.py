@@ -18,6 +18,7 @@ from app.admin.router import (
 from app.channels.shopify_webhook import router as shopify_webhook_router
 from app.channels.whatsapp import router as whatsapp_router
 from app.config.settings import Settings
+from app.health_middleware import WebhookHealthMiddleware
 from app.jobs.router import router as jobs_router
 from app.ratelimit import limiter
 from app.warmup import router as warmup_router
@@ -98,6 +99,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
 app.add_middleware(AdminBodyCapMiddleware)
 app.add_middleware(AdminSecurityHeadersMiddleware)
+app.add_middleware(WebhookHealthMiddleware)
 app.include_router(admin_router)
 app.mount(
     "/admin/ui",

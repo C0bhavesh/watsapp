@@ -361,3 +361,24 @@ ALTER TABLE fulfillments ADD COLUMN IF NOT EXISTS tracking_city          text;
 ALTER TABLE fulfillments ADD COLUMN IF NOT EXISTS tracking_hub           text;
 ALTER TABLE fulfillments ADD COLUMN IF NOT EXISTS tracking_last_scan     text;
 ALTER TABLE fulfillments ADD COLUMN IF NOT EXISTS tracking_expected_date text;
+
+-- Monitoring (2026-12-01): operational events + per-rule alert state. RLS on, no policies: the
+-- server connects with a privileged role. NOTE: an OWNER-RUN migration; nothing in the app runs it.
+CREATE TABLE IF NOT EXISTS health_events (
+    id         bigserial PRIMARY KEY,
+    kind       text NOT NULL,
+    severity   text NOT NULL DEFAULT 'error',
+    detail     text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_health_events_kind_created ON health_events (kind, created_at);
+ALTER TABLE health_events ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS alert_state (
+    rule_key        text PRIMARY KEY,
+    state           text NOT NULL DEFAULT 'ok',
+    last_alerted_at timestamptz,
+    last_changed_at timestamptz NOT NULL DEFAULT now(),
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE alert_state ENABLE ROW LEVEL SECURITY;

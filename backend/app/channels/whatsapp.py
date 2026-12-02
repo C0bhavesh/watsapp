@@ -21,6 +21,7 @@ from app.channels.whatsapp_signature import verify_meta_hmac
 from app.config.crypto import VaultError
 from app.core.apply_status import apply_delivery_status
 from app.core.conversation import TURN_TIMEOUT_SECONDS, run_turn
+from app.core.health import classify_failure, record_event
 from app.core.order_actions import dispatch_button
 from app.core.timing import timed
 from app.deps import get_container
@@ -120,6 +121,7 @@ async def _handle_webhook(request: Request) -> Response:
     # dispatch_button below). Budget-checked per iteration (matching the events loop) so an
     # oversized delivery logs+stops rather than running unbounded.
     statuses = extract_statuses(payload, expected_phone_number_id=cfg.phone_number_id)
+    status_failure_recorded = False  # one health event per request, however many statuses fail
     for index, status in enumerate(statuses):
         if deadline - time.monotonic() <= 0:
             logger.warning(
@@ -129,8 +131,11 @@ async def _handle_webhook(request: Request) -> Response:
             break
         try:
             await apply_delivery_status(c, cfg, status)
-        except Exception:
+        except Exception as exc:
             logger.exception("delivery-status processing failed; webhook still acks 200")
+            if not status_failure_recorded:
+                status_failure_recorded = True
+                await record_event(c, classify_failure(exc), "whatsapp_status_apply")
 
     if not events:
         return JSONResponse({"ok": True, "ignored": True})
@@ -141,6 +146,8 @@ async def _handle_webhook(request: Request) -> Response:
     button_send_mode = await c.config.get_plain("send_mode") if has_button else None
 
     results: list[dict[str, Any]] = []
+    image_failure_recorded = False
+    button_failure_recorded = False
     processed = 0
     duplicate = 0
     # The shared per-delivery budget (`deadline`) is computed above, before the status loop, and
@@ -173,7 +180,7 @@ async def _handle_webhook(request: Request) -> Response:
                 else:
                     try:
                         synthesized = await handle_inbound_image(c, cfg, event, remaining)
-                    except Exception:
+                    except Exception as exc:
                         # handle_inbound_image is documented as never-raising, but an
                         # infrastructure failure (a DB pool error inside active_llm, a
                         # urlsplit ValueError on a malformed Meta URL) is not one of the
@@ -183,6 +190,9 @@ async def _handle_webhook(request: Request) -> Response:
                             "image intake failed unexpectedly; webhook still acks 200 for %s",
                             event.message_id,
                         )
+                        if not image_failure_recorded:
+                            image_failure_recorded = True
+                            await record_event(c, classify_failure(exc), "whatsapp_image_intake")
                     else:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
@@ -207,10 +217,15 @@ async def _handle_webhook(request: Request) -> Response:
                     else:
                         try:
                             await dispatch_button(c, event)
-                        except Exception:
+                        except Exception as exc:
                             # dispatch_button self-guards, but a tap must never 500 the signed
                             # webhook (Rule 5.5) -- swallow and still ack 200.
                             logger.exception("button dispatch failed; webhook still acks 200")
+                            if not button_failure_recorded:
+                                button_failure_recorded = True
+                                await record_event(
+                                    c, classify_failure(exc), "whatsapp_button_dispatch"
+                                )
         else:
             duplicate += 1
         results.append(

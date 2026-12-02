@@ -1376,3 +1376,43 @@ async def test_slow_image_fetch_and_slow_send_together_stay_under_ack_budget(
     assert "image_url" not in json.loads(draft.payload_json)
     views = {v.dedupe_key: v for v in await store.recent_outbound(10)}
     assert views[f"order_created:{gid}"].state != "sent"
+
+
+def _recorded_details() -> list[str]:
+    return [e[2] for e in get_container().health._events]  # type: ignore[attr-defined]
+
+
+async def test_mirror_write_failure_records_event_and_still_acks_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = get_container().ingest
+
+    async def boom(order: object) -> None:
+        raise RuntimeError("secret-detail-do-not-record")
+
+    monkeypatch.setattr(store, "upsert_order_mirror", boom)
+    body = json.dumps(payload("gid://shopify/Order/health-mirror")).encode()
+    resp = await post(body, headers(body, topic="orders/updated", webhook_id="wh-h-mirror"))
+
+    assert resp.status_code == 200
+    assert _recorded_details() == ["shopify_mirror_upsert"]
+
+
+async def test_fulfillment_notify_read_failure_records_event_and_still_acks_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order_gid = "gid://shopify/Order/707"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-h-notify-o"))
+    store = get_container().ingest
+    get_container().health._events.clear()  # type: ignore[attr-defined]
+
+    async def boom(gid: object) -> object:
+        raise RuntimeError("secret-detail-do-not-record")
+
+    monkeypatch.setattr(store, "get_mirrored_order", boom)
+    fbody = json.dumps(fulfillment_payload(order_gid, "gid://shopify/Fulfillment/707")).encode()
+    resp = await post(fbody, headers(fbody, topic="fulfillments/create", webhook_id="wh-h-notify"))
+
+    assert resp.status_code == 200
+    assert _recorded_details() == ["shopify_notify_read"]

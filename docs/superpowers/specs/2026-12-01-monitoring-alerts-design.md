@@ -62,16 +62,27 @@ The app records problems; a checker job reads them and alerts. Ports and adapter
    minutes by Supabase `pg_cron` + `pg_net`, same pattern as the live `delivery-confirm-sweep`
    (jobid 1). It evaluates the four rules and returns a JSON summary.
 4. **`alert_state` table** (`rule_key` PK, `state` ok|firing, `last_alerted_at`,
-   `last_changed_at`). Alert when a rule goes ok to firing; remind at most hourly while firing; send
-   one all-clear on firing to ok. State transitions use a conditional UPDATE so two overlapping
-   checker runs cannot double-alert.
+   `last_changed_at`). Alert when a rule goes ok to firing; remind at most hourly while firing.
+   `last_alerted_at` is never cleared on re-entering firing, so a rule that flaps cannot bypass the
+   1-hour cooldown (at most 2 messages per rule per hour). The all-clear is held until the cooldown
+   since the last alert has passed; if the owner was never alerted (every send failed) a resolve is
+   silent. State transitions use conditional UPDATEs so two overlapping checker runs cannot
+   double-alert. The cooldown cutoff is computed in Python and passed as a timestamp parameter
+   (an `$2 - $3::interval` expression fails to prepare on Postgres).
 5. **Alert sender**: new `send_ops_alert(...)` in `app/channels/whatsapp_sender.py` using an
    approved utility template (below) with one variable, to `owner_alert_number` from AdminControls.
    Ops alerts are sent regardless of `send_mode` (owner-only, not a customer message). Empty
    `owner_alert_number` degrades to a WARNING log plus a persisted `alert_state` row (never crash).
 6. **Total-outage cover (outside our code):** a free external uptime monitor (e.g. UptimeRobot,
-   email) pings `GET /warmup`, which the latency quick-wins work adds. Our checker cannot run if
-   Vercel is fully down; this covers that gap. Owner sets it up; no code.
+   email) pings `GET /warmup`. `/warmup` returns 503 `{"ok": false, "db": "down"}` when its
+   `SELECT 1` fails or exceeds 3 s, so a total database outage is detected too (set the monitor to
+   alert on status code). Our checker cannot run if Vercel or the database is fully down; this
+   covers that gap. Known limits: nothing alerts if the `health-check` pg_cron entry itself stops
+   or `CRON_SECRET` rotates (403s), and `job_not_running` only proves pg_cron fired, not that the
+   endpoint returned 2xx. Owner sets up the monitor; no code.
+7. **Swallowed failures:** handlers that deliberately catch errors and still ack 200 (WhatsApp
+   status/image/button paths, Shopify mirror/notify paths) record a `webhook_5xx`/`db_error` event
+   with a FIXED site-name detail inside the except block.
 
 ## WhatsApp template (owner submits to Meta)
 

@@ -21,6 +21,7 @@ from app.channels.shopify_orders import (
 )
 from app.channels.shopify_signature import verify_shopify_hmac
 from app.config.crypto import VaultError
+from app.core.health import classify_failure, record_event
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
@@ -102,6 +103,7 @@ async def _mirror_order(c: Container, order: Order) -> bool:
         logger.error(
             "order mirror sync failed: gid=%s type=%s", order.gid, type(exc).__name__
         )
+        await record_event(c, classify_failure(exc), "shopify_mirror_upsert")
         return False
     return True
 
@@ -118,8 +120,9 @@ async def _mirror_customer(c: Container, customer: Customer) -> bool:
         if not await c.ingest.customer_exists(customer.gid):
             return False
         await c.ingest.upsert_customer(customer)
-    except Exception:
+    except Exception as exc:
         logger.exception("customer mirror sync failed: gid=%s", customer.gid)
+        await record_event(c, classify_failure(exc), "shopify_customer_mirror")
         return False
     return True
 
@@ -145,6 +148,7 @@ async def _mirror_fulfillment(
             fulfillment.gid,
             type(exc).__name__,
         )
+        await record_event(c, classify_failure(exc), "shopify_fulfillment_mirror")
         return False
     return True
 
@@ -184,6 +188,7 @@ async def _notify_fulfillment_events(
         # The shared read (mirror + mapping) legitimately blocks BOTH notifications -- there is
         # nothing to send without the order -- so a failure here skips the event, PII-free.
         _log_notify_failure(order_gid, exc)
+        await record_event(c, classify_failure(exc), "shopify_notify_read")
         return
     if order is None:
         logger.info("fulfillment notify: no mirrored order for %s; skipped", order_gid)
@@ -232,6 +237,7 @@ async def _notify_fulfillment_events(
             )
         except Exception as exc:
             _log_notify_failure(order_gid, exc)
+            await record_event(c, classify_failure(exc), "shopify_notify_pending")
 
 
 def _log_notify_failure(order_gid: str, exc: BaseException) -> None:
@@ -278,6 +284,7 @@ async def _enqueue_and_send_fulfillment_notification(
         outbound_id = await c.ingest.enqueue_outbound(draft)
     except Exception as exc:
         _log_notify_failure(order_gid, exc)
+        await record_event(c, classify_failure(exc), "shopify_notify_enqueue")
         return False
     if outbound_id is None:
         # Dedupe conflict: a durable row for this dedupe_key already exists (nothing to send here —
@@ -290,6 +297,7 @@ async def _enqueue_and_send_fulfillment_notification(
     except Exception as exc:
         # The row is already durable; an inline-send failure is best-effort and retryable.
         _log_notify_failure(order_gid, exc)
+        await record_event(c, classify_failure(exc), "shopify_notify_send")
     return True
 
 

@@ -1,6 +1,10 @@
+import asyncio
+import sys
+
 import httpx
 import pytest
 
+import app.warmup as warmup_module
 from app.deps import get_container, reset_container
 
 
@@ -68,22 +72,73 @@ async def test_warmup_runs_select_1_through_the_pool(
     reset_container()
 
 
-async def test_warmup_survives_a_db_failure(
-    master_key: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+def _set_pool(monkeypatch: pytest.MonkeyPatch, pool: object) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/db")
     reset_container()
-    c = get_container()
+    monkeypatch.setattr(get_container(), "pool", pool)
+
+
+class _SlowPool:
+    class _Acq:
+        async def __aenter__(self) -> "_SlowPool._Acq":
+            return self
+
+        async def __aexit__(self, *_: object) -> bool:
+            return False
+
+        async def execute(self, sql: str, *args: object) -> None:
+            await asyncio.sleep(5)
+
+    def acquire(self) -> "_SlowPool._Acq":
+        return _SlowPool._Acq()
+
+
+async def test_warmup_returns_503_when_select_1_raises(
+    master_key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Changed in the final-review wave: a dead pool used to be hidden behind 200 {"ok": true}.
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
 
     class _BoomPool:
         def acquire(self) -> object:
-            raise RuntimeError("db down")
+            raise RuntimeError("secret-db-detail")
 
-    monkeypatch.setattr(c, "pool", _BoomPool())
+    _set_pool(monkeypatch, _BoomPool())
+    with caplog.at_level("WARNING", logger="app.warmup"):
+        resp = await _call_warmup()
+
+    assert resp.status_code == 503
+    assert resp.json() == {"ok": False, "db": "down"}
+    assert "secret-db-detail" not in " ".join(r.getMessage() for r in caplog.records)
+    reset_container()
+
+
+async def test_warmup_returns_503_when_select_1_times_out(
+    master_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    monkeypatch.setattr(warmup_module, "_DB_TIMEOUT_SECONDS", 0.05)
+    _set_pool(monkeypatch, _SlowPool())
 
     resp = await _call_warmup()
 
-    assert resp.status_code == 200
-    assert resp.json() == {"ok": True}
+    assert resp.status_code == 503
+    assert resp.json() == {"ok": False, "db": "down"}
     reset_container()
+
+
+async def test_warmup_db_timeout_is_three_seconds() -> None:
+    assert warmup_module._DB_TIMEOUT_SECONDS == 3.0
+
+
+async def test_warmup_still_attempts_litellm_import(
+    master_key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", None)  # forces ImportError on import
+    reset_container()
+    with caplog.at_level("WARNING", logger="app.warmup"):
+        resp = await _call_warmup()
+    assert resp.status_code == 200
+    assert any("litellm import failed" in r.getMessage() for r in caplog.records)

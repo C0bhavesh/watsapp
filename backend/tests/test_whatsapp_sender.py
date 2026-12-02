@@ -6,9 +6,11 @@ import pytest
 
 from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_sender import (
+    OPS_ALERT_TEMPLATE,
     SendResult,
     WhatsAppSendError,
     send_buttons,
+    send_ops_alert,
     send_template,
     send_text,
     send_typing_indicator,
@@ -310,3 +312,41 @@ async def test_send_buttons_rejects_long_title() -> None:
             client_with(lambda r: httpx.Response(200, json={})), CFG, "9199", "x",
             [("a", "This title is definitely way too long")],
         )
+
+
+async def test_send_ops_alert_sends_one_positional_param_as_template() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"messages": [{"id": "wamid.OPS"}]})
+
+    async with client_with(handler) as http:
+        result = await send_ops_alert(http, CFG, "+919925491610", "Webhook errors:\n 5 in\t10 min")
+
+    assert result.ok and result.wamid == "wamid.OPS"
+    body = seen["body"]
+    assert body["type"] == "template"
+    assert body["template"]["name"] == OPS_ALERT_TEMPLATE == "ops_alert"
+    assert body["template"]["language"] == {"code": "en"}
+    components = body["template"]["components"]
+    assert [c["type"] for c in components] == ["body"]
+    params = components[0]["parameters"]
+    assert params == [{"type": "text", "text": "Webhook errors: 5 in 10 min"}]
+
+
+async def test_send_ops_alert_collapses_spaces_before_capping_at_300() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"messages": [{"id": "wamid.OPS"}]})
+
+    raw = "a" + " " * 80 + "b" * 319
+    assert len(raw) == 400
+    async with client_with(handler) as http:
+        await send_ops_alert(http, CFG, "+919925491610", raw)
+
+    text = seen["body"]["template"]["components"][0]["parameters"][0]["text"]
+    assert len(text) == 300
+    assert text == "a " + "b" * 298

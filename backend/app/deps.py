@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -11,6 +11,7 @@ from app.providers.registry import get_provider
 from app.shopify.client import ShopifyClient
 from app.shopify.token_manager import TokenManager
 from app.store.base import ConfigRepo, ConversationStore, ExchangeStore, IngestStore, MessageStore
+from app.store.health import HealthStore, InMemoryHealthStore, PostgresHealthStore
 from app.store.memory import (
     InMemoryConfigRepo,
     InMemoryConversationStore,
@@ -45,6 +46,7 @@ class Container:
     # here only so the unauthenticated /warmup primer can run a bare SELECT 1 through the live
     # pool without reaching into a repo's internals.
     pool: LazyPool | None = None
+    health: HealthStore = field(default_factory=InMemoryHealthStore)
 
 
 _container: Container | None = None
@@ -63,19 +65,21 @@ def get_container() -> Container:
             messages: MessageStore = PostgresMessageStore(pool)
             conversations: ConversationStore = PostgresConversationStore(pool)
             exchanges: ExchangeStore = PostgresExchangeStore(pool)
+            health: HealthStore = PostgresHealthStore(pool)
         else:
             config_repo = InMemoryConfigRepo()
             ingest = InMemoryIngestStore()
             messages = InMemoryMessageStore()
             conversations = InMemoryConversationStore()
             exchanges = InMemoryExchangeStore()
+            health = InMemoryHealthStore()
         config = ConfigService(config_repo, vault)
         http = httpx.AsyncClient(follow_redirects=False)  # never replay the token to a redirect
         tokens = TokenManager(http, config, settings)
         shopify = ShopifyClient(http, tokens, settings)
         _container = Container(
             settings, vault, config_repo, config, http, tokens, shopify, ingest, messages,
-            conversations, exchanges, pool=pool,
+            conversations, exchanges, pool=pool, health=health,
         )
     return _container
 

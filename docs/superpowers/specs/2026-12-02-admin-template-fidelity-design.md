@@ -56,14 +56,22 @@ perfection, changing what is sent to customers.
 - `get_conversation_thread` adds these fields to `template_sent` entries (additive; `text` stays populated
   with the plain fallback/body so older clients keep working).
 
-### 3. Header photo on new sends
+### 3. Header photo (no send-path change needed)
 
-- Today the product photo link used for the IMAGE header is passed to `send_template` but is not kept in
-  `outbound_messages.payload_json`. New template sends additionally persist it as `header_image_url`
-  (https only; additive key, ignored by older code). Old rows keep showing a "Product photo" placeholder.
+- CORRECTION found while planning: `shopify_webhook.py` already resolves the product photo at ingest time
+  and stores it in `outbound_messages.payload_json` under the key `image_url` (the key
+  `outbox_drain.parse_payload` reads). No change to what is persisted or sent. The renderer reads
+  `image_url` (falling back to `header_image_url`). Rows where the Shopify lookup failed, and admin-resend
+  sends (which never send a header), have no key and show a "Product photo" placeholder.
 - The panel renders the image only if the URL is `https` and its host is a Shopify CDN host
   (`cdn.shopify.com` or a `*.shopify.com` / `*.shopifycdn.com` host); otherwise the placeholder. The `<img>`
   uses `referrerpolicy="no-referrer"` and `loading="lazy"`.
+- The admin page's Content-Security-Policy (`AdminSecurityHeadersMiddleware`) is `default-src 'self'`
+  with no `img-src`, which blocks CDN images. Showing the real photo needs
+  `img-src 'self' https://*.shopify.com https://*.shopifycdn.com` plus an updated pinned CSP assertion in
+  `tests/admin/test_security_headers.py`. STATUS: this security-header change is PENDING explicit owner
+  approval; the plan's frontend task must not run until the owner approves it (otherwise the panel keeps
+  the placeholder and the CSP stays untouched).
 
 ### 4. Frontend (`app/admin/static/chats.js`, `chats.html`)
 

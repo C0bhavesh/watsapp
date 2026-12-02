@@ -16,12 +16,12 @@ def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
     reset_container()
 
 
-async def _call_warmup() -> httpx.Response:
+async def _call_warmup(method: str = "GET") -> httpx.Response:
     from app.main import app as fastapi_app
 
     transport = httpx.ASGITransport(app=fastapi_app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        return await client.get("/warmup")
+        return await client.request(method, "/warmup")
 
 
 async def test_warmup_ok_without_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,3 +142,67 @@ async def test_warmup_still_attempts_litellm_import(
         resp = await _call_warmup()
     assert resp.status_code == 200
     assert any("litellm import failed" in r.getMessage() for r in caplog.records)
+
+
+async def test_warmup_head_ok_without_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    reset_container()
+    resp = await _call_warmup("HEAD")
+    assert resp.status_code == 200
+    assert resp.content == b""
+
+
+async def test_warmup_head_runs_select_1_and_returns_200(monkeypatch: pytest.MonkeyPatch) -> None:
+    executed: list[str] = []
+
+    class _Pool:
+        class _Acq:
+            async def __aenter__(self) -> "_Pool._Acq":
+                return self
+
+            async def __aexit__(self, *_: object) -> bool:
+                return False
+
+            async def execute(self, sql: str, *args: object) -> None:
+                executed.append(sql)
+
+        def acquire(self) -> "_Pool._Acq":
+            return _Pool._Acq()
+
+    _set_pool(monkeypatch, _Pool())
+    resp = await _call_warmup("HEAD")
+    assert resp.status_code == 200
+    assert executed == ["SELECT 1"]
+
+
+async def test_warmup_head_returns_503_when_select_1_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BoomPool:
+        def acquire(self) -> object:
+            raise RuntimeError("boom")
+
+    _set_pool(monkeypatch, _BoomPool())
+    resp = await _call_warmup("HEAD")
+    assert resp.status_code == 503
+    assert resp.content == b""
+
+
+async def test_warmup_head_returns_503_when_select_1_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(warmup_module, "_DB_TIMEOUT_SECONDS", 0.05)
+    _set_pool(monkeypatch, _SlowPool())
+    resp = await _call_warmup("HEAD")
+    assert resp.status_code == 503
+
+
+async def test_warmup_get_still_503_when_select_1_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _BoomPool:
+        def acquire(self) -> object:
+            raise RuntimeError("boom")
+
+    _set_pool(monkeypatch, _BoomPool())
+    resp = await _call_warmup("GET")
+    assert resp.status_code == 503
+    assert resp.json() == {"ok": False, "db": "down"}

@@ -1,6 +1,6 @@
 """Unauthenticated cold-start primer.
 
-GET /warmup warms the two cold-start costs so the first real request pays neither: it imports
+GET/HEAD /warmup warms the two cold-start costs so the first real request pays neither: it imports
 litellm (the heavy LLM lib, lazily loaded on the webhook path) and runs a bare SELECT 1 through
 the shared pg pool. It touches no secrets, no config, and no data; the litellm import is
 guarded; a failing/slow SELECT 1 (3s cap) returns 503 ``{"ok": false, "db": "down"}``.
@@ -21,7 +21,7 @@ _DB_TIMEOUT_SECONDS = 3.0
 router = APIRouter()
 
 
-@router.get("/warmup")
+@router.api_route("/warmup", methods=["GET", "HEAD"])
 async def warmup() -> JSONResponse:
     try:
         import litellm  # noqa: F401  -- imported to warm the module cache, not to use here

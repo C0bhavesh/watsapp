@@ -259,7 +259,7 @@
 - **`GET /admin/conversations` (list) — response shape UNCHANGED**, values identical, computed in FAR fewer round trips. The per-thread loop's ~8-queries-per-row N+1 (up to ~400 queries/50-row page) is replaced by page-wide batched store methods: `get_or_create_batch`, `last_messages_by_user_ids`, `find_mirrored_orders_by_phones`, `count_unread_messages_batch`, `get_paused_until_batch`, `list_for_phones` (each one `= ANY($1)`/`unnest` round trip, grouped back by key in Python) → ~5-10 queries/page. The batched exchanges lookup is `try/except → {}` guarded (mid-migration resilience). `find_mirrored_orders_by_phones` is list-tailored: it fetches only order name + customer name (NO line items/fulfillments — the thread DETAIL still uses the full single-phone `find_mirrored_orders_by_phone`), capped 10/phone via LATERAL+ROW_NUMBER.
 - **NOT changed:** `schema.sql` (no new columns/tables — all signals read existing timestamp columns), RLS, webhook/bot/order-mutation paths, Supabase Data API exposure, Vercel/deploy config, any auth/rate-limit/HMAC control.
 
-## [GET /warmup]
+## [GET /warmup] (answers GET and HEAD)
 - **Handler:** backend/app/warmup.py (`warmup()`, router included in `main.py`)
 - **Request:** none
 - **Response:** 200 `{"ok": true}`; **503 `{"ok": false, "db": "down"}` when `SELECT 1` fails or exceeds 3s (2026-12-02, monitoring feature)**. The `litellm` import step is still independently guarded (failure only logs a warning).

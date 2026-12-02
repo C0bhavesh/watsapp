@@ -35,8 +35,10 @@ previous commit; old code tolerates the new columns).
 
 ### Data model (owner-run migration; apply BEFORE deploying the code)
 
-- `messages.answered boolean NOT NULL DEFAULT false`. Backfill: `UPDATE messages SET answered = true`
-  (every pre-existing message counts as handled; nothing old may be re-answered).
+- `messages.answered boolean NOT NULL DEFAULT true` (decided 2026-12-02 while planning: adding the column
+  with a constant default fills every existing row with true, so nothing old can be re-answered and no
+  backfill UPDATE is needed; rows written by pre-batching code between migration and deploy, or after a
+  rollback, are also correctly "answered"). Only `append_inbound` writes `answered = false`, explicitly.
 - Partial index `idx_messages_unanswered ON messages (conversation_id) WHERE role = 'user' AND
   NOT answered`.
 - `conversations.turn_owner text NULL`, `conversations.turn_lease_until timestamptz NULL`.

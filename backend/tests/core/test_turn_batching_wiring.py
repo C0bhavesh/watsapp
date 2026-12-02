@@ -333,8 +333,33 @@ async def test_follow_up_round_is_skipped_when_too_little_turn_budget_is_left(
     assert await h.unanswered() == ["one more thing"]
 
 
+async def test_slow_first_round_still_allows_the_follow_up_round_under_the_default_budget(
+    h: _Harness,
+) -> None:
+    """Production 2026-12-02: a 35 s first LLM round left 20 s of a 55 s budget (< the 25 s
+    minimum), so the other messages of the burst went unanswered. At 120 s a ~40 s slow first
+    round still leaves more than MIN_ROUND_BUDGET_SECONDS."""
+
+    async def arrive_and_be_slow(n: int) -> None:
+        if n == 1:
+            h.arrive_later("one more thing", "wamid.b")
+            await asyncio.sleep(0)
+            h.time.now += 40.0
+
+    h.on_agent = arrive_and_be_slow
+    await conv.run_turn(h.c, _event("first question", "wamid.a"))
+    await asyncio.gather(*h.late)
+    assert len(h.sent) == 2
+    assert await h.unanswered() == []
+
+
+def test_turn_budget_and_lease_values() -> None:
+    assert conv.TURN_TIMEOUT_SECONDS == 120.0
+    assert tb.LEASE_SECONDS == 180
+
+
 def test_lease_outlives_the_turn_timeout() -> None:
-    assert tb.LEASE_SECONDS > conv.TURN_TIMEOUT_SECONDS
+    assert tb.LEASE_SECONDS - conv.TURN_TIMEOUT_SECONDS >= 30
     assert conv.MIN_ROUND_BUDGET_SECONDS < conv.TURN_TIMEOUT_SECONDS
 
 

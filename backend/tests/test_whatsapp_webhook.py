@@ -1474,7 +1474,7 @@ async def test_post_batch_stops_running_turns_once_the_request_budget_is_spent(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Meta batches several messages into one delivery. A per-turn timeout gave an N-message
-    batch an N x 55s ceiling; the budget must cover the whole request instead."""
+    batch an N x 120s ceiling; the budget must cover the whole request instead."""
     turns: list[str] = []
 
     async def slow_run_turn(c, event, budget_seconds=None):

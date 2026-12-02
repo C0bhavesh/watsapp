@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 _FRESH_TRACKING_WINDOW = timedelta(minutes=30)
 # Hard total wall-clock cap for ALL live courier fetches in one turn (enforced with
 # asyncio.wait_for, not a per-op httpx float -- see error_learnings 2026-08-15/2026-08-24). Sits
-# well under the 55s turn budget shared with router classify + resolve + the ~20s completion call.
+# well under the 120s turn budget shared with router classify + resolve + the ~20s completion call.
 _ENRICH_TIMEOUT_SECONDS = 8.0
 # Safety net: never fetch more than this many fulfillments in one turn regardless of gating, so a
 # customer with many shipped orders can't fan out an unbounded number of courier calls.

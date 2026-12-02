@@ -57,18 +57,18 @@ from app.shopify.models import ORDER_NUMBER_DIGIT_LENGTH, AuthorizedOrder
 logger = logging.getLogger("app.core.conversation")
 
 # Defense-in-depth against the platform-level function timeout, which is NOT set in this repo's
-# vercel.json (Vercel treats `functions` and `builds` as mutually exclusive -- `builds`/`routes`
-# is what makes this ASGI app's catch-all routing work, so `maxDuration` must instead be set via
-# the Vercel dashboard -- Project Settings -> Functions -- once the project is connected; see
-# error_learnings.md and _pipeline_status.md). 55s is chosen to sit comfortably under whatever
-# dashboard duration is configured there (60s was the original reasoning and is still the
-# expected range) so a near-deadline turn is cancelled and logged here (see `except TimeoutError`
-# in `run_turn`) well before Vercel itself would kill the function and return an uncaught 504.
-# That distinction matters even once the dashboard limit is raised: `record_if_new` has already
-# marked the inbound message as seen by the time this runs, so an uncaught 504 makes Meta's
-# retry of the same message get silently dropped as a duplicate -- the customer never gets a
+# Vercel's function timeout for this project is 300 s (Fluid compute, functionDefaultTimeout 300,
+# confirmed in production 2026-12-02). History: this was 55 s back when the platform limit was
+# assumed to be ~60 s (vercel.json cannot carry `maxDuration` alongside `builds`/`routes`, so it is
+# a dashboard setting -- see error_learnings.md and _pipeline_status.md). A slow 35 s first LLM
+# round then left only 20 s, below MIN_ROUND_BUDGET_SECONDS, so the follow-up round was skipped and
+# the customer's other messages went unanswered (health event batch_leftover). 120 s keeps a wide
+# margin under the 300 s platform limit, so a near-deadline turn is still cancelled and logged here
+# (see `except TimeoutError` in `run_turn`) rather than hitting an uncaught platform 504. That
+# matters because `record_if_new` has already marked the inbound message as seen by the time this
+# runs: an uncaught 504 makes Meta's retry get dropped as a duplicate -- the customer never gets a
 # reply, and nothing is logged. A caught TimeoutError here at least leaves a WARNING.
-TURN_TIMEOUT_SECONDS = 55.0
+TURN_TIMEOUT_SECONDS = 120.0
 
 # Another batched round starts only if at least this much of the turn budget is left (a round
 # is the debounce plus one LLM call plus the send); otherwise the leftover messages wait for the

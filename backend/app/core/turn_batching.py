@@ -26,9 +26,9 @@ logger = logging.getLogger("app.core.turn_batching")
 DEBOUNCE_SECONDS = 3.0
 DEBOUNCE_CAP_SECONDS = 8.0
 MAX_ROUNDS = 3
-# Comfortably above the 55 s turn timeout, so a live leader's lease never expires under it; a
-# leader that died is replaced by the next inbound message once this passes.
-LEASE_SECONDS = 90
+# Comfortably above the 120 s turn timeout (>= 30 s margin), so a live leader's lease never
+# expires under it; a leader that died is replaced by the next inbound message once this passes.
+LEASE_SECONDS = 180
 MAX_BATCH_CHARS = 4000
 # An unanswered customer row older than this is a leftover of an earlier failed/cut turn: it is
 # marked answered and never folded into a new prompt (the customer long since moved on).

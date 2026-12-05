@@ -110,6 +110,7 @@ _ADMIN_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (
         b"content-security-policy",
         b"default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        b"img-src 'self' https://*.shopify.com https://*.shopifycdn.com; "
         b"base-uri 'none'; frame-ancestors 'none'",
     ),
     (b"x-frame-options", b"DENY"),
@@ -128,7 +129,8 @@ class AdminSecurityHeadersMiddleware:
     Covers the JSON API and the static panel. The CSP matches the panel: ``default-src 'self'``
     allows the same-origin ``admin.js``; ``style-src 'self' 'unsafe-inline'`` covers the inline
     ``<style>`` block and ``style="..."`` attributes; scripts stay ``'self'`` only (no inline
-    ``'unsafe-inline'``). ``Cache-Control: no-store`` matters because the mappings/outbox views
+    ``'unsafe-inline'``); ``img-src`` additionally allows only the Shopify image CDNs used by
+    template headers. ``Cache-Control: no-store`` matters because the mappings/outbox views
     return customer phone PII that must never be cached by a browser or proxy.
     """
 

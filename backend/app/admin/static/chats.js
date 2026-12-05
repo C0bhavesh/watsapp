@@ -329,9 +329,29 @@ function renderBubble(entry) {
     img.alt = "customer photo";
     div.appendChild(img);
   } else {
+    if (entry.type === "template_sent" && entry.header) {
+      div.appendChild(renderTemplateHeader(entry.header));
+    }
     const text = document.createElement("div");
-    text.textContent = entry.text;
+    WaFormat.renderWhatsAppText(text, entry.text);
     div.appendChild(text);
+    if (entry.type === "template_sent" && entry.footer) {
+      const footer = document.createElement("div");
+      footer.className = "tmpl-footer";
+      footer.textContent = entry.footer;
+      div.appendChild(footer);
+    }
+    if (entry.type === "template_sent" && Array.isArray(entry.buttons) && entry.buttons.length) {
+      const row = document.createElement("div");
+      row.className = "tmpl-buttons";
+      for (const label of entry.buttons) {
+        const pill = document.createElement("span");
+        pill.className = "tmpl-button";
+        pill.textContent = label;
+        row.appendChild(pill);
+      }
+      div.appendChild(row);
+    }
   }
   if (entry.status && entry.status !== "sent" && entry.status !== "processing") {
     const status = document.createElement("div");
@@ -348,6 +368,32 @@ function renderBubble(entry) {
   }
   div.appendChild(ts);
   return div;
+}
+
+function renderTemplateHeader(header) {
+  if (header.format === "IMAGE") {
+    if (isRenderableImage(header.image_url)) {
+      const img = document.createElement("img");
+      img.className = "tmpl-header-img";
+      img.referrerPolicy = "no-referrer";
+      img.loading = "lazy";
+      img.alt = "product photo";
+      img.src = header.image_url;
+      return img;
+    }
+    const ph = document.createElement("div");
+    ph.className = "tmpl-header-placeholder";
+    ph.textContent = "Product photo";
+    return ph;
+  }
+  const textHeader = document.createElement("div");
+  textHeader.className = "tmpl-header-text";
+  textHeader.textContent = header.text || "";
+  return textHeader;
+}
+
+function isRenderableImage(url) {
+  return WaFormat.isAllowedImageUrl(url);
 }
 
 function renderDateDivider(dateLabel) {
@@ -976,7 +1022,8 @@ function threadEntriesKey(entries) {
   // status (which stays "sent" for a template row), so without this the poll never detects a
   // delivery/read change and the tick marks go stale on an open thread until a manual refresh.
   const deliveryStatuses = entries.map((e) => e.delivery_status || "").join(",");
-  return entries.length + ":" + (last.timestamp || "") + ":" + statuses + ":" + deliveryStatuses;
+  const shapes = entries.map((e) => (e.header ? "h" : "") + (e.buttons ? e.buttons.length : 0)).join(",");
+  return entries.length + ":" + (last.timestamp || "") + ":" + statuses + ":" + deliveryStatuses + ":" + shapes;
 }
 
 let pollInFlight = false;

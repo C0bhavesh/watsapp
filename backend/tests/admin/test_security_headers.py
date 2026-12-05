@@ -3,6 +3,7 @@ from httpx import Response
 
 CSP = (
     "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' https://*.shopify.com https://*.shopifycdn.com; "
     "base-uri 'none'; frame-ancestors 'none'"
 )
 

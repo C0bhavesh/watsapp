@@ -115,6 +115,10 @@ def test_value_length_cap_and_control_chars() -> None:
     assert neutralize_value("a_b") == f"a{ZW}_b"
 
 
+def test_bidi_override_and_isolate_chars_stripped() -> None:
+    assert neutralize_value("A\u202esha\u2066 B\u2069\u202a\u202d") == "Asha B"
+
+
 def test_safe_header_image_url_allowlist() -> None:
     ok = [
         "https://cdn.shopify.com/s/files/1/x.jpg",
@@ -134,7 +138,7 @@ def test_safe_header_image_url_allowlist() -> None:
 
 def test_safe_header_image_url_rejects_parser_differential_bypasses() -> None:
     bad = [
-        "https://evil.com\@cdn.shopify.com/x.jpg",
+        "https://evil.com\\@cdn.shopify.com/x.jpg",
         "https://u:p@cdn.shopify.com/x.jpg",
         "https://u@cdn.shopify.com/x.jpg",
         "https://cdn.shopify.com:99999/x.jpg",

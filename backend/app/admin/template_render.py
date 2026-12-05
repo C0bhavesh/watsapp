@@ -19,7 +19,7 @@ _IMAGE_HOST_SUFFIXES = (".shopify.com", ".shopifycdn.com")
 _IMAGE_HOST_APEXES = ("shopify.com", "shopifycdn.com")
 _MARKERS = frozenset("*_~`")
 _ZWSP = "\u200b"
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 _WS_RE = re.compile(r"\s+")
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 

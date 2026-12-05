@@ -5,7 +5,6 @@ uses the ``after`` cursor with the ORIGINAL url (Meta's ``paging.next`` url embe
 query string, so it is deliberately never followed or logged).
 """
 
-import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -15,8 +14,6 @@ import httpx
 
 from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_sender import _safe_error
-
-logger = logging.getLogger("app.channels.whatsapp_templates")
 
 _GRAPH = "https://graph.facebook.com"
 _FIELDS = "name,language,status,category,components"

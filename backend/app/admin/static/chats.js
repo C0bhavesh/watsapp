@@ -1022,7 +1022,7 @@ function threadEntriesKey(entries) {
   // status (which stays "sent" for a template row), so without this the poll never detects a
   // delivery/read change and the tick marks go stale on an open thread until a manual refresh.
   const deliveryStatuses = entries.map((e) => e.delivery_status || "").join(",");
-  const shapes = entries.map((e) => (e.header ? "h" : "") + (e.buttons ? e.buttons.length : 0)).join(",");
+  const shapes = entries.map((e) => (e.header ? "h" : "") + (e.buttons ? e.buttons.length : 0) + "t" + (e.text ? e.text.length : 0)).join(",");
   return entries.length + ":" + (last.timestamp || "") + ":" + statuses + ":" + deliveryStatuses + ":" + shapes;
 }
 

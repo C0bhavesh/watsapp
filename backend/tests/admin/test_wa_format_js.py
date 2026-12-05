@@ -122,3 +122,10 @@ def test_chats_js_renders_template_parts_safely(client: TestClient) -> None:
     assert "isAllowedImageUrl" in bubble
     assert "innerHTML" not in bubble
     assert "3000" not in js
+
+
+def test_thread_entries_key_folds_in_body_text_length(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    start = js.index("function threadEntriesKey(entries)")
+    end = js.index("return entries.length", start)
+    assert "e.text" in js[start:end] and ".length" in js[start:end]

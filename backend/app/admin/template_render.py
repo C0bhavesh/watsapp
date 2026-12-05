@@ -33,9 +33,17 @@ def neutralize_value(value: object) -> str:
 def safe_header_image_url(value: object) -> str | None:
     if not isinstance(value, str) or not value or len(value) > _IMAGE_URL_MAX:
         return None
+    if "\\" in value or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return None
     parts = urlsplit(value)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
     host = parts.hostname
-    if parts.scheme != "https" or host is None:
+    if parts.scheme != "https" or host is None or port is not None:
+        return None
+    if parts.username is not None or parts.password is not None:
         return None
     if host in _IMAGE_HOST_APEXES or host.endswith(_IMAGE_HOST_SUFFIXES):
         return value

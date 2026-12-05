@@ -130,3 +130,22 @@ def test_safe_header_image_url_allowlist() -> None:
         assert safe_header_image_url(url) == url
     for url in bad:
         assert safe_header_image_url(url) is None
+
+
+def test_safe_header_image_url_rejects_parser_differential_bypasses() -> None:
+    bad = [
+        "https://evil.com\@cdn.shopify.com/x.jpg",
+        "https://u:p@cdn.shopify.com/x.jpg",
+        "https://u@cdn.shopify.com/x.jpg",
+        "https://cdn.shopify.com:99999/x.jpg",
+        "https://cdn.shopify.com:443/x.jpg",
+        "https://cdn.shopify.com/x .jpg",
+        "https://cdn.shopify.com/x\n.jpg",
+        "https://cdn.shopify.com/x\t.jpg",
+        "https://cdn.shopify.com/x\x00.jpg",
+        " https://cdn.shopify.com/x.jpg",
+    ]
+    for url in bad:
+        assert safe_header_image_url(url) is None, url
+    ok = "https://cdn.shopify.com/s/files/1/x.jpg?v=1"
+    assert safe_header_image_url(ok) == ok

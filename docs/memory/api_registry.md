@@ -85,6 +85,17 @@
 - **Response:** JSON list of `MappingView` / `OutboundView` rows (most recent first, `asdict`-serialized); 422 if limit out of range. **`OutboundView` gained `delivery_status: str | None` (2026-08-19 bug fix)** so the outbox view distinguishes a permanently-undeliverable send (`state='undeliverable'` or `delivery_status='failed'`) from a healthy `sent` row; surfaced as the new "Delivery" column in the admin outbox table.
 - **Notes:** require_admin (401). Read-only over `IngestStore.recent_mappings/recent_outbound` (Postgres ORDER BY created_at DESC; in-memory reversed-insertion). No mutations.
 
+## [admin] Template catalog refresh — POST /admin/templates/refresh (2026-12-05)
+- **Handler:** backend/app/admin/router.py (`refresh_template_catalog`)
+- **Request:** none (POST, session cookie).
+- **Response:** 200 `{"ok": true, "templates": N}`; 409 `{"ok": false, "error": "whatsapp not configured"}`; 502 `{"ok": false, "error": "template fetch failed"}`.
+- **Notes:** require_admin (401) + `@limiter.limit("6/minute")`. Re-fetches Meta's approved templates into the `admin:template_catalog` cache; audited as `admin_template_refresh`. Prime once after deploy via browser console.
+
+## [admin] Thread entry — additive template fields on GET /admin/conversations/{thread_id} (2026-12-05)
+- **Handler:** backend/app/admin/router.py (`get_conversation_thread`)
+- **Response change:** sent-template entries gain `header` (`{format, text, image_url}` or null), `footer` (str or null), `buttons` (list of labels); `text` now carries the real approved copy when the template is in the cached catalog, else the old fallback. Purely additive.
+- **Notes:** catalog lookup is display-only; any failure degrades to the old text (`_template_catalog_for`). Header image URL is server-allowlisted; CSP `img-src` adds `*.shopify.com` and `*.shopifycdn.com`.
+
 ## [admin-ui] Static panel — GET /admin/ui/
 - **Handler:** backend/app/main.py (`StaticFiles(directory=app/admin/static, html=True)` mounted at `/admin/ui`)
 - **Request:** browser GET.

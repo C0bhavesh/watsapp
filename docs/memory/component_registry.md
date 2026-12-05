@@ -349,6 +349,32 @@
 - **Used in:** `core.conversation.run_turn`, fired only when a reply will actually be sent (not shadow/off/allowlist-miss).
 - **Notes:** best-effort, short timeout, never raises; failures log a secret-redacted warning only.
 
+## whatsapp_templates — Meta template-catalog adapter (template fidelity, 2026-12-05)
+- **File:** backend/app/channels/whatsapp_templates.py
+- **Purpose:** fetch Meta's approved message templates (paged Graph call, 8s timeout) and parse them into typed defs for display.
+- **Public API:** `MetaTemplateDef` (`to_dict`/`from_dict`), `parse_template(item) -> MetaTemplateDef | None`, `async fetch_template_catalog(http, cfg) -> Catalog` (name -> lang -> def), `TemplateFetchError`.
+- **Used in:** `admin.template_cache`, `admin.template_render`.
+
+## template_cache — admin template catalog cache (2026-12-05)
+- **File:** backend/app/admin/template_cache.py
+- **Purpose:** caches the Meta catalog in `app_config` key `admin:template_catalog`; TTL 6h, hourly refresh on a missing template, 5-min retry throttle, stale-on-failure.
+- **Public API:** `CatalogSnapshot` (`to_json`/`from_json`), `async refresh_catalog(config, http) -> CatalogSnapshot` (raises `WhatsAppNotConfigured`/`TemplateFetchError`/`VaultError`), `async get_catalog(config, http, wanted) -> Catalog` (never raises), `catalog_size`, `WhatsAppNotConfigured`.
+- **Used in:** `admin.router` (`_template_catalog_for`, `refresh_template_catalog`).
+- **Notes:** no migration (plain `app_config` row). Deferred: write `last_attempt_at` before the fetch so a stale cache plus slow Meta does not slow thread polling.
+
+## template_render — pure template renderer (2026-12-05)
+- **File:** backend/app/admin/template_render.py
+- **Purpose:** substitutes a sent row's `payload_json` params into the approved template copy; returns text + header/footer/buttons.
+- **Public API:** `render_template_message(catalog, payload_json) -> RenderedTemplate | None` (`RenderedTemplate.entry_fields()`), `neutralize_value`, `safe_header_image_url` (https + host allowlist `*.shopify.com`/`*.shopifycdn.com`), `lookup_template`, `VALUE_MAX`.
+- **Used in:** `admin.router.get_conversation_thread`.
+- **Notes:** values neutralized (control/bidi chars stripped, WhatsApp markers escaped, 200-char cap). Unknown template returns None, so the existing `text` fallback stays.
+
+## wa_format.js — WhatsApp markup tokenizer (2026-12-05)
+- **File:** backend/app/admin/static/wa_format.js
+- **Purpose:** turns WhatsApp bold/italic/strike/mono markup into DOM nodes (never `innerHTML`) for the chat panel bubbles.
+- **Public API:** global `renderWhatsAppText(container, text, doc)`, `isAllowedImageUrl(url)` (plain script, attaches to `window`).
+- **Used in:** `chats.js`/`chats.html`. Browser image check is weaker than the server's; CSP `img-src` is the backstop.
+
 ## Container.pool (2026-12-01)
 - **File:** backend/app/deps.py
 - **Purpose:** exposes the shared `LazyPool | None` (None when no `DATABASE_URL`, i.e. in-memory stores) so callers need not reach into repo internals.

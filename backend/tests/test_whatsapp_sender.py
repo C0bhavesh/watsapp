@@ -327,7 +327,7 @@ async def test_send_ops_alert_sends_one_positional_param_as_template() -> None:
     assert result.ok and result.wamid == "wamid.OPS"
     body = seen["body"]
     assert body["type"] == "template"
-    assert body["template"]["name"] == OPS_ALERT_TEMPLATE == "ops_alert"
+    assert body["template"]["name"] == OPS_ALERT_TEMPLATE == "ops_alert_v2"
     assert body["template"]["language"] == {"code": "en"}
     components = body["template"]["components"]
     assert [c["type"] for c in components] == ["body"]

@@ -604,3 +604,8 @@
 **Mistake/Issue:** during the monitoring feature, SDD workflow reviewers found a production-breaking SQL bug (see PREPARE entry) and a flap-spam bug in the alert state machine; the in-memory unit tests passed both.
 **Correct:** keep the gated Postgres tests runnable (they need `TEST_DATABASE_URL` pointing at a scratch DB; currently ~95 are skipped without it).
 **Pattern:** in-memory parity is not Postgres parity; run the gated PG tests for any store change and keep the independent review step.
+
+## [2026-12-05] `ops_alert_v2` with non-call-to-action wording was approved UTILITY (fix for the MARKETING re-categorisation)
+**Mistake/Issue:** the original `ops_alert` was re-categorised UTILITY -> MARKETING at approval (see 2026-12-02 entry), subjecting owner alerts to per-user frequency caps (error 131049).
+**Correct:** resubmitted as `ops_alert_v2` (lang `en`, one body variable) with deliberately non-call-to-action, transactional wording — "Account notification for your Thetavas order bot: {{1}}. This is an automated service message and no reply is needed." Meta approved it as category UTILITY. `OPS_ALERT_TEMPLATE` now points at `ops_alert_v2`.
+**Pattern:** Meta's auto-categoriser reads intent from the template copy — phrasing a utility template as a plain account/service notification with no marketing or call-to-action language keeps it UTILITY; promotional or engagement-seeking wording pushes it to MARKETING.

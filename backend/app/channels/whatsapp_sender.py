@@ -224,16 +224,19 @@ async def send_template(
     return await _post_message(http, cfg, payload, timeout)
 
 
-OPS_ALERT_TEMPLATE = "ops_alert"
+OPS_ALERT_TEMPLATE = "ops_alert_v2"
 OPS_ALERT_LANGUAGE = "en"
 
 
 async def send_ops_alert(
     http: httpx.AsyncClient, cfg: WhatsAppConfig, to: str, text: str, timeout: float = 10.0
 ) -> SendResult:
-    """Owner-facing ops alert via the approved ``ops_alert`` utility template (body has ONE
-    positional variable). Meta rejects newlines/tabs/long space runs in a variable, so the text is
-    collapsed to a single line. Callable outside the 24h customer-service window by design."""
+    """Owner-facing ops alert via the approved ``ops_alert_v2`` UTILITY template (body has ONE
+    positional variable). ``ops_alert_v2`` replaced ``ops_alert``: the original was re-categorised
+    to MARKETING at approval (per-user frequency caps, error 131049); ``ops_alert_v2`` uses
+    non-call-to-action wording and stayed UTILITY. Meta rejects newlines/tabs/long space runs in a
+    variable, so the text is collapsed to a single line. Callable outside the 24h customer-service
+    window by design."""
     single_line = " ".join(text.split())[:300]
     return await send_template(
         http, cfg, to, OPS_ALERT_TEMPLATE, OPS_ALERT_LANGUAGE, [single_line], timeout=timeout

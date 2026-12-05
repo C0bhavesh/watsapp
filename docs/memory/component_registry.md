@@ -379,11 +379,11 @@
 - **Public API:** `async run_health_check(c: Container) -> dict[str, Any]`; `ALERT_COOLDOWN = 1h`, `EVENT_RETENTION = 14 days`. Registered as `health_check` in `jobs.router.JOBS` (see api_registry).
 - **Notes:** alert state machine per rule: `ok -> firing` via atomic `claim_alert` (one alert per cooldown); a failed send calls `release_alert` so the next tick retries; `last_alerted_at` is never cleared on re-fire; all-clear is held until the cooldown has elapsed since the last alert (flap damping) and is silent if the owner was never alerted. Alerting is disabled (logged) when `owner_alert_number` or WhatsApp config is missing. One rule's failure never blocks the others.
 
-## send_ops_alert (whatsapp_sender, 2026-12-02)
+## send_ops_alert (whatsapp_sender, 2026-12-02; template switched 2026-12-05)
 - **File:** backend/app/channels/whatsapp_sender.py
-- **Public API:** `async send_ops_alert(http, cfg, to, text, timeout=...) -> SendResult` using template `OPS_ALERT_TEMPLATE = "ops_alert"` (lang `en`, one body param, single line).
+- **Public API:** `async send_ops_alert(http, cfg, to, text, timeout=...) -> SendResult` using template `OPS_ALERT_TEMPLATE = "ops_alert_v2"` (lang `en`, one body param, single line).
 - **Used in:** `jobs.health_check`.
-- **Notes:** Meta re-categorised `ops_alert` from UTILITY to MARKETING at approval (template id 2769355513502501); marketing frequency caps (error 131049) may drop alerts.
+- **Notes:** `ops_alert_v2` replaced the original `ops_alert` on 2026-12-05. `ops_alert` (template id 2769355513502501) was re-categorised UTILITY -> MARKETING at approval, which brought per-user frequency caps (error 131049) that could drop owner alerts. `ops_alert_v2` uses non-call-to-action wording (body: "Account notification for your Thetavas order bot: {{1}}. This is an automated service message and no reply is needed.") and was approved as UTILITY.
 
 ## health_middleware.WebhookHealthMiddleware + Container.health (2026-12-02)
 - **File:** backend/app/health_middleware.py (`BaseHTTPMiddleware`, added in `main.py`); backend/app/deps.py (`Container.health: HealthStore`, Postgres when `database_url` set else in-memory).

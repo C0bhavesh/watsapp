@@ -18,7 +18,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.admin.auth import check_password, issue_token, verify_token
 from app.admin.controls import AdminControls, load_controls, save_controls
 from app.admin.knowledge_models import validate_and_serialize
+from app.admin.template_cache import (
+    WhatsAppNotConfigured,
+    catalog_size,
+    get_catalog,
+    refresh_catalog,
+)
 from app.admin.template_catalog import TEMPLATE_CATALOG, resolve_template_defaults
+from app.admin.template_render import render_template_message
 from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
 from app.channels.whatsapp_config import (
     WHATSAPP_PLAIN_FIELDS,
@@ -26,6 +33,8 @@ from app.channels.whatsapp_config import (
     load_whatsapp_config,
 )
 from app.channels.whatsapp_sender import SendResult, WhatsAppSendError, send_text
+from app.channels.whatsapp_templates import Catalog, TemplateFetchError
+from app.config.crypto import VaultError
 from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
@@ -717,6 +726,50 @@ def _button_tap_text(action: str, result: str) -> str:
     return f"Tapped {action} → {result}"
 
 
+def _payload_template_name(payload_json: str) -> str | None:
+    try:
+        data = json.loads(payload_json)
+    except (ValueError, TypeError):
+        return None
+    name = data.get("template") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else None
+
+
+async def _template_catalog_for(payloads: list[str]) -> Catalog:
+    """Cached Meta catalog for the templates in this thread. Display-only: ANY failure degrades to
+    an empty catalog (the existing text fallback), never a 500 for the thread."""
+    wanted = {n for n in map(_payload_template_name, payloads) if n}
+    if not wanted:
+        return {}
+    container = get_container()
+    try:
+        return await get_catalog(container.config, container.http, wanted)
+    except Exception as exc:  # display-only enrichment must never sink the thread
+        logger.warning("template catalog unavailable: type=%s", type(exc).__name__)
+        return {}
+
+
+@admin_router.post("/templates/refresh", dependencies=[Depends(require_admin)])
+@limiter.limit("6/minute")
+async def refresh_template_catalog(request: Request, response: Response) -> dict[str, object]:
+    """Force a re-fetch of Meta's approved templates (primes/refreshes the admin display cache)."""
+    c = get_container()
+    try:
+        snap = await refresh_catalog(c.config, c.http)
+    except WhatsAppNotConfigured:
+        _audit("admin_template_refresh", "failure", detail="not_configured")
+        response.status_code = 409
+        return {"ok": False, "error": "whatsapp not configured"}
+    except (TemplateFetchError, VaultError) as exc:
+        logger.warning("template refresh failed: type=%s", type(exc).__name__)
+        _audit("admin_template_refresh", "failure")
+        response.status_code = 502
+        return {"ok": False, "error": "template fetch failed"}
+    count = catalog_size(snap.templates)
+    _audit("admin_template_refresh", "success", detail=f"templates={count}")
+    return {"ok": True, "templates": count}
+
+
 @admin_router.get("/conversations", dependencies=[Depends(require_admin)])
 # Higher ceiling than the sibling mutation routes (30/min): this is the polled thread list --
 # pollTick hits it every 10s (~6/min per open tab, since 2026-08-29) and "Load older" can fan a few
@@ -985,14 +1038,22 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         entries.append(entry)
 
     # user_id is the normalized E.164 phone; outbound rows are keyed on that same form.
-    for row in await c.ingest.find_outbound_by_phone(user_id, limit=200):
-        entries.append({
+    outbound_rows = await c.ingest.find_outbound_by_phone(user_id, limit=200)
+    catalog = await _template_catalog_for([row.payload_json for row in outbound_rows])
+    for row in outbound_rows:
+        sent_entry: dict[str, object] = {
             "type": "template_sent",
             "timestamp": row.created_at,
             "text": _template_message_text(row.payload_json),
             "status": row.state,
             "delivery_status": row.delivery_status,
-        })
+        }
+        rendered = render_template_message(catalog, row.payload_json)
+        if rendered is not None:
+            # Additive: real approved copy + header/footer/buttons; `text` stays populated.
+            sent_entry["text"] = rendered.text
+            sent_entry.update(rendered.entry_fields())
+        entries.append(sent_entry)
 
     # order_actions.actor_wa_id is written RAW (no +); query with BOTH the normalized and the
     # digits-only candidate so button taps merge into the same thread (read-side fix for finding

@@ -528,13 +528,20 @@ async def _answer_batch(
     newly_opened = False
     fell_back = False
     if will_send and decision is not None:
-        await c.conversations.mark_handoff_attempted(conversation_id, now)
+        # Both store calls are bookkeeping: a failure must never stop the customer's reply.
+        try:
+            await c.conversations.mark_handoff_attempted(conversation_id, now)
+        except Exception as exc:
+            logger.warning("mark_handoff_attempted failed: type=%s", type(exc).__name__)
         recorded = await _record_complaint(
             c, decision, existing_case, conversation_id, case_phone, now
         )
         if recorded is None:
             fell_back = True
-            await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+            try:
+                await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+            except Exception as exc:
+                logger.warning("fallback pause_until failed: type=%s", type(exc).__name__)
         else:
             outcome_case, newly_opened = recorded
     elif will_send and existing_case is not None:
@@ -627,8 +634,9 @@ async def _alert_owner(
 
     The case ack promises the customer a reply within 48 hours in this same chat -- without this
     notification nobody learns the customer is waiting. The ``alert`` notification is claimed on
-    the case first so it goes out once; a failed send releases the claim so a later retry can
-    alert. An unset ``owner_alert_number`` degrades silently (same posture as an empty
+    the case first so it goes out once; a failed send releases the claim, but nothing retries the
+    ``alert`` kind -- the first reminder (4 h, or 1 h if urgent) is the safety net.
+    An unset ``owner_alert_number`` degrades silently (same posture as an empty
     ``allowlist_phones``) and claims nothing. A claim that fails on a store error still sends:
     a possible duplicate page is better than a silent case.
     """

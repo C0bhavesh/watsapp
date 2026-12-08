@@ -60,7 +60,7 @@ async def run(context: AgentContext) -> AgentReply:
     provider failure, or the model's own safe-fallback degradation, is "could not help" too.
 
     Setting the conversation pause is NOT this agent's job -- it returns ``handoff`` and
-    ``core.conversation`` applies the same pause for whichever agent asked for it.
+    ``core.conversation`` opens (or updates) the support case for whichever agent asked for it.
     """
     fallback = copy_for("error_fallback", context.language)
     if _wants_human(context.user_text):

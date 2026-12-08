@@ -348,7 +348,7 @@ async def test_reveal_fields_empty_withholds_every_order_detail() -> None:
 
 async def test_model_handoff_flag_is_honored() -> None:
     """order_tracking's prompt can end in "let me connect you with the team"; that has to set
-    handoff so core.conversation actually pauses the AI for a human."""
+    handoff so core.conversation actually opens a support case for a human."""
     provider = _FixedProvider(
         text='{"reply": "Let me connect you with our team.", "handoff": true}'
     )
@@ -405,7 +405,7 @@ async def test_unmatched_order_number_hint_is_rendered_into_the_prompt() -> None
     assert hint in _system_prompt(provider)
     # The hint must explicitly neutralise the shared HANDOFF_JSON_CONTRACT's own "genuinely
     # cannot answer or resolve" escalation trigger (appended after it), so an unresolved order
-    # number never re-arms the 24h AI pause -- code-review fix 2026-08-23.
+    # number never re-opens a support case -- code-review fix 2026-08-23.
     assert "keep 'handoff' false for this reason alone" in hint
 
 

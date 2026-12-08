@@ -196,6 +196,23 @@ async def test_case_store_failure_falls_back_to_the_legacy_24h_pause_and_still_a
     assert await h.unanswered() == []
 
 
+async def test_failing_handoff_bookkeeping_never_stops_the_customer_reply(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("db down")
+
+    async def failing_open(*a: object, **k: object) -> tuple[SupportCase, bool]:
+        raise RuntimeError("relation support_cases does not exist")
+
+    monkeypatch.setattr(h.c.conversations, "mark_handoff_attempted", boom)
+    monkeypatch.setattr(h.c.conversations, "pause_until", boom)
+    monkeypatch.setattr(h.c.cases, "open_case", failing_open)
+    h.replies = [AgentReply("Connecting you to our team.", handoff=True)]
+    await conv.run_turn(h.c, event("I want a refund", "wamid.a"))
+    assert h.sent == [copy_for("case_opened", "en")]
+
+
 async def test_get_open_failure_does_not_break_the_turn(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -201,7 +201,7 @@ async def test_system_prompt_reconciles_email_case_with_the_appended_handoff_con
     """The shared HANDOFF_JSON_CONTRACT is appended AFTER policy.py's own instructions and tells
     the model to set handoff true when it "genuinely cannot answer or resolve their request". An
     uncovered-FAQ email reply matches that phrase verbatim, so -- with the contract positioned last
-    (closest to generation) -- it would silently re-arm the 24h pause the email fallback removed.
+    (closest to generation) -- it would silently open a support case the email fallback removed.
     The rendered prompt must therefore mark the email case as NOT that handoff trigger, so the two
     instructions do not contradict each other. (Honest limitation: this asserts the prompt text is
     unambiguous, not that the live LLM obeys it -- like the other prompt-substring tests here.)"""

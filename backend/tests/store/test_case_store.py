@@ -290,6 +290,19 @@ async def test_list_open_excludes_resolved_and_delete_by_phone_removes_all(h: Ha
     assert await h.store.delete_by_phone(h.phone) == 0
 
 
+async def test_open_case_conversation_ids_lists_only_open_cases(h: Harness) -> None:
+    conv_a = await h.new_conversation(h.phone)
+    conv_b = await h.new_conversation(h.other_phone)
+    a, _ = await h.store.open_case(conv_a, h.phone, "courier", "normal", T0)
+    await h.store.open_case(conv_b, h.other_phone, "refund", "normal", T0)
+    ids = await h.store.open_case_conversation_ids()
+    assert {conv_a, conv_b} <= ids
+    await h.store.resolve(a.id, T0, "admin")
+    ids = await h.store.open_case_conversation_ids()
+    assert conv_b in ids
+    assert conv_a not in ids
+
+
 async def test_delete_by_phone_also_erases_cases_of_the_conversation_with_another_phone(
     h: Harness,
 ) -> None:

@@ -651,7 +651,7 @@ async function loadThread(threadId, phone, silent = false) {
     }
     renderOrderPanel(data.orders);
     const resumeBtn = el("resume-ai-btn");
-    const isPaused = data.paused_until && new Date(data.paused_until) > new Date();
+    const isPaused = (data.paused_until && new Date(data.paused_until) > new Date()) || data.case_open;
     resumeBtn.style.display = isPaused ? "inline-block" : "none";
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
@@ -678,7 +678,7 @@ async function loadThread(threadId, phone, silent = false) {
 const FILTERS = [
   { id: "all", label: "All", predicate: () => true },
   { id: "unread", label: "Unread", predicate: (t) => (t.unread_count || 0) > 0 },
-  { id: "handoff", label: "Human", predicate: (t) => !!t.ai_paused },
+  { id: "handoff", label: "Human", predicate: (t) => !!t.ai_paused || !!t.case_open },
   { id: "exchange_unprocessed", label: "Unexchanged", predicate: (t) => !!t.exchange_unprocessed },
   { id: "exchange_processed", label: "Exchanged", predicate: (t) => !!t.exchange_processed },
 ];
@@ -1008,7 +1008,7 @@ let threadActivitySnapshot = null;
 
 function threadListKey(threads) {
   return threads
-    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused)
+    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open)
     .join("|");
 }
 
@@ -1064,7 +1064,7 @@ async function pollTick() {
       // without this the Resume-AI button could linger after the pause has actually lapsed).
       const pausedActive = activity.paused_until && new Date(activity.paused_until) > new Date();
       const sig =
-        (activity.latest || "") + "|" + (activity.paused_until || "") + "|" + (pausedActive ? "1" : "0");
+        (activity.latest || "") + "|" + (activity.paused_until || "") + "|" + (pausedActive ? "1" : "0") + "|" + (activity.case_open ? "1" : "0");
       const changed =
         threadActivitySnapshot === null ||
         threadActivitySnapshot.threadId !== currentThreadId ||

@@ -1551,6 +1551,9 @@ class InMemoryCaseStore:
     async def list_open(self) -> list[SupportCase]:
         return [c for c in self._cases.values() if c.status == "open"]
 
+    async def open_case_conversation_ids(self) -> set[int]:
+        return {c.conversation_id for c in self._cases.values() if c.status == "open"}
+
     async def resolve(self, case_id: int, now: datetime, by: str) -> None:
         case = self._cases.get(case_id)
         if case is not None and case.status == "open":

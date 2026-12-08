@@ -1385,7 +1385,7 @@ def test_manual_reply_rejects_empty_text(client: TestClient) -> None:
     assert resp.status_code == 400
 
 
-def test_manual_reply_sends_persists_and_pauses_ai(
+def test_manual_reply_sends_persists_and_stamps_the_case(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.channels.whatsapp_sender import SendResult
@@ -1411,9 +1411,10 @@ def test_manual_reply_sends_persists_and_pauses_ai(
     assert messages[-1].content == "On its way!"
     assert messages[-1].sender == "admin"
 
-    paused_until = asyncio.run(get_container().conversations.get_paused_until(thread_id))
-    assert paused_until is not None
-    assert paused_until > datetime.now(UTC) + timedelta(hours=23)
+    # Case tracking (not the 24h pause) now records the human takeover.
+    case = asyncio.run(get_container().cases.get_open(thread_id))
+    assert case is not None
+    assert case.last_human_reply_at is not None
 
 
 def test_manual_reply_marks_the_customers_unanswered_messages_answered(
@@ -2357,3 +2358,140 @@ def test_conversation_activity_reflects_inbound_image(client: TestClient) -> Non
 
     after = client.get(f"/admin/conversations/{thread_id}/activity").json()
     assert after["latest"] != before["latest"]
+
+
+def _ok_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.channels.whatsapp_sender import SendResult
+
+    _seed_whatsapp_config()
+    fake = _FakeTextSender(SendResult(ok=True, status_code=200, wamid="wamid.CASE1", error=None))
+    monkeypatch.setattr("app.admin.router.send_text", fake)
+
+
+def _open_case(thread_id: int, phone: str) -> None:
+    asyncio.run(
+        get_container().cases.open_case(thread_id, phone, "damaged", "normal", datetime.now(UTC))
+    )
+
+
+def test_manual_reply_stamps_the_case_and_does_not_pause_the_ai(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    _ok_sender(monkeypatch)
+    phone = "+919876500051"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(phone))
+    _open_case(thread_id, phone)
+
+    resp = client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "Sorry!"})
+
+    assert resp.status_code == 200
+    assert asyncio.run(get_container().conversations.get_paused_until(thread_id)) is None
+    case = asyncio.run(get_container().cases.get_open(thread_id))
+    assert case is not None
+    assert case.last_human_reply_at is not None
+    assert case.awaiting_human_since is None
+
+
+def test_manual_reply_without_a_case_opens_a_manual_case(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    _ok_sender(monkeypatch)
+    phone = "+919876500052"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(phone))
+
+    client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "Hello"})
+
+    case = asyncio.run(get_container().cases.get_open(thread_id))
+    assert case is not None
+    assert case.category == "manual"
+
+
+def test_manual_reply_falls_back_to_the_24h_pause_when_cases_fail(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    _ok_sender(monkeypatch)
+    phone = "+919876500053"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(phone))
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("relation support_cases does not exist")
+
+    monkeypatch.setattr(get_container().cases, "record_human_reply", boom)
+
+    resp = client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "Hello"})
+
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    paused = asyncio.run(get_container().conversations.get_paused_until(thread_id))
+    assert paused is not None
+    assert paused > datetime.now(UTC) + timedelta(hours=23)
+
+
+def test_resume_resolves_the_open_case_and_clears_the_pause(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500054"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(phone))
+    _open_case(thread_id, phone)
+    asyncio.run(
+        get_container().conversations.pause_until(
+            thread_id, datetime.now(UTC) + timedelta(hours=24)
+        )
+    )
+
+    resp = client.post(f"/admin/conversations/{thread_id}/resume")
+
+    assert resp.status_code == 200
+    assert asyncio.run(get_container().cases.get_open(thread_id)) is None
+    cleared = asyncio.run(get_container().conversations.get_paused_until(thread_id))
+    assert cleared is None or cleared <= datetime.now(UTC)
+
+
+def test_resume_still_succeeds_when_case_resolve_fails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    thread_id = asyncio.run(get_container().conversations.get_or_create("+919876500055"))
+
+    async def boom(*_a: object, **_k: object) -> bool:
+        raise RuntimeError("no table")
+
+    monkeypatch.setattr(get_container().cases, "resolve_open_for_conversation", boom)
+
+    resp = client.post(f"/admin/conversations/{thread_id}/resume")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+
+
+def test_thread_list_detail_and_activity_report_case_open(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    phone = "+919876500056"
+    _send_ai_message(phone, "hi", "hello there")
+    thread_id = _thread_id_for(client, phone)
+    _open_case(thread_id, phone)
+
+    def flags() -> tuple[object, object, object]:
+        rows = client.get("/admin/conversations").json()["threads"]
+        listed = next(r for r in rows if r["thread_id"] == thread_id)["case_open"]
+        detail = client.get(f"/admin/conversations/{thread_id}").json()["case_open"]
+        activity = client.get(f"/admin/conversations/{thread_id}/activity").json()["case_open"]
+        return listed, detail, activity
+
+    assert flags() == (True, True, True)
+
+    client.post(f"/admin/conversations/{thread_id}/resume")
+    assert flags() == (False, False, False)
+
+    _open_case(thread_id, phone)
+
+    async def boom(*_a: object, **_k: object) -> object:
+        raise RuntimeError("no table")
+
+    monkeypatch.setattr(get_container().cases, "get_open", boom)
+    monkeypatch.setattr(get_container().cases, "open_case_conversation_ids", boom)
+    assert flags() == (False, False, False)

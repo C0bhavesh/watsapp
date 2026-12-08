@@ -2348,6 +2348,13 @@ class PostgresCaseStore:
             )
         return [_case_from_row(r) for r in rows]
 
+    async def open_case_conversation_ids(self) -> set[int]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT conversation_id FROM support_cases WHERE status = 'open'"
+            )
+        return {int(r["conversation_id"]) for r in rows}
+
     async def resolve(self, case_id: int, now: datetime, by: str) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(

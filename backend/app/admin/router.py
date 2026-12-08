@@ -39,7 +39,7 @@ from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
 from app.core.phone import normalize_phone
-from app.deps import build_provider, get_container
+from app.deps import Container, build_provider, get_container
 from app.jobs.outbox_drain import OUTCOME_SENT, OUTCOME_SUPPRESSED, send_inline_outbound
 from app.knowledge.loader import KINDS, SEEDS_DIR, KnowledgeLoader
 from app.providers.base import ProviderErrorKind
@@ -903,6 +903,13 @@ async def list_conversations(
         logger.warning("failed to batch exchanges for thread list: type=%s", type(exc).__name__)
         exchanges_by_phone = {}
 
+    # One query for the whole page. A missing support_cases table degrades to "no open cases".
+    try:
+        open_case_ids = await c.cases.open_case_conversation_ids()
+    except Exception as exc:
+        logger.warning("admin case lookup degraded (thread list): type=%s", type(exc).__name__)
+        open_case_ids = set()
+
     now = datetime.now(UTC)
     result: list[dict[str, object]] = []
     for norm in page_phones:
@@ -942,6 +949,7 @@ async def list_conversations(
             {"thread_id": thread_id, "phone": norm, "last_active_at": last_active,
              "preview": preview, "customer_name": customer_name, "order_names": order_names,
              "unread_count": unread_count, "ai_paused": ai_paused,
+             "case_open": thread_id in open_case_ids,
              "exchange_unprocessed": exchange_unprocessed, "exchange_processed": exchange_processed}
         )
 
@@ -1130,7 +1138,16 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         "entries": entries,
         "orders": order_summaries,
         "paused_until": paused_until.isoformat() if paused_until else None,
+        "case_open": await _case_open(c, thread_id),
     }
+
+
+async def _case_open(c: Container, thread_id: int) -> bool:
+    try:
+        return await c.cases.get_open(thread_id) is not None
+    except Exception as exc:
+        logger.warning("case lookup failed for thread %s: type=%s", thread_id, type(exc).__name__)
+        return False
 
 
 def _newer(current: datetime | None, candidate: datetime | None) -> datetime | None:
@@ -1191,6 +1208,7 @@ async def get_conversation_activity(thread_id: int) -> dict[str, object]:
         "paused_until": (
             activity.paused_until.isoformat() if activity.paused_until is not None else None
         ),
+        "case_open": await _case_open(c, thread_id),
     }
 
 
@@ -1259,13 +1277,17 @@ async def resume_conversation(thread_id: int) -> dict[str, object]:
     Reuses the existing pause_until/get_paused_until primitives (core/conversation.py's pause
     check is ``now < paused_until``) -- setting ``until`` to now is equivalent to clearing the
     pause, so no new store method is needed. A conversation that isn't currently paused is a
-    harmless no-op.
+    harmless no-op. Resume AI also resolves the open support case.
     """
     c = get_container()
     user_id = await c.conversations.get_user_id(thread_id)
     if user_id is None:
         raise HTTPException(status_code=404, detail="thread not found")
     await c.conversations.pause_until(thread_id, datetime.now(UTC))
+    try:
+        await c.cases.resolve_open_for_conversation(thread_id, datetime.now(UTC), "admin")
+    except Exception as exc:
+        logger.warning("case resolve failed for thread %s: type=%s", thread_id, type(exc).__name__)
     _audit("resume_ai", "success", resource=f"thread:{thread_id}")
     return {"ok": True}
 
@@ -1332,8 +1354,14 @@ async def send_manual_reply(
         response.status_code = 502
         return {"ok": False, "error": result.error or "send failed"}
 
-    # Pause the AI only on a genuinely successful send (mirrors the handoff pause window).
-    await c.conversations.pause_until(thread_id, datetime.now(UTC) + HANDOFF_PAUSE_WINDOW)
+    # Stamp the support case only on a genuinely successful send.
+    try:
+        await c.cases.record_human_reply(thread_id, user_id, datetime.now(UTC))
+    except Exception as exc:
+        # Case tracking unavailable (e.g. migration not applied): keep the legacy behaviour so the
+        # AI never talks over a human who has taken the chat.
+        logger.warning("case stamp failed for thread %s: type=%s", thread_id, type(exc).__name__)
+        await c.conversations.pause_until(thread_id, datetime.now(UTC) + HANDOFF_PAUSE_WINDOW)
 
     if result.wamid:
         try:

@@ -71,3 +71,17 @@ TDD per unit. Pure functions (ack detector, cancel-source resolver, reminder-due
 
 ## Delivery order
 Phase 0 verify, Phase A (A1, A2), Phase B (B1 to B3). Each phase independently deployable.
+
+## As built: deviations from this spec (folded in 2026-12-08)
+These supersede the text above where they differ.
+1. **Shopify `cancelReason` is deferred.** The `Order` model, GraphQL fields and mirror schema carry only `cancelled_at`; adding the reason touches the model, the query and a mirror column (another migration). A2 uses only the customer's own Cancel-button record (`order_actions`, `action == "cancel_requested"`, `result == "ok"`) and says "not recorded" otherwise. Follow-up candidate.
+2. **Reminder clock is `awaiting_human_since`, not `opened_at`.** The spec said "no reminders after a human replied". The 2026-12-08 chat (human replied, customer followed up, nobody answered for hours) shows that would miss exactly that case. A new complaint message after a human reply restarts the wait and resets the reminder flags.
+3. **Two extra categories:** `other` (LLM handoff with no keyword match) and `manual` (the admin replied in a chat that had no case).
+4. **Urgency upgrade of an existing case is not implemented** (a normal case does not become urgent if the customer later threatens). YAGNI for v1; its reminder schedule stays normal.
+5. **Manual admin replies no longer pause the AI** (they stamp the case). The existing "Resume AI" button and "Human" filter keep working through a small `chats.js` change driven by `case_open`; the real UI redesign remains a later brainstorm.
+6. **`HANDOFF_JSON_CONTRACT` wording changes** to list the always-human situations, so damaged/refund/courier/threat cases reach the case flow. `customer_support` and `exchange` keep their own handoff wording.
+7. **Fixed ack copy replaces the LLM's reply on a handoff turn** (the LLM text is discarded), which also removes the duplicated "handing over / connecting you" wording seen in the Anita chat.
+8. **Threat detection is two-tier (review outcome).** Only the strict `is_strong_threat_language` may force a case; the broad `is_threat_language` only sets urgency on top of an LLM-decided handoff.
+9. **Case recording is gated on `will_send`** (no cases in shadow mode or for non-allowlisted phones).
+
+Rollback: `git revert` the Phase B commits; the `support_cases` table is additive and can stay. Phase A has no schema. If the cases table is missing or failing in production, the guarded code paths fall back to the legacy 24h pause automatically.

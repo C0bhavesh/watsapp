@@ -614,3 +614,33 @@
 **Mistake/Issue:** (1) `case_triage.is_threat_language` matches benign messages ("can you post this on social media page", "is this fake leather?"), so using it to force a human case would open URGENT cases on harmless questions. (2) Wiring tests that set `owner_alert_number` but only stub `conv.send_text` let the new owner alert (`send_ops_alert`) reach the real Graph API (seen as 401 in logs) -- the harness `h` fixture does not stub it.
 **Correct:** force a case only with the strict `is_strong_threat_language` (legal/police/court/lawyer, direct scam/fraud/cheating accusation, Hindi terms); the broad detector only sets urgency via `categorize_case`. Any test that configures an owner number must also monkeypatch `conv.send_ops_alert`.
 **Pattern:** keyword detectors used as hard gates need a high-precision subset with a benign false-positive table; when a code path switches sender functions, re-grep tests that stub the old one.
+
+## [2026-12-08] Case handoff: substring threat matching opened false URGENT cases
+**Mistake/Issue:** the first `case_triage` threat list was plain substrings (`fraud`, `police`, `scam`, `cheat`, `lawyer`, `social media`, `report you`), so "report your team's delivery issue", "is this a fraud site", "my lawyer friend", "police station" or "legal notice format" categorised as `angry` / urgent and could force a human case.
+**Correct:** regex patterns with word boundaries and benign carve-outs; a STRICT `is_strong_threat_language` is the only detector allowed to force a handoff, the broad one only raises urgency on top of an LLM-decided handoff. Residuals are documented (Hinglish false negatives such as "ye scam hai" fall to category `other`).
+**Pattern:** never match intent-bearing words by substring; write the benign false-positive table first and keep the strict/broad split.
+
+## [2026-12-08] Case handoff: shadow mode / non-allowlisted turns opened phantom cases
+**Mistake/Issue:** case recording, the fallback pause and the quiet-ack early return ran even when `will_send` was false (shadow mode or phone not in the allowlist), so a case was opened and the owner paged for a customer who was never answered.
+**Correct:** every side effect of the complaint path (`_record_complaint`, `_touch_case`, `mark_handoff_attempted`, fallback pause, owner alert) runs only when `will_send` (from the freshly re-read controls) is true; a quiet decision in a non-sending turn falls through to the normal persist path.
+**Pattern:** any new write on the reply path must be gated on the same send decision as the reply itself; shadow mode must leave no durable trace beyond the draft.
+
+## [2026-12-08] Case reminders: a claimed-but-unsent flag silences that reminder forever
+**Mistake/Issue:** `case_reminders` claims each reminder atomically (`claim_notification` sets the flag) before sending. If the send failed, raised, or a later claim in the same loop raised, the flags stayed set with nothing sent, so those reminders never fired again (commit `1edfed5`).
+**Correct:** release every claimed kind in a `finally` when the send did not succeed (`_release_all`, each release isolated so one failure does not strand the rest). When a run was missed only the MOST overdue reminder is sent; earlier ones are claimed silently so no burst.
+**Pattern:** claim-then-send needs a guaranteed release on every non-success exit, including exceptions between claim and send; claim state must be a no-op on resolved cases so a late release cannot resurrect them.
+
+## [2026-12-08] DPDP erasure key for support_cases: phone string vs conversation owner
+**Mistake/Issue:** `support_cases` has its own `phone_e164` AND a FK to `conversations`. Erasing by `phone_e164` alone misses a case whose phone string differs from the conversation's `user_id` (normalisation), and that surviving case then makes the `DELETE FROM conversations` fail on the FK, aborting the whole erasure transaction.
+**Correct:** `IngestStore.delete_by_phone` and `PostgresCaseStore.delete_by_phone` delete cases first with `phone_e164 = $1 OR conversation_id IN (SELECT id FROM conversations WHERE user_id = $1)`; `purge_older_than` ages cases out with their parent conversation (deleting an open case by retention age is intentional).
+**Pattern:** when a new table FKs into an erased parent, erase it by BOTH its own key and the parent's owner key, before the parent, and add a differing-phone test. The Postgres variants are unexecuted locally (need `TEST_DATABASE_URL`).
+
+## [2026-12-08] Free-text owner handoff alert vs approved template (Task 0 still open)
+**Mistake/Issue:** the old handoff alert used free-text `send_text` to the owner, which Meta rejects outside the 24h customer-service window (expected error 131047), so the owner may never have been paged (e.g. the Anita Peter chat, 2026-12-07 ~1:13 pm). Whether it ever reached the owner was NOT verified (Task 0 pending the owner: Vercel log search for `owner handoff alert failed` + ask the owner).
+**Correct:** owner pages now go through `send_ops_alert` (approved UTILITY `ops_alert_v2`, valid outside the window), via `case_alerts` texts.
+**Pattern:** a business-initiated message outside the 24h window must be a template; an unmonitored failure path (log-only warning) means "alert never arrived" looks identical to "no incident".
+
+## [2026-12-08] Case handoff: handoff turns used to produce ack/handoff silence and duplicated wording
+**Mistake/Issue:** on a handoff turn the LLM reply was sent AND the AI paused for 24h, so customers got duplicated "handing over / connecting you" text, then silence; a human reply followed by a customer follow-up that nobody answered for hours was invisible to any timer.
+**Correct:** fixed `case_opened` / `case_still_open` copy replaces the LLM text; one ack per case (re-ack only after 6h); pure acks ("ok") after a handoff are suppressed unless the bot's last message asked a question; manual admin replies stamp the case instead of pausing the AI; the reminder clock is `awaiting_human_since` (restarted by each new complaint after a human reply).
+**Pattern:** model handoff as a case with state and timers, not a time-boxed pause flag.

@@ -1151,3 +1151,56 @@
   - `ThreadActivity(user_id, latest_message_at, paused_until)` (frozen dataclass) — `paused_until` carried separately from `latest_message_at` ON PURPOSE (a future pause stamp folded into a GREATEST would mask a newer inbound message).
 - **Used in:** app/admin/router.py `list_conversations` (the six batch methods replace the per-row loop, ~400→~5-10 queries/page) and `get_conversation_activity` (the three activity methods + a module-level `_newer(a, b)` MAX helper build the `/activity` signature).
 - **Notes:** in-memory parity required a new `InMemoryIngestStore._order_mirror_synced_at: dict[order_gid, datetime]` stamped in `upsert_order_mirror` AND `upsert_fulfillment` — the in-memory analogue of the Postgres `orders.synced_at`/`fulfillments.updated_at` mirror-write stamp (the in-memory store previously tracked no synced time). No schema change: every signal reads a pre-existing timestamp column. Change-category coverage (all tested): new inbound message + new AI reply (`messages.created_at`), new template send (`outbound_messages.created_at`), new button tap (`order_actions.created_at`), new inbound image (`inbound_images.created_at`), order/fulfillment mirror write (`orders.synced_at`/`fulfillments.updated_at`), AI pause/resume (`paused_until`, separate field), exchange status change (`exchange_requests.updated_at`).
+
+## ack_detector — pure-acknowledgement suppression (case handoff, 2026-12-08)
+- **File:** backend/app/core/ack_detector.py
+- **Purpose:** a customer message that is only "ok / thanks / emoji" after a handoff needs no reply (no ping-pong with the fixed ack).
+- **Public API:** `is_pure_acknowledgement(text: str, last_assistant_text: str | None = None) -> bool`.
+- **Used in:** `core.conversation` (checked before the agent runs, ~line 391; the turn is answered silently).
+- **Notes:** False if the text has `?`, any non-ack token/unknown symbol, or the bot's last message ended in a question (last 120 chars have `?`): then "ok" is an ANSWER and goes to the pipeline. Bare affirmatives ("yes") are NOT acks (owner ruling: they go to the AI). Latin, Devanagari, Gujarati tokens; NFKC + variation-selector/ZWJ stripped. Known gap: Devanagari "हां" (anusvara) not in the token set (harmless, goes to AI).
+
+## cancel_source — why was an order cancelled (case handoff, 2026-12-08)
+- **File:** backend/app/core/cancel_source.py
+- **Purpose:** answer "why was my order cancelled" only from our own records, never guess.
+- **Public API:** `cancel_notes_for(orders: Sequence[AuthorizedOrder], actions: Sequence[OrderActionEntry]) -> str | None` (prompt lines, one per cancelled order; `None` if none cancelled).
+- **Used in:** `core.conversation._agent_reply` (adds `cancel_notes` to the agent prompt).
+- **Notes:** only known source = the customer's own Cancel-button tap (`order_actions` row `action == "cancel_requested"` and `result == "ok"`); otherwise "the reason is not recorded in our system" (agent says so instead of handing off). Shopify `cancelReason` deferred (spec deviation 1). Deferred minor: tap date rendered in UTC.
+
+## case_models — SupportCase + literals (case handoff, 2026-12-08)
+- **File:** backend/app/core/case_models.py
+- **Public API:** frozen dataclass `SupportCase(id, conversation_id, phone_e164, category, urgency, status, opened_at, awaiting_human_since, last_customer_msg_at, last_human_reply_at, last_ack_at, alert_sent_at, reminder_1h_at, reminder_4h_at, reminder_36h_at, resolved_at, resolved_by)`; `CaseCategory` (`damaged|refund|angry|courier|person_requested|other|manual`), `CaseUrgency` (`normal|urgent`), `CaseStatus` (`open|resolved`), `NotifyKind` (`alert|1h|4h|36h`).
+- **Used in:** `core.case_*`, `store.base/memory/postgres`, `jobs.case_reminders`, `admin.router`.
+- **Notes:** `awaiting_human_since` is the reminder clock (NULL once a human replied); `other` = LLM handoff with no keyword match, `manual` = admin replied in a chat that had no case.
+
+## case_triage — keyword categoriser + threat detectors (case handoff, 2026-12-08)
+- **File:** backend/app/core/case_triage.py
+- **Public API:** `categorize_case(text) -> CaseCategory` (priority: threat -> damaged -> refund -> courier -> person -> `other`), `is_threat_language(text) -> bool` (broad, urgency only), `is_strong_threat_language(text) -> bool` (strict: legal/police/court/lawyer, direct scam/fraud/cheating accusation, Hindi terms).
+- **Used in:** `core.case_flow.decide_complaint` (category/urgency), `core.conversation` (strong check forces handoff).
+- **Notes:** threat patterns are regex with word boundaries and benign carve-outs, NOT substrings (substring matching produced false URGENT cases; see error_learnings 2026-12-08). Only the strong detector may force a case; the broad one is an urgency escalator on top of an LLM-decided handoff. `_WORD_BOUNDED` terms (`agent human lost rto stuck pickup`) match on `\b`. Residual: Hinglish false negatives ("ye scam hai") fall to category `other`; "social media + post" benign phrasing can still match.
+
+## case_flow — complaint decision + record (case handoff, 2026-12-08)
+- **File:** backend/app/core/case_flow.py
+- **Public API:** `decide_complaint(existing, now, language, text) -> ComplaintDecision(kind: open|reack|quiet, reply_text, category, urgency)` (pure); `async apply_complaint(cases, decision, existing, conversation_id, phone_e164, now) -> tuple[SupportCase, bool]` (`(case, newly_opened)`); `REACK_AFTER = 6h`.
+- **Used in:** `core.conversation` (`_record_complaint`).
+- **Notes:** `open` -> fixed `case_opened` copy (urgent iff category `angry`); existing case with no ack or last ack >= 6h -> `reack` (`case_still_open`); else `quiet` (no reply). The fixed copy REPLACES the LLM text on a handoff turn (spec deviation 7). `apply_complaint` runs only AFTER the reply is persisted and the batch marked answered; when `open_case` finds the case already open (`created=False`) it re-arms via `touch_customer(complaint=True)`. In shadow mode / non-allowlisted phones nothing is recorded (`will_send` gate; no phantom cases).
+
+## case_alerts — owner alert text + reminder schedule (case handoff, 2026-12-08)
+- **File:** backend/app/core/case_alerts.py
+- **Public API:** `open_alert_text(case)`, `reminder_text(case, kind)`, `fallback_alert_text(phone)`, `due_notifications(case, now) -> list[NotifyKind]`; `PROMISE_HOURS = 48`.
+- **Used in:** `core.conversation` (open alert, fallback), `jobs.case_reminders`.
+- **Notes:** texts are single-line, no emojis, no customer message content (category + phone + wait), sent via `send_ops_alert` (`ops_alert_v2`, works outside the 24h window; owner-only so sent regardless of `send_mode`). Schedule from `awaiting_human_since`: normal = 4h, 36h; urgent = 1h, 4h, 36h (prefix `URGENT: `); empty once a human replied or case resolved. `fallback_alert_text` is used when case tracking fails and the legacy 24h AI pause applies.
+
+## CaseStore (Protocol) + InMemoryCaseStore + PostgresCaseStore (case handoff, 2026-12-08)
+- **File:** backend/app/store/base.py (`CaseStore`), backend/app/store/memory.py (`InMemoryCaseStore`), backend/app/store/postgres.py (`PostgresCaseStore`), backend/app/store/schema.sql (`support_cases`). Wired as `Container.cases` in backend/app/deps.py (Postgres when a pool exists, else in-memory).
+- **Public API:** `open_case(conversation_id, phone_e164, category, urgency, now) -> (SupportCase, created)`; `get_open(conversation_id)`; `touch_customer(case_id, now, *, complaint)`; `mark_acked(case_id, now)`; `record_human_reply(conversation_id, phone_e164, now)` (stamps the open case, clears `awaiting_human_since`; opens a `manual` case if none); `claim_notification(case_id, kind, now) -> bool` / `release_notification(case_id, kind)`; `list_open()`; `open_case_conversation_ids() -> set[int]`; `resolve(case_id, now, by)`; `resolve_open_for_conversation(conversation_id, now, by) -> bool`; `delete_by_phone(phone_e164) -> int`.
+- **Used in:** `core.conversation`, `jobs.case_reminders`, `admin.router` (manual reply, resume, `case_open`), `IngestStore.delete_by_phone` / `purge_older_than` (erasure + retention).
+- **Notes:** one OPEN case per conversation is a DB invariant (partial unique index `uq_support_cases_one_open`); `open_case` is a bounded 3-attempt retry on the insert/select race. `claim_notification` is an atomic flag set (`WHERE <col> IS NULL AND status='open'`), `release_notification` clears it; both, plus `resolve`/`mark_acked`, are no-ops on a resolved case. `touch_customer(complaint=True)` restarts `awaiting_human_since` and resets reminder flags (spec deviation 2). `resolved_by` values: `admin` (Resume AI), `auto` (7-day auto-close). DPDP: `delete_by_phone` matches `phone_e164` OR the owning conversation's `user_id` (a case's phone string can differ from the conversation's; the FK `conversation_id -> conversations` would otherwise abort the erasure); `purge_older_than` ages cases out with their parent conversation. RLS enabled, no policies (service role only). Postgres paths are UNEXECUTED locally: need `TEST_DATABASE_URL` scratch DB before deploy.
+
+## run_case_reminders (jobs/case_reminders.py, case handoff, 2026-12-08)
+- **File:** backend/app/jobs/case_reminders.py
+- **Public API:** `async run_case_reminders(c: Container) -> dict[str, Any]` returning `{"sent", "auto_closed", "alerting": "enabled"|"disabled"}`; `AUTO_CLOSE_AFTER = 7 days`. Registered as `case_reminders` in `jobs.router.JOBS` (see api_registry).
+- **Notes:** per open case: auto-close (`resolve(..., "auto")`) when `last_customer_msg_at` is 7+ days old (even if alerting is disabled); else claim every due reminder kind atomically, send ONLY the most overdue one via `send_ops_alert` (earlier kinds claimed silently, no burst after a missed run). Every claimed kind is released on a send failure, a `WhatsAppSendError` or any exception between claim and send (a claimed-but-unsent flag would silence that reminder forever). One case's failure never blocks the others. Alerting disabled (logged) with no `owner_alert_number` / WhatsApp config. Reminders do not depend on `alert_sent_at` (it can be NULL if the open alert failed).
+
+## Copy keys `case_opened` / `case_still_open` (channels/copy.py, case handoff, 2026-12-08)
+- **File:** backend/app/channels/copy.py (`copy_for(key, language)`), languages en/hi/hinglish/gu.
+- **Notes:** `case_opened` = apology + "reply here within 48 hours" (matches `PROMISE_HOURS`); `case_still_open` = short "still with our team, not forgotten" re-ack. Used by `case_flow.decide_complaint`; fixed deterministic copy, never LLM-composed. Changing the 48h promise means changing both this copy and `case_alerts.PROMISE_HOURS`.

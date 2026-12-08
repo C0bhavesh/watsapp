@@ -22,27 +22,31 @@ _ACK_TOKENS = frozenset(
     }
 )
 # A message needs at least one of these to count as an acknowledgement ("didi" alone is a greeting).
+# Bare affirmatives (yes/sure/haan/done/...) are deliberately NOT core: alone they can be an answer
+# to a confirmation prompt, so they go to the AI. They stay in _ACK_TOKENS so "ok yes" is
+# suppressed.
 _CORE_TOKENS = frozenset(
     {
         "ok", "okay", "okk", "okkk", "okie", "k", "kk", "hm", "hmm", "hmmm", "mm", "mmm",
         "thanks", "thank", "thx", "ty", "tysm", "thankyou", "noted", "theek", "thik", "accha",
-        "acha", "achha", "haan", "han", "got", "done", "fine", "cool", "alright", "sure",
-        "yes", "yep", "yup", "bye",
+        "acha", "achha", "got", "alright", "bye",
         "ठीक", "ओके", "धन्यवाद", "शुक्रिया", "अच्छा", "ઓકે", "આભાર", "ઠીક", "સારું",
     }
 )
-_ACK_EMOJI = frozenset("👍🙏😊😋😀🙂👌❤💖✅🤝😍🥰😄😁🙌💐🌸👏☺✨")
-_VARIATION_AND_JOINERS = {"️": "", "‍": "", "​": ""}
-_TOKEN_RE = re.compile(r"[a-z0-9ऀ-ॿ઀-૿]+")
+# No check-mark: it can mean "done/confirmed", so it is never a pure acknowledgement.
+_ACK_EMOJI = frozenset("👍🙏😊😋😀🙂👌❤💖🤝😍🥰😄😁🙌💐🌸👏☺✨")
+# Variation selector, zero-width joiner, zero-width space and the five skin-tone modifiers.
+_STRIP_TABLE = {
+    cp: None for cp in (0xFE0F, 0x200D, 0x200B, 0x1F3FB, 0x1F3FC, 0x1F3FD, 0x1F3FE, 0x1F3FF)
+}
+# Latin/digits, Devanagari (U+0900-U+097F) and Gujarati (U+0A80-U+0AFF).
+_TOKEN_RE = re.compile(r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]+")
 # A question counts only when it is near the END of the bot's last message.
 _QUESTION_TAIL_CHARS = 120
 
 
 def _normalise(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).lower()
-    for src, dst in _VARIATION_AND_JOINERS.items():
-        text = text.replace(src, dst)
-    return text
+    return unicodedata.normalize("NFKC", text).lower().translate(_STRIP_TABLE)
 
 
 def is_pure_acknowledgement(text: str, last_assistant_text: str | None = None) -> bool:
@@ -53,7 +57,7 @@ def is_pure_acknowledgement(text: str, last_assistant_text: str | None = None) -
     """
     if not text.strip():
         return False
-    if "?" in text or "？" in text:
+    if "?" in text:
         return False
     if last_assistant_text is not None and "?" in last_assistant_text[-_QUESTION_TAIL_CHARS:]:
         return False

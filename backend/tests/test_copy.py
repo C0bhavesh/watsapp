@@ -25,10 +25,19 @@ PHASE5_KEYS = (
     "not_found",
 )
 
+CASE_KEYS = ("case_opened", "case_still_open")
+
 # Reply-button titles Meta caps at 20 chars (send_buttons rejects longer).
 BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title")
 
-ALL_KEYS = KEYS + PHASE5_KEYS
+ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS
+
+
+def test_case_opened_promises_48_hours_in_every_language() -> None:
+    from app.channels.copy import SUPPORTED_LANGUAGES, copy_for
+
+    for lang in SUPPORTED_LANGUAGES:
+        assert "48" in copy_for("case_opened", lang)
 
 
 @pytest.mark.parametrize("key", ALL_KEYS)

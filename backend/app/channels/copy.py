@@ -50,6 +50,44 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "અથવા અમે તમને અમારી ટીમ સાથે જોડીશું."
         ),
     },
+    "case_opened": {
+        "en": (
+            "We are sorry for the trouble. Your concern has been passed to our support team, "
+            "and you will get a reply here in this chat within 48 hours. "
+            "Thank you for your patience."
+        ),
+        "hi": (
+            "असुविधा के लिए हमें खेद है। आपकी समस्या हमारी सपोर्ट टीम को भेज दी गई है, "
+            "और आपको इसी चैट में 48 घंटे के भीतर जवाब मिल जाएगा। आपके धैर्य के लिए धन्यवाद।"
+        ),
+        "hinglish": (
+            "Hume is takleef ke liye khed hai. Aapki problem hamari support team ko bhej di "
+            "gayi hai, aur aapko isi chat mein 48 ghante ke andar reply mil jayega. "
+            "Aapke sabr ke liye dhanyawad."
+        ),
+        "gu": (
+            "અસુવિધા માટે અમે દિલગીર છીએ. તમારી સમસ્યા અમારી સપોર્ટ ટીમને મોકલી દેવામાં આવી છે, "
+            "અને તમને આ જ ચેટમાં 48 કલાકની અંદર જવાબ મળશે. તમારા ધીરજ બદલ આભાર."
+        ),
+    },
+    "case_still_open": {
+        "en": (
+            "Your concern is still with our support team. We have not forgotten you and "
+            "will reply here as soon as we can."
+        ),
+        "hi": (
+            "आपकी समस्या अभी भी हमारी सपोर्ट टीम के पास है। हम आपको भूले नहीं हैं और "
+            "जल्द से जल्द यहीं जवाब देंगे।"
+        ),
+        "hinglish": (
+            "Aapki problem abhi bhi hamari support team ke paas hai. Hum aapko bhule nahi hain "
+            "aur jaldi se jaldi yahin reply karenge."
+        ),
+        "gu": (
+            "તમારી સમસ્યા હજી પણ અમારી સપોર્ટ ટીમ પાસે છે. અમે તમને ભૂલ્યા નથી અને "
+            "બને તેટલી જલ્દી અહીં જ જવાબ આપીશું."
+        ),
+    },
     # --- Phase 5: deterministic confirm/cancel button-tap replies ---
     "confirm_success": {
         "en": "Thank you, your order is confirmed. We will ship it soon.",

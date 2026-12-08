@@ -131,3 +131,9 @@ async def test_shopify_failure_returns_502_without_leaking_detail(
     assert resp.status_code == 502
     assert resp.json() == {"job": "boom", "error": "job failed"}
     assert "vendor detail" not in resp.text
+
+
+async def test_case_reminders_job_is_registered() -> None:
+    from app.jobs.router import JOBS
+
+    assert "case_reminders" in JOBS

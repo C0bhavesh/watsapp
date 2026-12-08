@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app.deps import Container, get_container
+from app.jobs.case_reminders import run_case_reminders
 from app.jobs.delivery_confirm import run_delivery_confirm
 from app.jobs.health_check import run_health_check
 from app.jobs.outbox_drain import run_outbox_drain
@@ -26,6 +27,7 @@ JOBS: dict[str, JobFn] = {
     "send_reminders": run_send_reminders,
     "delivery_confirm": run_delivery_confirm,
     "health_check": run_health_check,
+    "case_reminders": run_case_reminders,
 }
 
 

@@ -40,6 +40,10 @@ def test_case_opened_promises_48_hours_in_every_language() -> None:
         assert "48" in copy_for("case_opened", lang)
 
 
+def test_case_opened_gujarati_uses_feminine_patience_agreement() -> None:
+    assert "તમારી ધીરજ" in copy_for("case_opened", "gu")
+
+
 @pytest.mark.parametrize("key", ALL_KEYS)
 def test_every_key_has_every_language(key: str) -> None:
     for language in SUPPORTED_LANGUAGES:

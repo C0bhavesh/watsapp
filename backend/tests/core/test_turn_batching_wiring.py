@@ -1,5 +1,5 @@
 """run_turn-level burst batching: concurrent invocations, follow-up rounds, lease release on
-failure/timeout, and the unchanged gates (off / paused / handoff / kill switch)."""
+failure/timeout, and the gates (off / paused / handoff case / kill switch)."""
 
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -8,6 +8,7 @@ import pytest
 
 from app.admin.controls import AdminControls, save_controls
 from app.agents.base import AgentReply
+from app.channels.copy import copy_for
 from app.channels.whatsapp_inbound import InboundText
 from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
@@ -108,10 +109,13 @@ async def test_leader_timeout_releases_the_lease_and_leaves_messages_for_the_nex
     assert h.contexts[-1].user_text == "first\nsecond"
 
 
-async def test_handoff_pauses_and_a_message_that_arrived_meanwhile_gets_no_ai_reply(
+async def test_handoff_opens_a_case_and_a_complaint_that_arrived_meanwhile_gets_no_extra_reply(
     h: Harness,
 ) -> None:
-    h.replies = [AgentReply(text="Connecting you to our team.", handoff=True)]
+    h.replies = [
+        AgentReply(text="Connecting you to our team.", handoff=True),
+        AgentReply(text="Still connecting you.", handoff=True),
+    ]
 
     async def arrive(n: int) -> None:
         if n == 1:
@@ -121,15 +125,19 @@ async def test_handoff_pauses_and_a_message_that_arrived_meanwhile_gets_no_ai_re
     h.on_agent = arrive
     await conv.run_turn(h.c, event("I want a person", "wamid.a"))
     await asyncio.gather(*h.late)
-    assert h.sent == ["Connecting you to our team."]
-    # a and b each got their own call at arrival (b arrived before the pause existed); the
-    # follow-up round started none, and a message after the pause gets none.
+    cid = await h.conversation_id()
+    # One fixed ack for the case; the follow-up round's complaint stays quiet (ack rule).
+    assert h.sent == [copy_for("case_opened", "en")]
     assert sorted(h.typing) == ["wamid.a", "wamid.b"]
-    await conv.run_turn(h.c, event("hello again", "wamid.c"))
-    assert sorted(h.typing) == ["wamid.a", "wamid.b"]
-    assert len(h.contexts) == 1
+    assert len(h.contexts) == 2
+    assert h.contexts[1].open_case is True
     assert await h.unanswered() == []
-    assert await h.c.conversations.get_paused_until(await h.conversation_id()) is not None
+    assert await h.c.cases.get_open(cid) is not None
+    # No blanket pause any more: a later message still reaches the AI, which answers it.
+    assert await h.c.conversations.get_paused_until(cid) is None
+    await conv.run_turn(h.c, event("hello again", "wamid.c"))
+    assert len(h.contexts) == 3
+    assert h.sent[-1] == "reply3"
 
 
 async def test_kill_switch_flipped_during_a_turn_stops_the_follow_up_round(
@@ -316,7 +324,7 @@ async def test_kill_switch_flipped_during_round_one_llm_call_sends_nothing(
     )
 
 
-async def test_kill_switch_off_mid_turn_does_not_pause_or_alert_on_handoff(h: Harness) -> None:
+async def test_kill_switch_off_mid_turn_opens_no_case_or_alert_on_handoff(h: Harness) -> None:
     h.replies = [AgentReply(text="Connecting you.", handoff=True)]
 
     async def switch_off(n: int) -> None:
@@ -325,6 +333,7 @@ async def test_kill_switch_off_mid_turn_does_not_pause_or_alert_on_handoff(h: Ha
     h.on_agent = switch_off
     await conv.run_turn(h.c, event("a person please", "wamid.a"))
     assert h.sent == []
+    assert await h.c.cases.get_open(await h.conversation_id()) is None
     assert await h.c.conversations.get_paused_until(await h.conversation_id()) is None
 
 
@@ -436,7 +445,7 @@ async def test_failed_send_mid_burst_is_persisted_marked_and_never_re_answered(
     assert await h.unanswered() == []
 
 
-async def test_failed_send_with_handoff_still_pauses_and_alerts_the_owner(
+async def test_failed_send_with_handoff_still_opens_the_case_and_alerts_the_owner(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await save_controls(
@@ -444,6 +453,7 @@ async def test_failed_send_with_handoff_still_pauses_and_alerts_the_owner(
     )
     h.replies = [AgentReply(text="Connecting you.", handoff=True)]
     attempts: list[tuple[str, str]] = []
+    alerts: list[tuple[str, str]] = []
 
     async def failing_send(
         http: object, cfg: object, to: str, body: str, timeout: float = 20.0
@@ -451,12 +461,20 @@ async def test_failed_send_with_handoff_still_pauses_and_alerts_the_owner(
         attempts.append((to, body))
         return SendResult(ok=False, status_code=500, wamid=None, error="boom")
 
+    async def fake_ops_alert(
+        http: object, cfg: object, to: str, text: str, timeout: float = 10.0
+    ) -> SendResult:
+        alerts.append((to, text))
+        return SendResult(ok=True, status_code=200, wamid="wamid.ops", error=None)
+
     monkeypatch.setattr(conv, "send_text", failing_send)
+    monkeypatch.setattr(conv, "send_ops_alert", fake_ops_alert)
     await conv.run_turn(h.c, event("a person please", "wamid.a"))
-    assert [to for to, _ in attempts] == ["919999999999", "+918888888888"]
+    assert [to for to, _ in attempts] == ["919999999999"]
+    assert [to for to, _ in alerts] == ["+918888888888"]
     assert await h.unanswered() == []
     assert len(h.contexts) == 1
-    assert await h.c.conversations.get_paused_until(await h.conversation_id()) is not None
+    assert await h.c.cases.get_open(await h.conversation_id()) is not None
 
 
 @pytest.fixture
@@ -532,7 +550,7 @@ async def test_mark_failure_records_batch_mark_failed(
     assert ("turn_fallback", "turn_exception") not in events
 
 
-async def test_persist_failure_with_handoff_does_not_pause_the_conversation(
+async def test_persist_failure_with_handoff_opens_no_case(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.replies = [AgentReply(text="Connecting you.", handoff=True)]
@@ -543,26 +561,27 @@ async def test_persist_failure_with_handoff_does_not_pause_the_conversation(
     monkeypatch.setattr(conv, "persist_turn", failing_persist)
     await conv.run_turn(h.c, event("a person please", "wamid.a"))
     assert h.sent == []
+    assert await h.c.cases.get_open(await h.conversation_id()) is None
     assert await h.c.conversations.get_paused_until(await h.conversation_id()) is None
     assert await h.unanswered() == ["a person please"]
 
 
-async def test_handoff_pause_is_set_after_a_successful_persist_and_before_the_send(
+async def test_handoff_case_is_opened_after_a_successful_persist_and_before_the_send(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.replies = [AgentReply(text="Connecting you.", handoff=True)]
-    paused_at_send: list[object] = []
+    case_at_send: list[object] = []
     real = conv.send_text
 
     async def spy_send(
         http: object, cfg: object, to: str, body: str, timeout: float = 20.0
     ) -> SendResult:
-        paused_at_send.append(await h.c.conversations.get_paused_until(await h.conversation_id()))
+        case_at_send.append(await h.c.cases.get_open(await h.conversation_id()))
         return await real(http, cfg, to, body, timeout)  # type: ignore[arg-type]
 
     monkeypatch.setattr(conv, "send_text", spy_send)
     await conv.run_turn(h.c, event("a person please", "wamid.a"))
-    assert paused_at_send and paused_at_send[0] is not None
+    assert case_at_send and case_at_send[0] is not None
 
 
 def _siblings(*texts: str) -> list[InboundText]:

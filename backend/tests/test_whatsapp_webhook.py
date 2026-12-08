@@ -1119,14 +1119,13 @@ async def test_post_text_event_threads_the_admins_reveal_fields_to_the_agent(
     assert seen["reveal_fields"] == ("order_number",)
 
 
-async def test_post_text_event_agent_handoff_pauses_the_conversation_for_any_agent(
+async def test_post_text_event_agent_handoff_opens_a_case_for_any_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AgentReply.handoff must be honored for EVERY agent, not just customer_support --
     that is what lets a model-judged Hindi/Gujarati "get me a person" escalate."""
-    from datetime import UTC, datetime
-
     from app.agents.base import AgentReply
+    from app.channels.copy import copy_for
 
     sent: dict[str, object] = {}
 
@@ -1166,10 +1165,11 @@ async def test_post_text_event_agent_handoff_pauses_the_conversation_for_any_age
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
     assert resp.status_code == 200
-    assert sent["body"] == "Let me bring in a teammate."  # the reply still goes out
+    # The fixed case ack goes out in place of the model's own handoff wording.
+    assert sent["body"] == copy_for("case_opened", "en")
     conversation_id = await c.conversations.get_or_create("+919999999999")
-    paused = await c.conversations.get_paused_until(conversation_id)
-    assert paused is not None and paused > datetime.now(UTC)
+    assert await c.cases.get_open(conversation_id) is not None
+    assert await c.conversations.get_paused_until(conversation_id) is None
     assert await c.conversations.get_handoff_attempted_at(conversation_id) is not None
 
 
@@ -1532,7 +1532,8 @@ async def test_post_batch_within_budget_runs_every_turn(
 
 
 def _handoff_scenario(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Wire a policy-agent handoff and record every (recipient, body) send_text takes."""
+    """Wire a policy-agent handoff and record every (recipient, body) that send_text or
+    send_ops_alert (the owner alert) takes."""
     from app.agents.base import AgentReply
 
     sends: list[tuple[str, str]] = []
@@ -1544,6 +1545,7 @@ def _handoff_scenario(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         return SendResult(ok=True, status_code=200, wamid="x", error=None)
 
     monkeypatch.setattr("app.core.conversation.send_text", fake_send_text)
+    monkeypatch.setattr("app.core.conversation.send_ops_alert", fake_send_text)
 
     provider = FakeProvider(responses=[json.dumps({"intent": "policy"})])
     monkeypatch.setattr("app.core.conversation.active_llm", _fake_active_llm(provider))
@@ -1573,8 +1575,10 @@ async def _post_handoff_message(message_id: str) -> httpx.Response:
 async def test_post_text_event_handoff_alerts_the_configured_owner_number(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HANDOFF_MESSAGE promises "they'll continue helping you right here in this chat", but the
-    bot just went silent for 24h and nobody was told. The owner must actually be paged."""
+    """The case ack promises a reply in this chat within 48 hours; nobody can keep that unless
+    the owner is actually paged (via the ops_alert_v2 template)."""
+    from app.channels.copy import copy_for
+
     sends = _handoff_scenario(monkeypatch)
 
     from app.admin.controls import AdminControls, save_controls
@@ -1588,7 +1592,7 @@ async def test_post_text_event_handoff_alerts_the_configured_owner_number(
     assert (await _post_handoff_message("wamid.alert1")).status_code == 200
 
     assert len(sends) == 2
-    assert sends[0] == ("919999999999", "Let me bring in a teammate.")
+    assert sends[0] == ("919999999999", copy_for("case_opened", "en"))
     owner_to, owner_body = sends[1]
     assert owner_to == "+918888888888"
     assert "+919999999999" in owner_body  # the customer's number, so the owner can reply

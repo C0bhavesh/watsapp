@@ -34,9 +34,18 @@ from app.agents.router import Intent, classify_intent
 from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText
-from app.channels.whatsapp_sender import WhatsAppSendError, send_text, send_typing_indicator
+from app.channels.whatsapp_sender import (
+    WhatsAppSendError,
+    send_ops_alert,
+    send_text,
+    send_typing_indicator,
+)
 from app.core.ack_detector import is_pure_acknowledgement
 from app.core.cancel_source import cancel_notes_for
+from app.core.case_alerts import fallback_alert_text, open_alert_text
+from app.core.case_flow import ComplaintDecision, apply_complaint, decide_complaint
+from app.core.case_models import SupportCase
+from app.core.case_triage import is_strong_threat_language
 from app.core.exchange_models import ExchangeRequest
 from app.core.health import (
     KIND_SLOW_TURN,
@@ -90,8 +99,8 @@ _turn_deadline: ContextVar[float | None] = ContextVar("turn_deadline", default=N
 # already spends most of that before the LLM starts.
 SLOW_TURN_SECONDS = 30.0
 
-# How long the AI stays silent after a handoff, so a human can take the conversation over in
-# the same chat. Self-expiring -- no admin action is needed to resume (design spec).
+# Legacy handoff pause, now only the fallback when case tracking is unavailable (a handoff
+# normally opens a support case instead). Self-expiring -- no admin action is needed to resume.
 HANDOFF_PAUSE_WINDOW = timedelta(hours=24)
 
 # Thetavas order names look like "tavas3733" -- the store prefix + the order number, with NO
@@ -131,14 +140,6 @@ def _extract_order_number_candidate(text: str) -> str | None:
         if len(re.sub(r"[^0-9]", "", candidate)) == ORDER_NUMBER_DIGIT_LENGTH:
             return candidate
     return candidates[0]
-
-# Internal notification sent to AdminControls.owner_alert_number when a handoff triggers. Plain
-# text, no emojis (client-facing copy rule), and carries only what the owner needs to act: which
-# customer to reply to and how long the AI will stay out of the way.
-OWNER_ALERT_TEMPLATE = (
-    "Thetavas bot: {customer_phone} has asked for a person. The AI is paused for that chat for "
-    "the next {hours} hours -- please reply to them on WhatsApp directly."
-)
 
 
 async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> AgentReply:
@@ -363,12 +364,12 @@ async def _answer_batch(
     batch: Batch,
 ) -> bool:
     """Answer one debounced batch of customer messages with ONE reply, exactly as a single
-    message used to be answered (classify, resolve, agent, persist, send, handoff alert).
+    message used to be answered (classify, resolve, agent, persist, send, support case + alert).
 
     Raises _BatchMarkFailedError (caught by the caller, which stops leading) if persisting or
     marking fails. Returns False -- stop leading -- when the conversation was paused meanwhile
-    (a handoff in an earlier round, or an admin manual reply during the debounce), after
-    marking the batch answered exactly like a message that arrives during a pause.
+    (a fallback handoff pause in an earlier round, or an admin manual pause during the debounce),
+    after marking the batch answered exactly like a message that arrives during a pause.
     """
     now = datetime.now(UTC)
     paused_until = await c.conversations.get_paused_until(conversation_id)
@@ -402,6 +403,10 @@ async def _answer_batch(
         logger.info("pure acknowledgement not answered: conversation %s", conversation_id)
         return True
 
+    # An open support case changes two things below: the agent prompt (answer facts, leave the
+    # complaint to the human) and the ack rule for a complaint message (decide_complaint).
+    existing_case = await _open_case_or_none(c, conversation_id)
+
     # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so it
     # stays unconditional and every agent's prompt can use it. count_orders (ingest) and
     # active_llm (config) are independent reads with no ordering dependency, so run them
@@ -425,7 +430,8 @@ async def _answer_batch(
     else:
         try:
             reply_text, handoff = await _agent_reply(
-                c, batch_event, history, phone, is_vip, llm, controls
+                c, batch_event, history, phone, is_vip, llm, controls,
+                case_open=existing_case is not None,
             )
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
@@ -442,10 +448,21 @@ async def _answer_batch(
         # down to nothing -- never persist/send a blank WhatsApp message.
         reply_text = copy_for("error_fallback", controls.default_language)
 
+    # A handoff (the agent's own judgment, or an unmistakable legal/fraud threat even when the
+    # model missed it) is a complaint for a human: decide the deterministic ack now, record it on
+    # the case only after the reply is persisted below. The broad threat detector only affects
+    # urgency (categorize_case inside decide_complaint), never whether a case opens.
+    handoff = handoff or is_strong_threat_language(batch.text)
+    decision = (
+        decide_complaint(existing_case, now, controls.default_language, batch.text)
+        if handoff
+        else None
+    )
+
     # Kill-switch freshness: controls may have changed during the 3-8 s debounce or the LLM call
     # above, so re-read them right before anything is persisted or sent. "off" mid-turn behaves
     # like a kill switch flipped between rounds (before_round): stop leading, send nothing and
-    # leave the batch unanswered (no reply persisted, no handoff pause or alert). Shadow /
+    # leave the batch unanswered (no reply persisted, no case opened, no alert). Shadow /
     # not-allowlisted still persist + mark answered, but never send.
     async with timed("reload_controls"):
         controls = await load_controls(c.config)
@@ -456,6 +473,26 @@ async def _answer_batch(
         )
         return False
     will_send = _will_send(controls, phone)
+    case_phone = phone or event.wa_id
+
+    if decision is not None and decision.kind == "quiet":
+        # The rest of a complaint burst right after the ack: no extra reply and no assistant row,
+        # but the batch is answered and the case records that the customer is still waiting.
+        try:
+            await c.conversations.mark_answered(batch.ids)
+        except Exception as exc:
+            logger.warning(
+                "quiet batch not marked answered: conversation=%s type=%s",
+                conversation_id, type(exc).__name__,
+            )
+            await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
+            raise _BatchMarkFailedError from exc
+        await _record_complaint(c, decision, existing_case, conversation_id, case_phone, now)
+        logger.info("complaint follow-up within the ack window: conversation %s", conversation_id)
+        return True
+    if decision is not None and decision.reply_text is not None:
+        # The ack is fixed copy, never LLM-written: it must not promise or decide anything.
+        reply_text = decision.reply_text
 
     # The coordinator requires the batch to be marked answered BEFORE this returns True. A failure
     # here raises _BatchMarkFailedError by design; the `answer` closure in _run_turn catches it
@@ -477,18 +514,29 @@ async def _answer_batch(
         raise _BatchMarkFailedError from exc
 
     # Only after the reply is persisted and the batch marked answered: a failed persist/mark must
-    # never leave the conversation paused for 24 h with nothing sent (and the paused branch
-    # clearing the leftovers).
-    if handoff:
-        # All five specialists ask the model for the same {"reply", "handoff"} contract and parse
-        # the flag, so a model-judged "I can't resolve this" escalates from whichever one
-        # answered. The reply itself is still sent below; the pause also stops any follow-up
-        # round of this burst (checked at the top of the next _answer_batch).
-        await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+    # never leave a case open (or the conversation paused) for a customer who got no reply.
+    # All five specialists ask the model for the same {"reply", "handoff"} contract and parse the
+    # flag, so a model-judged escalation opens a case from whichever one answered. If the case
+    # store is unavailable the turn falls back to the legacy 24 h pause, so a human still takes
+    # over instead of the AI arguing with an unresolved complaint.
+    outcome_case: SupportCase | None = None
+    newly_opened = False
+    fell_back = False
+    if decision is not None:
         await c.conversations.mark_handoff_attempted(conversation_id, now)
+        recorded = await _record_complaint(
+            c, decision, existing_case, conversation_id, case_phone, now
+        )
+        if recorded is None:
+            fell_back = True
+            await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
+        else:
+            outcome_case, newly_opened = recorded
+    elif existing_case is not None:
+        await _touch_case(c, existing_case, now)
 
     # `will_send` comes from the freshly re-read controls above (shadow / not-allowlisted never
-    # send). persist + handoff-pause above still run for a shadow turn.
+    # send). persist + case recording above still run for a shadow turn.
     if not will_send:
         return True
 
@@ -513,41 +561,118 @@ async def _answer_batch(
         except Exception:
             logger.exception("failed to record wamid for delivery-status tracking")
 
-    if handoff:
-        # Deliberately after the customer's reply and inside the same send gating above:
-        # off/shadow suppress all outbound traffic, and in allowlist mode a conversation that was
-        # never answered must not page the owner either.
-        await _alert_owner(c, wa_cfg, controls.owner_alert_number, phone or event.wa_id)
+    # Deliberately after the customer's reply and inside the same send gating above: off/shadow
+    # suppress all outbound traffic, and in allowlist mode a conversation that was never answered
+    # must not page the owner either. Only a NEWLY opened case alerts; a re-ack never re-pages.
+    if newly_opened and outcome_case is not None:
+        await _alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case)
+    elif fell_back:
+        await _send_owner_text(
+            c, wa_cfg, controls.owner_alert_number, fallback_alert_text(case_phone)
+        )
     return True
 
 
-async def _alert_owner(
-    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, customer_phone: str
-) -> None:
-    """Tell the store owner a customer is waiting for a human, if an alert number is configured.
+async def _open_case_or_none(c: Container, conversation_id: int) -> SupportCase | None:
+    """The conversation's open case. A store failure (including a not-yet-applied migration)
+    degrades to 'no case' so a missing table can never silence the live bot."""
+    try:
+        return await c.cases.get_open(conversation_id)
+    except Exception as exc:
+        logger.warning(
+            "open-case lookup failed for conversation %s: type=%s",
+            conversation_id, type(exc).__name__,
+        )
+        return None
 
-    ``HANDOFF_MESSAGE`` promises the customer that the team will continue in this same chat, and
-    the AI then stays silent for ``HANDOFF_PAUSE_WINDOW`` -- without this notification nobody
-    ever learns the customer is waiting, so the promise is false and the chat simply goes dead.
-    An unset ``owner_alert_number`` degrades silently (same posture as an empty
-    ``allowlist_phones``), and a failed alert only warns: the customer's reply already went out
-    and must not be re-sent by a retry of the whole turn.
+
+async def _record_complaint(
+    c: Container,
+    decision: ComplaintDecision,
+    existing: SupportCase | None,
+    conversation_id: int,
+    phone_e164: str,
+    now: datetime,
+) -> tuple[SupportCase, bool] | None:
+    """Record the complaint on the case; ``None`` means the case store failed (already logged
+    and recorded as a health event) so the caller can fall back."""
+    try:
+        return await apply_complaint(c.cases, decision, existing, conversation_id, phone_e164, now)
+    except Exception as exc:
+        logger.warning(
+            "recording complaint failed: conversation=%s type=%s",
+            conversation_id, type(exc).__name__,
+        )
+        await record_event(c, KIND_TURN_FALLBACK, "case_record_failed")
+        return None
+
+
+async def _touch_case(c: Container, case: SupportCase, now: datetime) -> None:
+    """Note a non-complaint customer message on the open case (best effort)."""
+    try:
+        await c.cases.touch_customer(case.id, now, complaint=False)
+    except Exception as exc:
+        logger.warning("case touch failed: case=%s type=%s", case.id, type(exc).__name__)
+
+
+async def _alert_owner(
+    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase
+) -> None:
+    """Page the store owner that a new support case is waiting for a human.
+
+    The case ack promises the customer a reply within 48 hours in this same chat -- without this
+    notification nobody learns the customer is waiting. The ``alert`` notification is claimed on
+    the case first so it goes out once; a failed send releases the claim so a later retry can
+    alert. An unset ``owner_alert_number`` degrades silently (same posture as an empty
+    ``allowlist_phones``) and claims nothing. A claim that fails on a store error still sends:
+    a possible duplicate page is better than a silent case.
     """
     if not owner_number:
         return
-    alert = OWNER_ALERT_TEMPLATE.format(
-        customer_phone=customer_phone,
-        hours=int(HANDOFF_PAUSE_WINDOW.total_seconds() // 3600),
-    )
+    now = datetime.now(UTC)
+    claimed = True
     try:
-        result = await send_text(c.http, wa_cfg, owner_number, alert)
-    except WhatsAppSendError:
-        logger.warning("owner handoff alert failed to send (transport error)")
-        return
-    if not result.ok:
+        claimed = await c.cases.claim_notification(case.id, "alert", now)
+    except Exception as exc:
         logger.warning(
-            "owner handoff alert failed: status=%s error=%s", result.status_code, result.error
+            "owner case alert claim failed: case=%s type=%s", case.id, type(exc).__name__
         )
+    if not claimed:
+        return
+    if await _send_owner_text(c, wa_cfg, owner_number, open_alert_text(case)):
+        return
+    try:
+        await c.cases.release_notification(case.id, "alert")
+    except Exception as exc:
+        logger.warning(
+            "owner case alert claim not released: case=%s type=%s", case.id, type(exc).__name__
+        )
+
+
+async def _send_owner_text(
+    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, text: str
+) -> bool:
+    """Send one owner ops alert through the approved ``ops_alert_v2`` template (deliverable
+    outside the 24 h customer-service window, unlike free text). Returns whether it was sent.
+
+    A failure only warns and records a health event: the customer's reply already went out and
+    must not be re-sent by a retry of the whole turn."""
+    if not owner_number:
+        return False
+    try:
+        result = await send_ops_alert(c.http, wa_cfg, owner_number, text)
+    except WhatsAppSendError:
+        logger.warning("owner case alert failed to send (transport error)")
+        await record_event(c, KIND_TURN_FALLBACK, "owner_alert_failed")
+        return False
+    if not result.ok:
+        # SendResult.error is already secret-redacted by whatsapp_sender._safe_error.
+        logger.warning(
+            "owner case alert failed: status=%s error=%s", result.status_code, result.error
+        )
+        await record_event(c, KIND_TURN_FALLBACK, "owner_alert_failed")
+        return False
+    return True
 
 
 async def _recover_order_by_name(
@@ -625,6 +750,8 @@ async def _agent_reply(
     is_vip: bool,
     llm: tuple[LLMProvider, str, str, dict[str, object] | None],
     controls: AdminControls,
+    *,
+    case_open: bool = False,
 ) -> tuple[str, bool]:
     """Classify, dispatch to the specialist, and return its (reply text, handoff) pair."""
     provider, model, api_key, extra_params = llm
@@ -724,6 +851,7 @@ async def _agent_reply(
         order_number_format_hint=order_number_format_hint,
         exchange_requests=exchange_requests,
         cancel_notes=cancel_notes,
+        open_case=case_open,
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)

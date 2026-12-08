@@ -411,7 +411,7 @@ ALTER TABLE alert_state ENABLE ROW LEVEL SECURITY;
 -- reached only by the service role, like every sibling table.
 CREATE TABLE IF NOT EXISTS support_cases (
     id                   bigserial PRIMARY KEY,
-    conversation_id      bigint NOT NULL REFERENCES conversations (id),
+    conversation_id      bigint NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
     phone_e164           text NOT NULL,
     category             text NOT NULL,
     urgency              text NOT NULL DEFAULT 'normal',

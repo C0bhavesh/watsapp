@@ -1734,4 +1734,4 @@ No app code. Every step is an owner-confirmed action.
 
 ## Rollback
 
-`git revert` the Phase B commits; the `support_cases` table is additive and can stay. Phase A has no schema. If the cases table is missing or failing in production, the guarded code paths fall back to the legacy 24h pause automatically.
+`git revert` the Phase B commits; the `support_cases` table is additive and can stay (its `conversation_id` is `ON DELETE CASCADE`, so it never blocks conversation deletion, and erasure still deletes by `phone_e164` explicitly). Phase A has no schema. If the cases table is missing or failing in production, the guarded code paths fall back to the legacy 24h pause automatically.

@@ -17,7 +17,7 @@ _ACK_TOKENS = frozenset(
         "theek", "thik", "hai", "accha", "acha", "achha", "haan", "han", "ji", "got", "it",
         "done", "fine", "cool", "alright", "sure", "yes", "yep", "yup", "bye",
         "didi", "bhaiya", "bhai", "sir", "madam", "maam", "dear",
-        "ठीक", "है", "ओके", "धन्यवाद", "शुक्रिया", "जी", "हाँ", "अच्छा",
+        "ठीक", "है", "ओके", "धन्यवाद", "शुक्रिया", "जी", "हाँ", "हां", "अच्छा",
         "ઓકે", "આભાર", "ઠીક", "છે", "હા", "સારું",
     }
 )

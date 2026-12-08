@@ -7,19 +7,25 @@ handing the customer to a human.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 from app.shopify.models import AuthorizedOrder
 from app.store.base import OrderActionEntry
+
+# Fixed offset (no tzdata dependency): the store and its customers are in India.
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _human_date(created_at: str | None) -> str | None:
     if not created_at:
         return None
     try:
-        return datetime.fromisoformat(created_at.replace("Z", "+00:00")).strftime("%d %b %Y")
+        parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(_IST).strftime("%d %b %Y")
 
 
 def _customer_tap_for(gid: str, actions: Sequence[OrderActionEntry]) -> OrderActionEntry | None:

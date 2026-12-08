@@ -31,6 +31,36 @@ def test_threat_language_detected(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "aap log fraud ho",
+        "tum chor ho",
+        "ye scam hai",
+        "yeh fraudulent hai",
+        "police me complaint karunga",
+        "police mein report karunga",
+        "police ko bol dunga",
+    ],
+)
+def test_hinglish_accusations_are_broad_threats_but_not_strong(text: str) -> None:
+    assert is_threat_language(text) is True
+    assert is_strong_threat_language(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["aap log kaun ho", "ye chorizo pizza hai", "police me job chahiye", "ye order kab aayega"],
+)
+def test_hinglish_threat_patterns_ignore_benign_text(text: str) -> None:
+    assert is_threat_language(text) is False
+
+
+def test_hinglish_threat_patterns_are_not_redos_prone() -> None:
+    assert is_threat_language("police me " + "x " * 5000) is False
+    assert is_threat_language("aap " + "log " * 5000) is False
+
+
+@pytest.mark.parametrize(
     "text", ["where is my order", "what is your refund policy", "ok thanks", "price?"]
 )
 def test_normal_messages_are_not_threats(text: str) -> None:

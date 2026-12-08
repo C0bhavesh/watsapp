@@ -72,13 +72,13 @@ def test_question_far_back_in_the_last_bot_message_does_not_count() -> None:
 _CONFIRM_PROMPT = "Reply YES to confirm cancellation of tavas1234."
 
 
-@pytest.mark.parametrize("text", ["yes", "sure", "haan", "done", "fine", "cool", "हाँ", "હા"])
+@pytest.mark.parametrize("text", ["yes", "sure", "haan", "done", "fine", "cool", "हाँ", "हां", "હા"])
 @pytest.mark.parametrize("last", [None, _CONFIRM_PROMPT])
 def test_bare_affirmatives_go_to_the_ai(text: str, last: str | None) -> None:
     assert is_pure_acknowledgement(text, last) is False
 
 
-@pytest.mark.parametrize("text", ["ok yes", "ok done", "ok sure"])
+@pytest.mark.parametrize("text", ["ok yes", "ok done", "ok sure", "ok हां", "ठीक है हां"])
 def test_ok_combined_with_affirmative_is_suppressed(text: str) -> None:
     assert is_pure_acknowledgement(text) is True
 

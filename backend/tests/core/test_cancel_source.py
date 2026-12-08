@@ -29,6 +29,23 @@ def test_customer_button_cancel_is_reported_with_the_date() -> None:
     assert "06 Dec 2026" in notes
 
 
+def test_cancel_date_is_shown_in_ist_not_utc() -> None:
+    # 20:00 UTC on 6 Dec is already 01:30 on 7 Dec in India.
+    notes = cancel_notes_for(
+        [_auth("g1", "tavas6026", True)], [_tap("g1", "2026-12-06T20:00:00+00:00")]
+    )
+    assert notes is not None
+    assert "07 Dec 2026" in notes
+
+
+def test_naive_timestamp_is_treated_as_utc() -> None:
+    notes = cancel_notes_for(
+        [_auth("g1", "tavas6026", True)], [_tap("g1", "2026-12-06T20:00:00")]
+    )
+    assert notes is not None
+    assert "07 Dec 2026" in notes
+
+
 def test_cancelled_order_with_no_record_says_reason_not_recorded() -> None:
     notes = cancel_notes_for([_auth("g1", "tavas6026", True)], [])
     assert notes is not None

@@ -37,6 +37,8 @@ _THREAT_PATTERNS = tuple(
         r"\bworst service\b",
         r"\bfake company\b",
         r"\bunprofessional\b",
+        r"(?<!kya )\b(aap|tum|ye|yeh)( log)? (fraud\w*|scam\w*|chor(?:i|s)?)\b",
+        r"\bpolice (me|mein|main|ko)\b.{0,20}\b(complaint|report|bol)\w*",
     )
 )
 

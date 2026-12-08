@@ -22,7 +22,7 @@ from app.core.conversation import (
 )
 from app.deps import get_container, reset_container
 from app.shopify.models import ORDER_NUMBER_DIGIT_LENGTH, Order
-from app.store.base import MappingView
+from app.store.base import MappingView, OrderActionEntry
 
 
 def _order(gid: str, name: str, phone: str | None) -> Order:
@@ -350,6 +350,88 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
     assert len(resolved) == 1  # type: ignore[arg-type]
     assert resolved[0].order.gid == "gid://1"  # type: ignore[index]
     assert ingest.mirror_calls == ["get_mirrored_order", "find_mirrored_order_by_name"]
+
+
+class _FakeIngestWithActions(_FakeMirrorIngestFull):
+    """Mirror fake that also records order_actions rows and serves them by actor wa_id."""
+
+    def __init__(self, mappings: list[MappingView], mirrored_order: Order) -> None:
+        super().__init__(mappings=mappings, mirrored_order=mirrored_order)
+        self.actions: list[tuple[str, str, str | None, str]] = []
+        self.lookup_keys: list[str] = []
+
+    async def record_order_action(
+        self,
+        order_gid: str,
+        action: str,
+        actor_wa_id: str | None,
+        source_wamid: str | None,
+        result: str,
+        user_errors_json: str | None,
+    ) -> None:
+        self.actions.append((order_gid, action, actor_wa_id, result))
+
+    async def find_order_actions_by_wa_ids(
+        self, wa_ids: list[str], limit: int = 100
+    ) -> list[OrderActionEntry]:
+        self.lookup_keys = list(wa_ids)
+        return [
+            OrderActionEntry(order_gid=gid, action=action, result=result, created_at=None)
+            for gid, action, actor, result in self.actions
+            if actor in wa_ids
+        ]
+
+
+async def test_agent_reply_cancelled_order_gets_cancel_notes_from_own_records(
+    monkeypatch, master_key: str
+) -> None:
+    cancelled = _order("gid://1", "tavas3733", "+919999999999")
+    cancelled = Order(**{**cancelled.__dict__, "cancelled_at": "2026-12-06T16:41:00Z"})
+    mapping = MappingView(
+        order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
+        status="cancelled", is_cod=True, created_at=None,
+    )
+    ingest = _FakeIngestWithActions(mappings=[mapping], mirrored_order=cancelled)
+    await ingest.record_order_action(
+        "gid://1", "cancel_requested", "919999999999", None, "ok", None
+    )
+
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    reset_container()
+    c = get_container()
+    monkeypatch.setattr(c, "ingest", ingest)
+    monkeypatch.setattr(c, "shopify", _PoisonedShopify())
+
+    captured: dict[str, object] = {}
+
+    async def fake_classify_intent(*args: object, **kwargs: object) -> str:
+        return "order_tracking"
+
+    async def fake_assemble_all(self: object) -> dict[str, str]:
+        return {}
+
+    async def fake_run_agent(context: object, intent: str, container: object) -> AgentReply:
+        captured["cancel_notes"] = context.cancel_notes  # type: ignore[attr-defined]
+        return AgentReply(text="ok", handoff=False)
+
+    monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
+    monkeypatch.setattr(
+        "app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all
+    )
+    monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
+
+    event = InboundText(
+        message_id="wamid.1", wa_id="919999999999", text="why was my order cancelled",
+        timestamp="1699999999",
+    )
+    await _agent_reply(
+        c, event, [], "+919999999999", False, (object(), "model", "key", None), AdminControls()
+    )
+
+    notes = captured["cancel_notes"]
+    assert isinstance(notes, str)
+    assert "tavas3733" in notes
+    assert "own request" in notes
 
 
 async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests(

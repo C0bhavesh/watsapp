@@ -107,6 +107,8 @@ class AgentContext:
     # agent can answer "where is my exchange" from real data. Empty for every other agent --
     # only fetched by conversation.py when intent == "exchange" (Task 5).
     exchange_requests: list[ExchangeRequest] = field(default_factory=list)
+    # Authoritative cancellation-reason lines built from our own records (order_tracking only).
+    cancel_notes: str | None = None
 
 
 @dataclass(frozen=True)

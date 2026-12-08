@@ -36,6 +36,7 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText
 from app.channels.whatsapp_sender import WhatsAppSendError, send_text, send_typing_indicator
 from app.core.ack_detector import is_pure_acknowledgement
+from app.core.cancel_source import cancel_notes_for
 from app.core.exchange_models import ExchangeRequest
 from app.core.health import (
     KIND_SLOW_TURN,
@@ -637,6 +638,7 @@ async def _agent_reply(
     orders: list[AuthorizedOrder] = []
     order_number_format_hint: str | None = None
     exchange_requests: list[ExchangeRequest] = []
+    cancel_notes: str | None = None
     if intent in ("order_tracking", "exchange"):
         # order_tracking Q&A reads from our database first (near-real-time via the
         # orders/create, orders/updated, customers/update webhooks), falling back to live
@@ -685,6 +687,21 @@ async def _agent_reply(
                         event.message_id,
                         type(exc).__name__,
                     )
+            if intent == "order_tracking" and any(o.order.is_cancelled() for o in orders):
+                # Only the already ownership-resolved `orders` are annotated; the lookup is
+                # keyed on the sender's own ids (order_actions stores the raw wa_id). Guarded so
+                # a store blip degrades to "no notes" instead of crashing the customer's turn.
+                try:
+                    actions = await c.ingest.find_order_actions_by_wa_ids(
+                        list({phone or event.wa_id, event.wa_id, event.wa_id.lstrip("+")})
+                    )
+                    cancel_notes = cancel_notes_for(orders, actions)
+                except Exception as exc:
+                    logger.warning(
+                        "cancel-source lookup failed for message %s: type=%s",
+                        event.message_id,
+                        type(exc).__name__,
+                    )
     async with timed("knowledge"):
         loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)
         knowledge = await loader.assemble_all()
@@ -706,6 +723,7 @@ async def _agent_reply(
         language=controls.default_language,
         order_number_format_hint=order_number_format_hint,
         exchange_requests=exchange_requests,
+        cancel_notes=cancel_notes,
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)

@@ -409,6 +409,32 @@ async def test_unmatched_order_number_hint_is_rendered_into_the_prompt() -> None
     assert "keep 'handoff' false for this reason alone" in hint
 
 
+async def _captured_system_prompt(**context_overrides: object) -> str:
+    provider = _CapturingProvider(text='{"reply": "ok"}')
+    context = AgentContext(
+        wa_id="919999999999", phone_e164="+919999999999", user_text="why was my order cancelled",
+        history=[], orders=[], is_vip=False, knowledge={}, provider=provider, model="m",
+        api_key="k", extra_params=None, **context_overrides,  # type: ignore[arg-type]
+    )
+    await run(context)
+    return _system_prompt(provider)
+
+
+async def test_cancel_notes_are_rendered_into_the_prompt_and_neutralise_handoff() -> None:
+    notes = (
+        "- tavas6026: cancelled at the customer's own request, using the Cancel Order button "
+        "in this chat on 06 Dec 2026."
+    )
+    prompt = await _captured_system_prompt(cancel_notes=notes)
+    assert notes in prompt
+    assert "keep 'handoff' false" in prompt
+
+
+async def test_absent_cancel_notes_are_not_rendered() -> None:
+    prompt = await _captured_system_prompt()
+    assert "Cancellation records from our own system" not in prompt
+
+
 async def test_absent_order_number_format_hint_is_not_rendered() -> None:
     provider = _CapturingProvider(text='{"reply": "Sure."}')
     await run(_context(provider, "where is my order", []))

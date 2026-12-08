@@ -81,7 +81,7 @@ order history for this WhatsApp number -- answer only from this data, never gues
 order details.
 
 {order_context}
-{format_hint}
+{format_hint}{cancel_notes}
 Store cancellation policy: only Cash on Delivery orders can be cancelled, and only BEFORE
 they are dispatched. Prepaid orders can never be cancelled, even if not yet dispatched --
 if the customer asks to cancel a prepaid order, tell them clearly that prepaid orders can't
@@ -465,6 +465,17 @@ async def run(
     format_hint = (
         f"\n{context.order_number_format_hint}\n" if context.order_number_format_hint else ""
     )
+    cancel_block = (
+        "\nCancellation records from our own system (authoritative; relay them plainly). If the "
+        "customer asks why an order was cancelled, state exactly what is recorded below. A "
+        "recorded reason or an unrecorded reason is answering the customer: it is NOT the reply "
+        "contract's case of 'genuinely cannot answer or resolve their request', so keep 'handoff' "
+        "false for this question alone; only set 'handoff' to true if the customer explicitly "
+        "asks to speak with a person. Never guess a reason that is not recorded.\n"
+        f"{context.cancel_notes}\n"
+        if context.cancel_notes
+        else ""
+    )
     live: dict[str, Ad2shipTracking] = {}
     if http is not None and ingest is not None and "tracking" in context.reveal_fields:
         # A hard total wall-clock cap around ALL courier fetches (asyncio.wait_for, NOT a per-op
@@ -485,6 +496,7 @@ async def run(
         personality=personality_for(context),
         order_context=_order_context(context.orders, context.reveal_fields, live),
         format_hint=format_hint,
+        cancel_notes=cancel_block,
         contract=HANDOFF_JSON_CONTRACT,
     )
     messages = [

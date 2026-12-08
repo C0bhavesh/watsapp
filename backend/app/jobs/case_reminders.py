@@ -18,7 +18,7 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_sender import WhatsAppSendError, send_ops_alert
 from app.config.crypto import VaultError
 from app.core.case_alerts import due_notifications, reminder_text
-from app.core.case_models import SupportCase
+from app.core.case_models import NotifyKind, SupportCase
 from app.deps import Container
 
 logger = logging.getLogger("app.jobs.case_reminders")
@@ -26,24 +26,37 @@ logger = logging.getLogger("app.jobs.case_reminders")
 AUTO_CLOSE_AFTER = timedelta(days=7)
 
 
+async def _release_all(c: Container, case_id: int, claimed: list[NotifyKind]) -> None:
+    for kind in claimed:
+        try:
+            await c.cases.release_notification(case_id, kind)
+        except Exception as exc:  # noqa: BLE001 - one failed release must not strand the others
+            logger.warning("case reminder release failed: case=%s type=%s",
+                           case_id, type(exc).__name__)
+
+
 async def _remind(
     c: Container, cfg: WhatsAppConfig, owner: str, case: SupportCase, now: datetime
 ) -> int:
-    due = due_notifications(case, now)
-    claimed = [kind for kind in due if await c.cases.claim_notification(case.id, kind, now)]
-    if not claimed:
-        return 0
+    claimed: list[NotifyKind] = []
+    sent_ok = False
     try:
-        result = await send_ops_alert(c.http, cfg, owner, reminder_text(case, claimed[-1], now))
-        ok = result.ok
-    except WhatsAppSendError:
-        ok = False
-    if ok:
-        return 1
-    logger.warning("case reminder send failed: case=%s", case.id)
-    for kind in claimed:
-        await c.cases.release_notification(case.id, kind)
-    return 0
+        for kind in due_notifications(case, now):
+            if await c.cases.claim_notification(case.id, kind, now):
+                claimed.append(kind)
+        if not claimed:
+            return 0
+        try:
+            result = await send_ops_alert(c.http, cfg, owner, reminder_text(case, claimed[-1]))
+            sent_ok = result.ok
+        except WhatsAppSendError:
+            sent_ok = False
+        if not sent_ok:
+            logger.warning("case reminder send failed: case=%s", case.id)
+        return 1 if sent_ok else 0
+    finally:
+        if not sent_ok:
+            await _release_all(c, case.id, claimed)
 
 
 async def run_case_reminders(c: Container) -> dict[str, Any]:
@@ -54,11 +67,9 @@ async def run_case_reminders(c: Container) -> dict[str, Any]:
     except VaultError:
         cfg = None
     owner = controls.owner_alert_number
-    if cfg is None or not owner:
+    alerting_on = cfg is not None and bool(owner)
+    if not alerting_on:
         logger.warning("case reminders: alerting disabled (no owner number or WhatsApp config)")
-        alerting = "disabled"
-    else:
-        alerting = "enabled"
     sent = 0
     auto_closed = 0
     for case in await c.cases.list_open():
@@ -66,8 +77,12 @@ async def run_case_reminders(c: Container) -> dict[str, Any]:
             if now - case.last_customer_msg_at >= AUTO_CLOSE_AFTER:
                 await c.cases.resolve(case.id, now, "auto")
                 auto_closed += 1
-            elif cfg is not None and owner:
+            elif alerting_on and cfg is not None:
                 sent += await _remind(c, cfg, owner, case, now)
         except Exception as exc:  # noqa: BLE001 - one case's failure must not block the others
             logger.warning("case reminder failed: case=%s type=%s", case.id, type(exc).__name__)
-    return {"sent": sent, "auto_closed": auto_closed, "alerting": alerting}
+    return {
+        "sent": sent,
+        "auto_closed": auto_closed,
+        "alerting": "enabled" if alerting_on else "disabled",
+    }

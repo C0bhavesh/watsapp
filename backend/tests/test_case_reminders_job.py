@@ -211,3 +211,112 @@ async def test_cron_endpoint_round_trip(monkeypatch) -> None:
         "job": "case_reminders",
         "result": {"sent": 1, "auto_closed": 0, "alerting": "enabled"},
     }
+
+
+async def test_claim_failure_on_later_kind_releases_earlier_claims(monkeypatch) -> None:
+    _install(monkeypatch, FakeOps())
+    case = await _case(waited=timedelta(hours=40), urgency="urgent")
+    c = get_container()
+    real_claim = c.cases.claim_notification
+
+    async def flaky(case_id, kind, now):
+        if kind == "4h":
+            raise RuntimeError("boom")
+        return await real_claim(case_id, kind, now)
+
+    monkeypatch.setattr(c.cases, "claim_notification", flaky)
+    out = await run_case_reminders(c)
+    stored = await _get(case.id)
+    assert out["sent"] == 0
+    assert stored.reminder_1h_at is None and stored.reminder_4h_at is None
+
+
+async def test_unexpected_send_exception_releases_all_claims(monkeypatch) -> None:
+    case = await _case(waited=timedelta(hours=40), urgency="urgent")
+
+    async def bad_send(http, cfg, to, text, timeout=10.0):
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(case_reminders, "send_ops_alert", bad_send)
+    out = await run_case_reminders(get_container())
+    stored = await _get(case.id)
+    assert out["sent"] == 0
+    assert stored.reminder_1h_at is None
+    assert stored.reminder_4h_at is None
+    assert stored.reminder_36h_at is None
+
+
+async def test_release_failure_does_not_strand_other_kinds(monkeypatch) -> None:
+    _install(monkeypatch, FakeOps(ok=False))
+    case = await _case(waited=timedelta(hours=40), urgency="urgent")
+    c = get_container()
+    real_release = c.cases.release_notification
+
+    async def flaky_release(case_id, kind):
+        if kind == "1h":
+            raise RuntimeError("boom")
+        await real_release(case_id, kind)
+
+    monkeypatch.setattr(c.cases, "release_notification", flaky_release)
+    await run_case_reminders(c)
+    stored = await _get(case.id)
+    assert stored.reminder_4h_at is None and stored.reminder_36h_at is None
+
+
+async def test_urgent_send_failure_releases_every_kind(monkeypatch) -> None:
+    _install(monkeypatch, FakeOps(ok=False))
+    case = await _case(waited=timedelta(hours=40), urgency="urgent")
+    await run_case_reminders(get_container())
+    stored = await _get(case.id)
+    assert stored.reminder_1h_at is None
+    assert stored.reminder_4h_at is None
+    assert stored.reminder_36h_at is None
+
+
+async def test_auto_close_wins_over_not_awaiting(monkeypatch) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    case = await _case(waited=None, last_customer=timedelta(days=8))
+    out = await run_case_reminders(get_container())
+    assert out["auto_closed"] == 1 and (await _get(case.id)).resolved_by == "auto"
+
+
+async def test_auto_close_boundary(monkeypatch) -> None:
+    _install(monkeypatch, FakeOps())
+    exact = await _case(1, waited=None, last_customer=timedelta(days=7, seconds=5))
+    under = await _case(2, waited=None, last_customer=timedelta(days=6, hours=23))
+    out = await run_case_reminders(get_container())
+    assert out["auto_closed"] == 1
+    assert (await _get(exact.id)).status == "resolved"
+    assert (await _get(under.id)).status == "open"
+
+
+@pytest.mark.parametrize(
+    ("waited", "urgency", "expected"),
+    [
+        (timedelta(hours=4, minutes=5), "urgent", "(4h)"),
+        (timedelta(hours=37), "urgent", "(36h)"),
+        (timedelta(hours=1, minutes=20), "normal", None),
+    ],
+)
+async def test_tiers(monkeypatch, waited, urgency, expected) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    await _case(waited=waited, urgency=urgency)
+    await run_case_reminders(get_container())
+    if expected is None:
+        assert ops.calls == []
+    else:
+        assert len(ops.calls) == 1 and expected in ops.calls[0][1]
+
+
+async def test_disabled_alerting_leaves_reminder_flags_untouched(monkeypatch) -> None:
+    _install(monkeypatch, FakeOps())
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live", owner_alert_number=""))
+    case = await _case(waited=timedelta(hours=40), urgency="urgent")
+    await run_case_reminders(c)
+    stored = await _get(case.id)
+    assert stored.reminder_1h_at is None
+    assert stored.reminder_4h_at is None
+    assert stored.reminder_36h_at is None

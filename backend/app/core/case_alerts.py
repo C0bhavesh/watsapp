@@ -42,7 +42,7 @@ def open_alert_text(case: SupportCase) -> str:
     )
 
 
-def reminder_text(case: SupportCase, kind: NotifyKind, now: datetime) -> str:
+def reminder_text(case: SupportCase, kind: NotifyKind) -> str:
     return (
         f"{_prefix(case)}Reminder ({kind}): the case from {case.phone_e164} "
         f"({_CATEGORY_LABEL[case.category]}) is still waiting for a human reply. "

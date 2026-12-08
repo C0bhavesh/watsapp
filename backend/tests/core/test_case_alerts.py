@@ -64,7 +64,7 @@ def test_open_alert_text_flags_urgent_and_has_no_newlines() -> None:
 
 
 def test_reminder_text_states_the_wait() -> None:
-    text = reminder_text(_case(), "4h", T0 + timedelta(hours=4, minutes=5))
+    text = reminder_text(_case(), "4h")
     assert "4h" in text
     assert "+919821078882" in text
     assert "48" in text

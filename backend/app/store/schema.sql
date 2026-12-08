@@ -405,3 +405,31 @@ CREATE TABLE IF NOT EXISTS alert_state (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE alert_state ENABLE ROW LEVEL SECURITY;
+
+-- Support cases (2026-12-08): a customer waiting for a human. Replaces the blanket 24h AI pause
+-- for handoffs. One OPEN case per conversation (partial unique index). RLS on, no policies:
+-- reached only by the service role, like every sibling table.
+CREATE TABLE IF NOT EXISTS support_cases (
+    id                   bigserial PRIMARY KEY,
+    conversation_id      bigint NOT NULL REFERENCES conversations (id),
+    phone_e164           text NOT NULL,
+    category             text NOT NULL,
+    urgency              text NOT NULL DEFAULT 'normal',
+    status               text NOT NULL DEFAULT 'open',
+    opened_at            timestamptz NOT NULL,
+    awaiting_human_since timestamptz,
+    last_customer_msg_at timestamptz NOT NULL,
+    last_human_reply_at  timestamptz,
+    last_ack_at          timestamptz,
+    alert_sent_at        timestamptz,
+    reminder_1h_at       timestamptz,
+    reminder_4h_at       timestamptz,
+    reminder_36h_at      timestamptz,
+    resolved_at          timestamptz,
+    resolved_by          text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_support_cases_one_open
+    ON support_cases (conversation_id) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_support_cases_open_waiting
+    ON support_cases (awaiting_human_since) WHERE status = 'open';
+ALTER TABLE support_cases ENABLE ROW LEVEL SECURITY;

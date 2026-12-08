@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import asyncpg
 
+from app.core.case_models import CaseCategory, CaseUrgency, NotifyKind, SupportCase
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.phone import normalize_phone
 from app.shopify.models import (
@@ -1188,9 +1189,9 @@ class PostgresIngestStore:
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult:
         """DPDP right-to-erasure: purge every row keyed to one phone number, atomically.
 
-        Covers order_mappings, outbound_messages, conversations, messages, pending_actions,
-        order_actions and the order-mirror tables. The mirror needs two passes: orders are
-        deleted first (matching any of phone/shipping_phone/billing_phone) with
+        Covers order_mappings, outbound_messages, support_cases, conversations, messages,
+        pending_actions, order_actions and the order-mirror tables. The mirror needs two passes:
+        orders are deleted first (matching any of phone/shipping_phone/billing_phone) with
         ``RETURNING customer_gid``, then customers are deleted by their own ``phone`` OR by one
         of those returned gids. Matching customers on ``phone`` alone was not enough — a
         Shopify customer resource usually carries NO phone (the number lives on the shipping
@@ -1220,6 +1221,10 @@ class PostgresIngestStore:
         """
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                # support_cases FK-reference conversations: delete them first.
+                await conn.execute(
+                    "DELETE FROM support_cases WHERE phone_e164 = $1", phone_e164
+                )
                 msgs = await conn.execute(
                     "DELETE FROM messages WHERE conversation_id IN "
                     "(SELECT id FROM conversations WHERE user_id = $1)",
@@ -1289,6 +1294,12 @@ class PostgresIngestStore:
         """
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                # support_cases FK-reference conversations: age them out with their parent.
+                await conn.execute(
+                    "DELETE FROM support_cases WHERE conversation_id IN "
+                    "(SELECT id FROM conversations WHERE last_active_at < $1)",
+                    cutoff,
+                )
                 msgs = await conn.execute(
                     "DELETE FROM messages WHERE conversation_id IN "
                     "(SELECT id FROM conversations WHERE last_active_at < $1)",
@@ -2195,3 +2206,160 @@ class PostgresExchangeStore:
                 "WHERE id = $2",
                 url, id,
             )
+
+
+_CASE_COLUMNS = (
+    "id, conversation_id, phone_e164, category, urgency, status, opened_at, "
+    "awaiting_human_since, last_customer_msg_at, last_human_reply_at, last_ack_at, "
+    "alert_sent_at, reminder_1h_at, reminder_4h_at, reminder_36h_at, resolved_at, resolved_by"
+)
+# Closed mapping: the only source of a column name ever interpolated into SQL.
+_NOTIFY_COLUMN: dict[str, str] = {
+    "alert": "alert_sent_at", "1h": "reminder_1h_at", "4h": "reminder_4h_at",
+    "36h": "reminder_36h_at",
+}
+_OPEN_CASE_INSERT = (
+    "INSERT INTO support_cases (conversation_id, phone_e164, category, urgency, status, "
+    "opened_at, awaiting_human_since, last_customer_msg_at) "
+    "VALUES ($1, $2, $3, $4, 'open', $5, $5, $5) "
+    "ON CONFLICT (conversation_id) WHERE status = 'open' DO NOTHING "
+    f"RETURNING {_CASE_COLUMNS}"
+)
+
+
+def _case_from_row(row: asyncpg.Record) -> SupportCase:
+    return SupportCase(**{key: row[key] for key in row.keys()})  # columns == dataclass fields
+
+
+class PostgresCaseStore:
+    def __init__(self, pool: LazyPool) -> None:
+        self._pool = pool
+
+    async def open_case(
+        self, conversation_id: int, phone_e164: str, category: CaseCategory,
+        urgency: CaseUrgency, now: datetime,
+    ) -> tuple[SupportCase, bool]:
+        # The partial unique index makes "one open case per conversation" atomic: a racing
+        # second insert does nothing and we return the winner's row.
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                _OPEN_CASE_INSERT, conversation_id, phone_e164, category, urgency, now
+            )
+            if row is not None:
+                return _case_from_row(row), True
+            existing = await conn.fetchrow(
+                f"SELECT {_CASE_COLUMNS} FROM support_cases "
+                "WHERE conversation_id = $1 AND status = 'open'",
+                conversation_id,
+            )
+        if existing is None:  # the open case was resolved between the two statements
+            raise RuntimeError("support case vanished during open_case")
+        return _case_from_row(existing), False
+
+    async def get_open(self, conversation_id: int) -> SupportCase | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {_CASE_COLUMNS} FROM support_cases "
+                "WHERE conversation_id = $1 AND status = 'open'",
+                conversation_id,
+            )
+        return _case_from_row(row) if row is not None else None
+
+    async def touch_customer(self, case_id: int, now: datetime, *, complaint: bool) -> None:
+        async with self._pool.acquire() as conn:
+            if complaint:
+                await conn.execute(
+                    "UPDATE support_cases SET last_customer_msg_at = $2, "
+                    "reminder_1h_at = CASE WHEN awaiting_human_since IS NULL "
+                    "THEN NULL ELSE reminder_1h_at END, "
+                    "reminder_4h_at = CASE WHEN awaiting_human_since IS NULL "
+                    "THEN NULL ELSE reminder_4h_at END, "
+                    "reminder_36h_at = CASE WHEN awaiting_human_since IS NULL "
+                    "THEN NULL ELSE reminder_36h_at END, "
+                    "awaiting_human_since = COALESCE(awaiting_human_since, $2) "
+                    "WHERE id = $1 AND status = 'open'",
+                    case_id, now,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE support_cases SET last_customer_msg_at = $2 "
+                    "WHERE id = $1 AND status = 'open'",
+                    case_id, now,
+                )
+
+    async def mark_acked(self, case_id: int, now: datetime) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE support_cases SET last_ack_at = $2 WHERE id = $1 AND status = 'open'",
+                case_id, now,
+            )
+
+    async def record_human_reply(
+        self, conversation_id: int, phone_e164: str, now: datetime
+    ) -> None:
+        async with self._pool.acquire() as conn:
+            updated = await conn.execute(
+                "UPDATE support_cases SET last_human_reply_at = $2, awaiting_human_since = NULL "
+                "WHERE conversation_id = $1 AND status = 'open'",
+                conversation_id, now,
+            )
+            if _rows_affected(updated) == 0:
+                await conn.execute(
+                    "INSERT INTO support_cases (conversation_id, phone_e164, category, urgency, "
+                    "status, opened_at, awaiting_human_since, last_customer_msg_at, "
+                    "last_human_reply_at, alert_sent_at) "
+                    "VALUES ($1, $2, 'manual', 'normal', 'open', $3, NULL, $3, $3, $3) "
+                    "ON CONFLICT (conversation_id) WHERE status = 'open' DO NOTHING",
+                    conversation_id, phone_e164, now,
+                )
+
+    async def claim_notification(self, case_id: int, kind: NotifyKind, now: datetime) -> bool:
+        column = _NOTIFY_COLUMN[kind]  # KeyError on an unknown kind; never caller text in SQL
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"UPDATE support_cases SET {column} = $2 "
+                f"WHERE id = $1 AND status = 'open' AND {column} IS NULL RETURNING id",
+                case_id, now,
+            )
+        return row is not None
+
+    async def release_notification(self, case_id: int, kind: NotifyKind) -> None:
+        column = _NOTIFY_COLUMN[kind]
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                f"UPDATE support_cases SET {column} = NULL WHERE id = $1 AND status = 'open'",
+                case_id,
+            )
+
+    async def list_open(self) -> list[SupportCase]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_CASE_COLUMNS} FROM support_cases WHERE status = 'open' ORDER BY id"
+            )
+        return [_case_from_row(r) for r in rows]
+
+    async def resolve(self, case_id: int, now: datetime, by: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE support_cases SET status = 'resolved', resolved_at = $2, resolved_by = $3 "
+                "WHERE id = $1 AND status = 'open'",
+                case_id, now, by,
+            )
+
+    async def resolve_open_for_conversation(
+        self, conversation_id: int, now: datetime, by: str
+    ) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE support_cases SET status = 'resolved', resolved_at = $2, resolved_by = $3 "
+                "WHERE conversation_id = $1 AND status = 'open' RETURNING id",
+                conversation_id, now, by,
+            )
+        return row is not None
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM support_cases WHERE phone_e164 = $1", phone_e164
+            )
+        return _rows_affected(result)

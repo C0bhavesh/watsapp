@@ -6,7 +6,12 @@ import pytest
 
 from app.store.base import MappingUpsert, OutboundDraft
 from app.store.pg_factory import LazyPool
-from app.store.postgres import PostgresConfigRepo, PostgresIngestStore
+from app.store.postgres import (
+    PostgresCaseStore,
+    PostgresConfigRepo,
+    PostgresConversationStore,
+    PostgresIngestStore,
+)
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -102,6 +107,22 @@ async def test_delete_by_phone_purges_that_number(pool: LazyPool) -> None:
         oa = await conn.fetchval("SELECT 1 FROM order_actions WHERE actor_wa_id = $1", phone)
     assert gone is None and kept == 1
     assert pa is None and oa is None
+
+
+async def test_delete_by_phone_erases_support_cases_before_conversations(
+    pool: LazyPool,
+) -> None:
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    conv_id = await PostgresConversationStore(pool).get_or_create(phone)
+    cases = PostgresCaseStore(pool)
+    await cases.open_case(conv_id, phone, "courier", "normal", datetime.now(UTC))
+
+    await PostgresIngestStore(pool).delete_by_phone(phone)  # FK: cases must go first
+
+    assert await cases.get_open(conv_id) is None
+    async with pool.acquire() as conn:
+        left = await conn.fetchval("SELECT 1 FROM support_cases WHERE phone_e164 = $1", phone)
+    assert left is None
 
 
 async def test_purge_older_than_deletes_only_aged_rows(pool: LazyPool) -> None:

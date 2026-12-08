@@ -29,6 +29,7 @@ from app.store.memory import (
 )
 from app.store.pg_factory import LazyPool
 from app.store.postgres import (
+    PostgresCaseStore,
     PostgresConfigRepo,
     PostgresConversationStore,
     PostgresExchangeStore,
@@ -75,6 +76,7 @@ def get_container() -> Container:
             conversations: ConversationStore = PostgresConversationStore(pool)
             exchanges: ExchangeStore = PostgresExchangeStore(pool)
             health: HealthStore = PostgresHealthStore(pool)
+            cases: CaseStore = PostgresCaseStore(pool)
         else:
             config_repo = InMemoryConfigRepo()
             ingest = InMemoryIngestStore()
@@ -82,6 +84,7 @@ def get_container() -> Container:
             conversations = InMemoryConversationStore()
             exchanges = InMemoryExchangeStore()
             health = InMemoryHealthStore()
+            cases = InMemoryCaseStore()
         config = ConfigService(config_repo, vault)
         http = httpx.AsyncClient(follow_redirects=False)  # never replay the token to a redirect
         tokens = TokenManager(http, config, settings)
@@ -89,6 +92,7 @@ def get_container() -> Container:
         _container = Container(
             settings, vault, config_repo, config, http, tokens, shopify, ingest, messages,
             conversations, exchanges, pool=pool, health=health,
+            cases=cases,
         )
     return _container
 

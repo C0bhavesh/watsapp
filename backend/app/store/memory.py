@@ -1518,7 +1518,7 @@ class InMemoryCaseStore:
 
     async def mark_acked(self, case_id: int, now: datetime) -> None:
         case = self._cases.get(case_id)
-        if case is not None:
+        if case is not None and case.status == "open":
             self._cases[case_id] = replace(case, last_ack_at=now)
 
     async def record_human_reply(
@@ -1553,7 +1553,7 @@ class InMemoryCaseStore:
 
     async def resolve(self, case_id: int, now: datetime, by: str) -> None:
         case = self._cases.get(case_id)
-        if case is not None:
+        if case is not None and case.status == "open":
             self._cases[case_id] = replace(case, status="resolved", resolved_at=now, resolved_by=by)
 
     async def resolve_open_for_conversation(

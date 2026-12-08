@@ -10,9 +10,17 @@ from app.providers.litellm_provider import LiteLLMProvider, VertexConfig
 from app.providers.registry import get_provider
 from app.shopify.client import ShopifyClient
 from app.shopify.token_manager import TokenManager
-from app.store.base import ConfigRepo, ConversationStore, ExchangeStore, IngestStore, MessageStore
+from app.store.base import (
+    CaseStore,
+    ConfigRepo,
+    ConversationStore,
+    ExchangeStore,
+    IngestStore,
+    MessageStore,
+)
 from app.store.health import HealthStore, InMemoryHealthStore, PostgresHealthStore
 from app.store.memory import (
+    InMemoryCaseStore,
     InMemoryConfigRepo,
     InMemoryConversationStore,
     InMemoryExchangeStore,
@@ -47,6 +55,7 @@ class Container:
     # pool without reaching into a repo's internals.
     pool: LazyPool | None = None
     health: HealthStore = field(default_factory=InMemoryHealthStore)
+    cases: CaseStore = field(default_factory=InMemoryCaseStore)
 
 
 _container: Container | None = None

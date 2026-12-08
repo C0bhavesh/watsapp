@@ -1,7 +1,10 @@
 from datetime import UTC, datetime, timedelta
 
-from app.core.case_flow import REACK_AFTER, decide_complaint
+import pytest
+
+from app.core.case_flow import REACK_AFTER, ComplaintDecision, apply_complaint, decide_complaint
 from app.core.case_models import SupportCase
+from app.store.memory import InMemoryCaseStore
 
 NOW = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
 
@@ -51,3 +54,50 @@ def test_never_acked_open_case_gets_the_reack() -> None:
 def test_reply_language_follows_the_configured_language() -> None:
     d = decide_complaint(None, NOW, "hinglish", "parcel lost")
     assert d.reply_text is not None and "48 ghante" in d.reply_text
+
+
+async def test_apply_complaint_open_path_creates_and_acks() -> None:
+    store = InMemoryCaseStore()
+    d = decide_complaint(None, NOW, "en", "the courier lost my parcel")
+    case, created = await apply_complaint(store, d, None, 7, "+919821078882", NOW)
+    assert created is True
+    got = await store.get_open(7)
+    assert got is not None and got.id == case.id and got.last_ack_at == NOW
+
+
+async def test_apply_complaint_quiet_restarts_awaiting_without_reack() -> None:
+    store = InMemoryCaseStore()
+    case, _ = await store.open_case(7, "+919821078882", "courier", "normal", NOW)
+    await store.mark_acked(case.id, NOW)
+    await store.record_human_reply(7, "+919821078882", NOW + timedelta(hours=1))
+    existing = await store.get_open(7)
+    assert existing is not None
+    later = NOW + timedelta(hours=2)
+    d = decide_complaint(existing, later, "en", "still waiting")
+    assert d.kind == "quiet"
+    _, created = await apply_complaint(store, d, existing, 7, "+919821078882", later)
+    got = await store.get_open(7)
+    assert created is False and got is not None
+    assert got.last_ack_at == NOW
+    assert got.awaiting_human_since == later
+
+
+async def test_apply_complaint_reack_updates_last_ack() -> None:
+    store = InMemoryCaseStore()
+    case, _ = await store.open_case(7, "+919821078882", "courier", "normal", NOW)
+    await store.mark_acked(case.id, NOW)
+    existing = await store.get_open(7)
+    assert existing is not None
+    later = NOW + REACK_AFTER + timedelta(minutes=1)
+    d = decide_complaint(existing, later, "en", "hello?")
+    assert d.kind == "reack"
+    await apply_complaint(store, d, existing, 7, "+919821078882", later)
+    got = await store.get_open(7)
+    assert got is not None and got.last_ack_at == later
+
+
+async def test_apply_complaint_requires_existing_case_for_non_open() -> None:
+    store = InMemoryCaseStore()
+    d = ComplaintDecision("quiet", None, "courier", "normal")
+    with pytest.raises(ValueError):
+        await apply_complaint(store, d, None, 7, "+919821078882", NOW)

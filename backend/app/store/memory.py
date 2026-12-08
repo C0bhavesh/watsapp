@@ -1,7 +1,9 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from app.core.case_models import CaseCategory, CaseUrgency, NotifyKind, SupportCase
 from app.core.delivery_status import should_apply_delivery_status
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.shopify.models import (
@@ -1459,3 +1461,112 @@ class InMemoryExchangeStore:
         self._rows[id] = replace(
             row, replacement_tracking_url=url, updated_at=datetime.now(UTC).isoformat()
         )
+
+
+_NOTIFY_FIELD: dict[str, str] = {
+    "alert": "alert_sent_at", "1h": "reminder_1h_at", "4h": "reminder_4h_at",
+    "36h": "reminder_36h_at",
+}
+
+
+class InMemoryCaseStore:
+    def __init__(self) -> None:
+        self._cases: dict[int, SupportCase] = {}
+        self._next_id = 1
+
+    def _new(
+        self, conversation_id: int, phone_e164: str, category: CaseCategory,
+        urgency: CaseUrgency, now: datetime,
+    ) -> SupportCase:
+        case = SupportCase(
+            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164,
+            category=category, urgency=urgency, status="open", opened_at=now,
+            awaiting_human_since=now, last_customer_msg_at=now, last_human_reply_at=None,
+            last_ack_at=None, alert_sent_at=None, reminder_1h_at=None, reminder_4h_at=None,
+            reminder_36h_at=None, resolved_at=None, resolved_by=None,
+        )
+        self._cases[case.id] = case
+        self._next_id += 1
+        return case
+
+    async def open_case(
+        self, conversation_id: int, phone_e164: str, category: CaseCategory,
+        urgency: CaseUrgency, now: datetime,
+    ) -> tuple[SupportCase, bool]:
+        existing = await self.get_open(conversation_id)
+        if existing is not None:
+            return existing, False
+        return self._new(conversation_id, phone_e164, category, urgency, now), True
+
+    async def get_open(self, conversation_id: int) -> SupportCase | None:
+        for case in self._cases.values():
+            if case.status == "open" and case.conversation_id == conversation_id:
+                return case
+        return None
+
+    async def touch_customer(self, case_id: int, now: datetime, *, complaint: bool) -> None:
+        case = self._cases.get(case_id)
+        if case is None or case.status != "open":
+            return
+        if complaint and case.awaiting_human_since is None:
+            self._cases[case_id] = replace(
+                case, last_customer_msg_at=now, awaiting_human_since=now,
+                reminder_1h_at=None, reminder_4h_at=None, reminder_36h_at=None,
+            )
+        else:
+            self._cases[case_id] = replace(case, last_customer_msg_at=now)
+
+    async def mark_acked(self, case_id: int, now: datetime) -> None:
+        case = self._cases.get(case_id)
+        if case is not None:
+            self._cases[case_id] = replace(case, last_ack_at=now)
+
+    async def record_human_reply(
+        self, conversation_id: int, phone_e164: str, now: datetime
+    ) -> None:
+        case = await self.get_open(conversation_id)
+        if case is None:
+            manual = self._new(conversation_id, phone_e164, "manual", "normal", now)
+            self._cases[manual.id] = replace(
+                manual, last_human_reply_at=now, awaiting_human_since=None, alert_sent_at=now
+            )
+            return
+        self._cases[case.id] = replace(case, last_human_reply_at=now, awaiting_human_since=None)
+
+    async def claim_notification(self, case_id: int, kind: NotifyKind, now: datetime) -> bool:
+        case = self._cases.get(case_id)
+        field_name = _NOTIFY_FIELD[kind]
+        if case is None or case.status != "open" or getattr(case, field_name) is not None:
+            return False
+        claimed: dict[str, Any] = {field_name: now}
+        self._cases[case_id] = replace(case, **claimed)
+        return True
+
+    async def release_notification(self, case_id: int, kind: NotifyKind) -> None:
+        case = self._cases.get(case_id)
+        if case is not None:
+            cleared: dict[str, Any] = {_NOTIFY_FIELD[kind]: None}
+            self._cases[case_id] = replace(case, **cleared)
+
+    async def list_open(self) -> list[SupportCase]:
+        return [c for c in self._cases.values() if c.status == "open"]
+
+    async def resolve(self, case_id: int, now: datetime, by: str) -> None:
+        case = self._cases.get(case_id)
+        if case is not None:
+            self._cases[case_id] = replace(case, status="resolved", resolved_at=now, resolved_by=by)
+
+    async def resolve_open_for_conversation(
+        self, conversation_id: int, now: datetime, by: str
+    ) -> bool:
+        case = await self.get_open(conversation_id)
+        if case is None:
+            return False
+        await self.resolve(case.id, now, by)
+        return True
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        ids = [c.id for c in self._cases.values() if c.phone_e164 == phone_e164]
+        for case_id in ids:
+            del self._cases[case_id]
+        return len(ids)

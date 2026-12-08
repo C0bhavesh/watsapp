@@ -7,7 +7,7 @@ after the last ack.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, Protocol
 
 from app.channels.copy import copy_for
 from app.core.case_models import CaseCategory, CaseUrgency, SupportCase
@@ -36,3 +36,37 @@ def decide_complaint(
             "reack", copy_for("case_still_open", language), existing.category, existing.urgency
         )
     return ComplaintDecision("quiet", None, existing.category, existing.urgency)
+
+
+class _ComplaintStore(Protocol):
+    async def open_case(self, conversation_id: int, phone_e164: str, category: CaseCategory,
+                        urgency: CaseUrgency, now: datetime) -> tuple[SupportCase, bool]: ...
+    async def touch_customer(self, case_id: int, now: datetime, *, complaint: bool) -> None: ...
+    async def mark_acked(self, case_id: int, now: datetime) -> None: ...
+
+
+async def apply_complaint(
+    cases: _ComplaintStore,
+    decision: ComplaintDecision,
+    existing: SupportCase | None,
+    conversation_id: int,
+    phone_e164: str,
+    now: datetime,
+) -> tuple[SupportCase, bool]:
+    """Record the complaint on the case. Returns ``(case, newly_opened)``.
+
+    Called only AFTER the reply was persisted and the batch marked answered, so a failed persist
+    never leaves a case open for a conversation the customer never got a reply on.
+    """
+    if decision.kind == "open":
+        case, created = await cases.open_case(
+            conversation_id, phone_e164, decision.category, decision.urgency, now
+        )
+        await cases.mark_acked(case.id, now)
+        return case, created
+    if existing is None:
+        raise ValueError(f"a '{decision.kind}' decision requires an existing open case")
+    await cases.touch_customer(existing.id, now, complaint=True)
+    if decision.kind == "reack":
+        await cases.mark_acked(existing.id, now)
+    return existing, False

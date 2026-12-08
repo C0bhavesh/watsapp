@@ -93,11 +93,15 @@ def test_word_boundary_in_category_lists() -> None:
         "I'll call the police",
         "I will complain to the cyber cell",
         "my lawyer will contact you",
+        "my lawyer has the screenshots",
+        "I will send a legal notice",
+        "a legal notice will be sent to you",
+        "I will file a complaint with the police",
         "I will take you to court",
         "you cheated me",
         "you people have cheated",
-        "fraud company",
-        "fraudulent company",
+        "you are a fraud company",
+        "you're fraud people",
         "this is a scam",
         "this is a scam, you cheated me",
         "you people are frauds",
@@ -109,6 +113,25 @@ def test_word_boundary_in_category_lists() -> None:
 )
 def test_strong_threat_language_detected(text: str) -> None:
     assert is_strong_threat_language(text) is True
+    assert is_threat_language(text) is True
+
+
+# Benign questions the broad detector still flags (it only raises urgency on an LLM handoff),
+# but which must never force a case on their own.
+_STRICT_ONLY_BENIGN = [
+    "is this a fraud company or genuine",
+    "this is not a fraud site right?",
+    "is this a fraud site",
+    "are you fraud people?",
+    "my lawyer friend recommended your store",
+    "going to the police station to pick up",
+    "is it a legal notice period for returns",
+    "I need legal notice format",
+]
+
+
+@pytest.mark.parametrize("text", _STRICT_ONLY_BENIGN)
+def test_broad_detector_is_unchanged_for_strict_only_benign_messages(text: str) -> None:
     assert is_threat_language(text) is True
 
 
@@ -125,6 +148,7 @@ def test_strong_threat_language_detected(text: str) -> None:
         "where is my order",
         "what is your refund policy",
         *_BENIGN,
+        *_STRICT_ONLY_BENIGN,
     ],
 )
 def test_strong_threat_language_ignores_soft_and_benign_messages(text: str) -> None:

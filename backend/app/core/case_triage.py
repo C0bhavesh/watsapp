@@ -10,14 +10,10 @@ import unicodedata
 
 from app.core.case_models import CaseCategory
 
-# High-precision escalation + accusation phrases shared by both detectors.
-_ESCALATION = (
+# Phrases precise enough for both detectors.
+_SHARED = (
     r"\byou( people)? (cheated|are cheating|have cheated)\b",
-    r"\bfraud(s|ulent)? (company|site|people)\b",
-    r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
-    r"(police|consumer (court|forum|helpline)|cyber)\b",
-    r"\blegal (action|notice)\b",
-    r"\bmy lawyer\b",
+    r"\blegal action\b",
     r"\btake you to court\b",
     r"\bconsumer (court|forum)\b",
     r"dhokha|dhokebaaz|धोखा|वकील",
@@ -29,7 +25,12 @@ _THREAT_PATTERNS = tuple(
         r"\b(this|you( people)?|your (company|site|website|store))\s+(is|are)?\s*(a\s+)?"
         r"(scams?|frauds?|fakes?)\b",
         r"\bcheat(ed|ing)?\b.{0,10}\b(me|us|customers)\b",
-        *_ESCALATION,
+        r"\bfraud(s|ulent)? (company|site|people)\b",
+        r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
+        r"(police|consumer (court|forum|helpline)|cyber)\b",
+        r"\blegal notice\b",
+        r"\bmy lawyer\b",
+        *_SHARED,
         r"\b(post|put|daal\w*|viral|expose)\b.{0,25}\bsocial media\b",
         r"\bsocial media\b.{0,25}\bdaal\w*",
         r"\breport (you|your company|your site) to\b",
@@ -39,17 +40,28 @@ _THREAT_PATTERNS = tuple(
     )
 )
 
-# The strict subset that alone forces a human case even when the LLM did not hand off. Leaves
-# out the softer phrases ("social media", "unprofessional", "worst service", "fake") that also
-# show up in benign messages; those still mark an LLM-triggered case urgent via categorize_case.
+# The strict detector that alone forces a human case even when the LLM did not hand off. Every
+# accusation needs the speaker's own framing ("this is a scam", "you are a fraud company"), and
+# lawyer/legal-notice/police need an action, so questions such as "is this a fraud site",
+# "legal notice format" or "the police station" never match. The softer phrases ("social
+# media", "unprofessional", "worst service", "fake") stay broad-only: they still mark an
+# LLM-triggered case urgent via categorize_case.
 _STRONG_THREAT_PATTERNS = tuple(
     re.compile(p)
     for p in (
         r"\b(this|you( people)?|your (company|site|website|store))\s+(is|are)\s+(a\s+)?"
         r"(scams?|frauds?)\b",
-        *_ESCALATION,
+        r"\byou(?:'re| are)( people)? (?:a )?fraud(?:s|ulent)?(?: company| site| people)?\b",
+        r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
+        r"(police(?! station)|consumer (court|forum|helpline)|cyber)\b",
+        r"\b(send|sending|sent|file|filing|issue|issuing|serve|serving)\s+(you\s+)?(a\s+)?"
+        r"legal notice\b",
+        r"\blegal notice (will|is going to|shall)\b",
+        r"\bmy lawyer(?:'ll| will| is going to| has| shall)\b",
+        *_SHARED,
     )
 )
+
 _DAMAGED = ("damaged", "damage", "broken", "torn", "defective", "wrong item", "wrong product",
             "stained", "kharab", "faata", "फटा", "खराब")
 _REFUND = ("refund", "money back", "charged twice", "double charged", "deducted", "paisa wapas",

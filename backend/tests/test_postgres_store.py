@@ -125,6 +125,47 @@ async def test_delete_by_phone_erases_support_cases_before_conversations(
     assert left is None
 
 
+async def test_delete_by_phone_erases_a_case_whose_phone_differs_from_the_conversation(
+    pool: LazyPool,
+) -> None:
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    other = f"+91{uuid.uuid4().int % 10**10:010d}"
+    conv_id = await PostgresConversationStore(pool).get_or_create(phone)
+    cases = PostgresCaseStore(pool)
+    await cases.open_case(conv_id, other, "courier", "normal", datetime.now(UTC))
+
+    await PostgresIngestStore(pool).delete_by_phone(phone)  # must not FK-abort
+
+    async with pool.acquire() as conn:
+        left = await conn.fetchval(
+            "SELECT 1 FROM support_cases WHERE conversation_id = $1", conv_id
+        )
+        convs = await conn.fetchval("SELECT 1 FROM conversations WHERE id = $1", conv_id)
+    assert left is None and convs is None
+
+
+async def test_purge_older_than_deletes_an_aged_conversation_with_its_case(
+    pool: LazyPool,
+) -> None:
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    conv_id = await PostgresConversationStore(pool).get_or_create(phone)
+    await PostgresCaseStore(pool).open_case(conv_id, phone, "courier", "normal", datetime.now(UTC))
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE conversations SET last_active_at = $1 WHERE id = $2",
+            datetime.now(UTC) - timedelta(days=400), conv_id,
+        )
+
+    await PostgresIngestStore(pool).purge_older_than(datetime.now(UTC) - timedelta(days=365))
+
+    async with pool.acquire() as conn:
+        case_left = await conn.fetchval(
+            "SELECT 1 FROM support_cases WHERE conversation_id = $1", conv_id
+        )
+        conv_left = await conn.fetchval("SELECT 1 FROM conversations WHERE id = $1", conv_id)
+    assert case_left is None and conv_left is None
+
+
 async def test_purge_older_than_deletes_only_aged_rows(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     old_gid = f"gid://shopify/Order/{uuid.uuid4()}"

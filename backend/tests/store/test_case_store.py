@@ -54,6 +54,8 @@ async def _memory_harness() -> AsyncIterator[Harness]:
 async def _postgres_harness() -> AsyncIterator[Harness]:
     pool = LazyPool(DSN)
     # Only the support_cases block of schema.sql: its siblings already exist in the scratch DB.
+    # The block is sliced from the "-- Support cases" marker: that marker must stay unique and
+    # the support_cases block must stay LAST in schema.sql, or this slice picks up the wrong SQL.
     sql = _SCHEMA.read_text()
     async with pool.acquire() as conn:
         await conn.execute(sql[sql.index("-- Support cases"):])
@@ -204,6 +206,15 @@ async def test_claim_notification_is_single_shot_and_releasable(h: Harness) -> N
     assert await h.store.claim_notification(case.id, "alert", T0) is True
 
 
+async def test_release_notification_is_a_noop_on_a_resolved_case(h: Harness) -> None:
+    conv = await h.new_conversation(h.phone)
+    case, _ = await h.store.open_case(conv, h.phone, "courier", "normal", T0)
+    await h.store.claim_notification(case.id, "alert", T0)
+    await h.store.resolve(case.id, T0 + timedelta(hours=1), "admin")
+    await h.store.release_notification(case.id, "alert")
+    assert (await h.fetch(case.id)).alert_sent_at == T0
+
+
 async def test_claim_notification_kinds_map_to_their_own_columns(h: Harness) -> None:
     conv = await h.new_conversation(h.phone)
     case, _ = await h.store.open_case(conv, h.phone, "courier", "normal", T0)
@@ -277,6 +288,78 @@ async def test_list_open_excludes_resolved_and_delete_by_phone_removes_all(h: Ha
     assert open_for_pair == [conv_b]
     assert await h.store.delete_by_phone(h.phone) == 1
     assert await h.store.delete_by_phone(h.phone) == 0
+
+
+async def test_delete_by_phone_also_erases_cases_of_the_conversation_with_another_phone(
+    h: Harness,
+) -> None:
+    if not isinstance(h.store, PostgresCaseStore):
+        pytest.skip("in-memory cases have no conversation->phone link")
+    conv = await h.new_conversation(h.phone)
+    await h.store.open_case(conv, h.other_phone, "courier", "normal", T0)
+    assert await h.store.delete_by_phone(h.phone) == 1
+    assert await h.store.get_open(conv) is None
+
+
+class _Row(dict[str, object]):
+    """Minimal asyncpg.Record stand-in: mapping access plus keys()."""
+
+
+class _FakeOpenCaseConn:
+    def __init__(self, rows: list[_Row | None]) -> None:
+        self._rows = rows
+        self.calls = 0
+
+    async def fetchrow(self, sql: str, *args: object) -> _Row | None:
+        self.calls += 1
+        return self._rows.pop(0)
+
+
+class _FakeAcquire:
+    def __init__(self, conn: _FakeOpenCaseConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _FakeOpenCaseConn:
+        return self._conn
+
+    async def __aexit__(self, *_: object) -> bool:
+        return False
+
+
+class _FakePool:
+    def __init__(self, conn: _FakeOpenCaseConn) -> None:
+        self._conn = conn
+
+    def acquire(self) -> _FakeAcquire:
+        return _FakeAcquire(self._conn)
+
+
+def _case_row() -> _Row:
+    return _Row(
+        id=1, conversation_id=7, phone_e164="+919000000000", category="courier",
+        urgency="normal", status="open", opened_at=T0, awaiting_human_since=T0,
+        last_customer_msg_at=T0, last_human_reply_at=None, last_ack_at=None,
+        alert_sent_at=None, reminder_1h_at=None, reminder_4h_at=None,
+        reminder_36h_at=None, resolved_at=None, resolved_by=None,
+    )
+
+
+async def test_pg_open_case_retries_when_the_winner_resolves_between_statements() -> None:
+    # attempt 1: INSERT conflicts (None) and the winner is already resolved (SELECT None);
+    # attempt 2: INSERT succeeds.
+    conn = _FakeOpenCaseConn([None, None, _case_row()])
+    store = PostgresCaseStore(_FakePool(conn))  # type: ignore[arg-type]
+    case, created = await store.open_case(7, "+919000000000", "courier", "normal", T0)
+    assert created is True and case.id == 1
+    assert conn.calls == 3
+
+
+async def test_pg_open_case_raises_only_after_bounded_attempts() -> None:
+    conn = _FakeOpenCaseConn([None] * 6)
+    store = PostgresCaseStore(_FakePool(conn))  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError):
+        await store.open_case(7, "+919000000000", "courier", "normal", T0)
+    assert conn.calls == 6  # 3 attempts x (INSERT + SELECT)
 
 
 async def test_unknown_notification_kind_is_rejected(h: Harness) -> None:

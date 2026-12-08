@@ -1544,7 +1544,7 @@ class InMemoryCaseStore:
 
     async def release_notification(self, case_id: int, kind: NotifyKind) -> None:
         case = self._cases.get(case_id)
-        if case is not None:
+        if case is not None and case.status == "open":
             cleared: dict[str, Any] = {_NOTIFY_FIELD[kind]: None}
             self._cases[case_id] = replace(case, **cleared)
 

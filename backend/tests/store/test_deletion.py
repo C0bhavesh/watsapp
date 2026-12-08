@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from app.shopify.models import Customer, LineItem, Order
 from app.store.base import DeletionResult, MappingUpsert, OutboundDraft
 from app.store.memory import InMemoryIngestStore
-from app.store.postgres import PostgresIngestStore
+from app.store.postgres import PostgresCaseStore, PostgresIngestStore
 
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
@@ -295,6 +295,37 @@ async def test_pg_delete_by_phone_binds_the_e164_phone_to_conversations_user_id(
         "DELETE FROM messages WHERE conversation_id IN "
         "(SELECT id FROM conversations WHERE user_id = $1)"
     ] == ("+919111111111",)
+
+
+async def test_pg_delete_by_phone_erases_cases_by_phone_or_conversation_owner() -> None:
+    """A case whose phone string differs from its conversation's user_id must not block the
+    conversation delete (FK) and abort the whole erasure transaction."""
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    bound = {sql: args for sql, args in conn.calls}
+    assert bound[
+        "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
+        "(SELECT id FROM conversations WHERE user_id = $1)"
+    ] == ("+919111111111",)
+    cases_at = next(i for i, s in enumerate(conn.executed) if "FROM support_cases" in s)
+    convs_at = conn.executed.index("DELETE FROM conversations WHERE user_id = $1")
+    assert cases_at < convs_at
+
+
+async def test_pg_case_store_delete_by_phone_also_matches_conversation_owner() -> None:
+    conn = _FakeConn()
+    store = PostgresCaseStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    assert conn.calls == [(
+        "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
+        "(SELECT id FROM conversations WHERE user_id = $1)",
+        ("+919111111111",),
+    )]
 
 
 async def test_pg_delete_by_phone_returns_new_counts() -> None:

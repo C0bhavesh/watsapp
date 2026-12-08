@@ -1221,9 +1221,12 @@ class PostgresIngestStore:
         """
         async with self._pool.acquire() as conn:
             async with conn.transaction():
-                # support_cases FK-reference conversations: delete them first.
+                # support_cases FK-reference conversations: delete them first, also those whose
+                # own phone string differs from the conversation's user_id (else FK aborts us).
                 await conn.execute(
-                    "DELETE FROM support_cases WHERE phone_e164 = $1", phone_e164
+                    "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
+                    "(SELECT id FROM conversations WHERE user_id = $1)",
+                    phone_e164,
                 )
                 msgs = await conn.execute(
                     "DELETE FROM messages WHERE conversation_id IN "
@@ -1295,6 +1298,8 @@ class PostgresIngestStore:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 # support_cases FK-reference conversations: age them out with their parent.
+                # Deleting an OPEN case by retention age is intentional: a conversation
+                # inactive for the retention period has no live case.
                 await conn.execute(
                     "DELETE FROM support_cases WHERE conversation_id IN "
                     "(SELECT id FROM conversations WHERE last_active_at < $1)",
@@ -2218,6 +2223,7 @@ _NOTIFY_COLUMN: dict[str, str] = {
     "alert": "alert_sent_at", "1h": "reminder_1h_at", "4h": "reminder_4h_at",
     "36h": "reminder_36h_at",
 }
+_OPEN_CASE_ATTEMPTS = 3
 _OPEN_CASE_INSERT = (
     "INSERT INTO support_cases (conversation_id, phone_e164, category, urgency, status, "
     "opened_at, awaiting_human_since, last_customer_msg_at) "
@@ -2240,21 +2246,23 @@ class PostgresCaseStore:
         urgency: CaseUrgency, now: datetime,
     ) -> tuple[SupportCase, bool]:
         # The partial unique index makes "one open case per conversation" atomic: a racing
-        # second insert does nothing and we return the winner's row.
+        # second insert does nothing and we return the winner's row. If the winner was
+        # resolved between our INSERT and SELECT, neither returns a row: retry (bounded).
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(
-                _OPEN_CASE_INSERT, conversation_id, phone_e164, category, urgency, now
-            )
-            if row is not None:
-                return _case_from_row(row), True
-            existing = await conn.fetchrow(
-                f"SELECT {_CASE_COLUMNS} FROM support_cases "
-                "WHERE conversation_id = $1 AND status = 'open'",
-                conversation_id,
-            )
-        if existing is None:  # the open case was resolved between the two statements
-            raise RuntimeError("support case vanished during open_case")
-        return _case_from_row(existing), False
+            for _ in range(_OPEN_CASE_ATTEMPTS):
+                row = await conn.fetchrow(
+                    _OPEN_CASE_INSERT, conversation_id, phone_e164, category, urgency, now
+                )
+                if row is not None:
+                    return _case_from_row(row), True
+                existing = await conn.fetchrow(
+                    f"SELECT {_CASE_COLUMNS} FROM support_cases "
+                    "WHERE conversation_id = $1 AND status = 'open'",
+                    conversation_id,
+                )
+                if existing is not None:
+                    return _case_from_row(existing), False
+        raise RuntimeError("support case kept vanishing during open_case")
 
     async def get_open(self, conversation_id: int) -> SupportCase | None:
         async with self._pool.acquire() as conn:
@@ -2304,6 +2312,8 @@ class PostgresCaseStore:
                 conversation_id, now,
             )
             if _rows_affected(updated) == 0:
+                # If a concurrent open_case wins this insert, DO NOTHING leaves that case
+                # without this human reply stamp: acceptable (the next reply stamps it).
                 await conn.execute(
                     "INSERT INTO support_cases (conversation_id, phone_e164, category, urgency, "
                     "status, opened_at, awaiting_human_since, last_customer_msg_at, "
@@ -2360,6 +2370,8 @@ class PostgresCaseStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                "DELETE FROM support_cases WHERE phone_e164 = $1", phone_e164
+                "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
+                "(SELECT id FROM conversations WHERE user_id = $1)",
+                phone_e164,
             )
         return _rows_affected(result)

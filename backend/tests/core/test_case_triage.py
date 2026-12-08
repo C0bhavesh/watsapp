@@ -1,6 +1,6 @@
 import pytest
 
-from app.core.case_triage import categorize_case, is_threat_language
+from app.core.case_triage import categorize_case, is_strong_threat_language, is_threat_language
 
 
 @pytest.mark.parametrize(
@@ -81,3 +81,51 @@ def test_benign_messages_are_not_threats(text: str) -> None:
 def test_word_boundary_in_category_lists() -> None:
     assert categorize_case("our management team") == "other"
     assert categorize_case("connect me to an agent") == "person_requested"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I will go to consumer court",
+        "consumer forum me complaint karunga",
+        "Legal action will be taken",
+        "I am sending a legal notice",
+        "I'll call the police",
+        "I will complain to the cyber cell",
+        "my lawyer will contact you",
+        "I will take you to court",
+        "you cheated me",
+        "you people have cheated",
+        "fraud company",
+        "fraudulent company",
+        "this is a scam",
+        "this is a scam, you cheated me",
+        "you people are frauds",
+        "dhokha kiya aapne",
+        "aap dhokebaaz ho",
+        "ye धोखा है",
+        "मैं वकील से बात करूंगा",
+    ],
+)
+def test_strong_threat_language_detected(text: str) -> None:
+    assert is_strong_threat_language(text) is True
+    assert is_threat_language(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I will put this on social media",
+        "I will not have to put on social media if I don't hear from you",
+        "can you post this on social media page",
+        "social-media pe daalunga",
+        "Very unprofessional site yours",
+        "worst service ever",
+        "is this fake leather?",
+        "where is my order",
+        "what is your refund policy",
+        *_BENIGN,
+    ],
+)
+def test_strong_threat_language_ignores_soft_and_benign_messages(text: str) -> None:
+    assert is_strong_threat_language(text) is False

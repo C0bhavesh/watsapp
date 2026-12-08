@@ -10,27 +10,44 @@ import unicodedata
 
 from app.core.case_models import CaseCategory
 
+# High-precision escalation + accusation phrases shared by both detectors.
+_ESCALATION = (
+    r"\byou( people)? (cheated|are cheating|have cheated)\b",
+    r"\bfraud(s|ulent)? (company|site|people)\b",
+    r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
+    r"(police|consumer (court|forum|helpline)|cyber)\b",
+    r"\blegal (action|notice)\b",
+    r"\bmy lawyer\b",
+    r"\btake you to court\b",
+    r"\bconsumer (court|forum)\b",
+    r"dhokha|dhokebaaz|धोखा|वकील",
+)
+
 _THREAT_PATTERNS = tuple(
     re.compile(p)
     for p in (
         r"\b(this|you( people)?|your (company|site|website|store))\s+(is|are)?\s*(a\s+)?"
         r"(scams?|frauds?|fakes?)\b",
-        r"\byou( people)? (cheated|are cheating|have cheated)\b",
         r"\bcheat(ed|ing)?\b.{0,10}\b(me|us|customers)\b",
-        r"\bfraud(s|ulent)? (company|site|people)\b",
-        r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
-        r"(police|consumer (court|forum|helpline)|cyber)\b",
-        r"\blegal (action|notice)\b",
-        r"\bmy lawyer\b",
-        r"\btake you to court\b",
-        r"\bconsumer (court|forum)\b",
+        *_ESCALATION,
         r"\b(post|put|daal\w*|viral|expose)\b.{0,25}\bsocial media\b",
         r"\bsocial media\b.{0,25}\bdaal\w*",
         r"\breport (you|your company|your site) to\b",
         r"\bworst service\b",
         r"\bfake company\b",
         r"\bunprofessional\b",
-        r"dhokha|dhokebaaz|धोखा|वकील",
+    )
+)
+
+# The strict subset that alone forces a human case even when the LLM did not hand off. Leaves
+# out the softer phrases ("social media", "unprofessional", "worst service", "fake") that also
+# show up in benign messages; those still mark an LLM-triggered case urgent via categorize_case.
+_STRONG_THREAT_PATTERNS = tuple(
+    re.compile(p)
+    for p in (
+        r"\b(this|you( people)?|your (company|site|website|store))\s+(is|are)\s+(a\s+)?"
+        r"(scams?|frauds?)\b",
+        *_ESCALATION,
     )
 )
 _DAMAGED = ("damaged", "damage", "broken", "torn", "defective", "wrong item", "wrong product",
@@ -64,6 +81,13 @@ def _is_threat(normalized: str) -> bool:
 
 def is_threat_language(text: str) -> bool:
     return _is_threat(_norm(text))
+
+
+def is_strong_threat_language(text: str) -> bool:
+    """Legal/police/court escalation, a direct scam/fraud/cheating accusation, or the Hindi
+    terms -- precise enough to open a case on its own, unlike the broad ``is_threat_language``."""
+    normalized = _norm(text)
+    return any(p.search(normalized) for p in _STRONG_THREAT_PATTERNS)
 
 
 def categorize_case(text: str) -> CaseCategory:

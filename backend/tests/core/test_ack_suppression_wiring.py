@@ -1,6 +1,5 @@
-# ruff: noqa: F811  (the imported `h` fixture is re-declared as a test parameter)
 from app.core import conversation as conv
-from tests.core.harness import PHONE, Harness, event, h  # noqa: F401  (h is a fixture)
+from tests.core.harness import PHONE, Harness, event
 
 
 async def test_pure_acknowledgement_gets_no_reply_and_no_agent_call(h: Harness) -> None:

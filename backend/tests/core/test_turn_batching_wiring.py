@@ -1,4 +1,3 @@
-# ruff: noqa: F811  (the imported `h` fixture is re-declared as a test parameter)
 """run_turn-level burst batching: concurrent invocations, follow-up rounds, lease release on
 failure/timeout, and the unchanged gates (off / paused / handoff / kill switch)."""
 
@@ -14,7 +13,7 @@ from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
 from app.core import turn_batching as tb
 from app.deps import Container
-from tests.core.harness import PHONE, Harness, event, h  # noqa: F401  (h is a fixture)
+from tests.core.harness import PHONE, Harness, event
 
 
 async def _count(c: Container, kind: str) -> int:

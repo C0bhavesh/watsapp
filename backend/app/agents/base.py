@@ -51,19 +51,23 @@ VIP_HINT = (
 DEFAULT_REVEAL_FIELDS: tuple[str, ...] = ("order_number", "email", "status", "items", "tracking")
 
 # The reply contract each specialist appends to its own system prompt. ``handoff`` is the ONLY
-# thing that actually pauses the AI and brings a human into the chat (core/conversation.py) --
-# an agent whose prompt tells the model to "offer to connect the customer with the team" but
-# never asks for this field makes a promise the code structurally cannot keep. customer_support
-# states its own stricter one-attempt policy and keeps its own wording. policy also carries a
+# thing that actually opens a support case and brings a human into the chat
+# (core/conversation.py) -- an agent whose prompt tells the model to "offer to connect the
+# customer with the team" but never asks for this field makes a promise the code structurally
+# cannot keep. customer_support states its own stricter one-attempt policy and keeps its own
+# wording. policy also carries a
 # local override for one case: because this contract is appended AFTER its instructions, an
 # uncovered-FAQ reply (which points the customer to a contact email) would otherwise match the
-# "genuinely cannot answer or resolve their request" trigger below and re-arm the 24h pause -- so
+# "genuinely cannot answer or resolve their request" trigger below and open a support case -- so
 # policy explicitly marks that email reply as answering the customer, keeping handoff false.
 # (Note: PERSONALITY above carries its own separately-worded "no useful answer at all" handoff
 # trigger; it is conceptually related but not part of this contract-vs-policy reconciliation.)
-HANDOFF_JSON_CONTRACT = """Only offer to connect the customer with the team in two cases: the \
-customer explicitly asks to speak with a human, person, agent, or team member, OR you genuinely \
-cannot answer or resolve their request with what you know. In those two cases -- and only those \
+HANDOFF_JSON_CONTRACT = """Only offer to connect the customer with the team in these cases: the \
+customer explicitly asks to speak with a human, person, agent, or team member; OR the customer \
+reports a damaged, defective or wrong item they received; OR a refund or payment dispute; OR a \
+parcel the courier failed to deliver, pick up or return (for example after a reship); OR the \
+customer is angry, abusive, or threatens to post publicly or take legal action; OR you genuinely \
+cannot answer or resolve their request with what you know. In those cases -- and only those \
 -- tell the customer you are connecting them with the team AND set "handoff" to true; that \
 promise and this flag must always go together, because the flag is what actually brings a \
 teammate into this chat. Do NOT offer to connect them, and do NOT set "handoff" to true, merely \
@@ -72,6 +76,18 @@ false on every reply you handle yourself.
 
 Respond with STRICT JSON only, no other text:
 {"reply": "<your reply to the customer>", "handoff": <true or false>}"""
+
+# Appended to the shared preamble while the conversation has an open support case
+# (core/conversation.py sets AgentContext.open_case), so the AI keeps answering factual
+# questions but routes the complaint itself back to the human handling the case.
+CASE_HINT = (
+    "A support case is already open for this customer: a human teammate is handling their "
+    "complaint and will reply here within 48 hours. Answer factual questions (order tracking, "
+    "policies, products, cancellation reason) normally and keep 'handoff' false for them. If the "
+    "customer raises or continues the complaint itself, or asks for a refund, replacement or "
+    "compensation, do not promise or decide anything: set 'handoff' to true and keep the reply "
+    "to one short sentence."
+)
 
 
 @dataclass(frozen=True)
@@ -109,6 +125,8 @@ class AgentContext:
     exchange_requests: list[ExchangeRequest] = field(default_factory=list)
     # Authoritative cancellation-reason lines built from our own records (order_tracking only).
     cancel_notes: str | None = None
+    # True while the conversation has an open support case: personality_for then adds CASE_HINT.
+    open_case: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,7 +141,8 @@ def personality_for(context: AgentContext) -> str:
     PERSONALITY first (the guardrails live there so an admin-panel knowledge edit can never
     remove them), then the owner-editable ``brand_voice`` knowledge -- without this the seed
     was loaded every turn and silently ignored, so editing brand voice in the admin panel
-    changed nothing -- then the returning-customer hint when the customer is a VIP.
+    changed nothing -- then the returning-customer hint when the customer is a VIP, then the
+    open-case hint while a human is handling a support case for this conversation.
     """
     parts = [PERSONALITY]
     brand_voice = context.knowledge.get("brand_voice", "").strip()
@@ -134,6 +153,8 @@ def personality_for(context: AgentContext) -> str:
         )
     if context.is_vip:
         parts.append(VIP_HINT)
+    if context.open_case:
+        parts.append(CASE_HINT)
     return "\n\n".join(parts)
 
 

@@ -1,6 +1,7 @@
 from typing import Any
 
 from app.agents.base import (
+    CASE_HINT,
     HANDOFF_JSON_CONTRACT,
     PERSONALITY,
     VIP_HINT,
@@ -73,9 +74,10 @@ def test_personality_narrows_handoff_offer_to_genuine_inability() -> None:
     assert "if you don't know something" not in lowered
 
 
-def test_handoff_contract_names_the_two_owner_specified_triggers() -> None:
-    """The contract must only license the handoff promise (and the coupled flag) for an explicit
-    human request or a genuine inability to answer -- never for a single missing detail."""
+def test_handoff_contract_names_the_owner_specified_triggers() -> None:
+    """The contract must only license the handoff promise (and the coupled flag) for its listed
+    cases (an explicit human request, a genuine inability to answer, and the always-human
+    complaint situations) -- never for a single missing detail."""
     lowered = HANDOFF_JSON_CONTRACT.lower()
     # The coupling the docstring above the constant deliberately preserves.
     assert '"handoff" to true' in lowered
@@ -103,6 +105,23 @@ def test_personality_for_adds_a_returning_customer_hint_only_for_vip() -> None:
     assert VIP_HINT not in personality_for(_context(is_vip=False))
     # The hint informs tone only -- it must never invite the model to quote the numbers.
     assert "unless they explicitly ask" in VIP_HINT
+
+
+def test_personality_adds_the_case_hint_only_when_a_case_is_open() -> None:
+    open_ctx = _context(open_case=True)
+    closed_ctx = _context(open_case=False)
+    assert "support case is already open" in personality_for(open_ctx)
+    assert CASE_HINT in personality_for(open_ctx)
+    assert "support case is already open" not in personality_for(closed_ctx)
+
+
+def test_agent_context_has_no_open_case_by_default() -> None:
+    assert _context().open_case is False
+
+
+def test_handoff_contract_lists_the_always_human_situations() -> None:
+    for phrase in ("damaged", "refund", "courier", "legal action"):
+        assert phrase in HANDOFF_JSON_CONTRACT
 
 
 def test_extract_json_blob_direct() -> None:

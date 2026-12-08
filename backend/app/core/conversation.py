@@ -35,6 +35,7 @@ from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText
 from app.channels.whatsapp_sender import WhatsAppSendError, send_text, send_typing_indicator
+from app.core.ack_detector import is_pure_acknowledgement
 from app.core.exchange_models import ExchangeRequest
 from app.core.health import (
     KIND_SLOW_TURN,
@@ -384,6 +385,21 @@ async def _answer_batch(
     batch_event = replace(event, text=batch.text)
     async with timed("load_history"):
         history = await history_for(c.conversations, conversation_id, exclude_ids=batch.ids)
+    last_assistant = history[-1].content if history and history[-1].role == "assistant" else None
+    if is_pure_acknowledgement(batch.text, last_assistant):
+        # "ok" / "hm" / a thumbs-up: stored, marked answered, never replied to and never sent to
+        # the LLM. Marked BEFORE returning True, per the coordinator's contract.
+        try:
+            await c.conversations.mark_answered(batch.ids)
+        except Exception as exc:
+            logger.warning(
+                "ack batch not marked answered: conversation=%s type=%s",
+                conversation_id, type(exc).__name__,
+            )
+            await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
+            raise _BatchMarkFailedError from exc
+        logger.info("pure acknowledgement not answered: conversation %s", conversation_id)
+        return True
 
     # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so it
     # stays unconditional and every agent's prompt can use it. count_orders (ingest) and

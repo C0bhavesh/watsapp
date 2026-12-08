@@ -56,6 +56,12 @@ async def h(master_key: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[H
         return SendResult(ok=True, status_code=200, wamid=f"wamid.out.{len(harness.sent)}",
                           error=None)
 
+    async def fake_send_ops_alert(
+        http: object, cfg: object, to: str, text: str, timeout: float = 10.0
+    ) -> SendResult:
+        harness.ops_alerts.append((to, text))
+        return SendResult(ok=True, status_code=200, wamid="wamid.ops", error=None)
+
     async def fake_typing(http: object, cfg: object, message_id: str, timeout: float = 3.0) -> None:
         harness.typing.append(message_id)
 
@@ -63,6 +69,7 @@ async def h(master_key: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[H
     monkeypatch.setattr(conv.KnowledgeLoader, "assemble_all", fake_assemble)
     monkeypatch.setattr(conv, "_run_agent", fake_run_agent)
     monkeypatch.setattr(conv, "send_text", fake_send_text)
+    monkeypatch.setattr(conv, "send_ops_alert", fake_send_ops_alert)
     monkeypatch.setattr(conv, "send_typing_indicator", fake_typing)
     yield harness
     reset_container()

@@ -453,11 +453,12 @@ async def _answer_batch(
     # the case only after the reply is persisted below. The broad threat detector only affects
     # urgency (categorize_case inside decide_complaint), never whether a case opens.
     handoff = handoff or is_strong_threat_language(batch.text)
-    decision = (
-        decide_complaint(existing_case, now, controls.default_language, batch.text)
-        if handoff
-        else None
-    )
+    decision: ComplaintDecision | None = None
+    if handoff:
+        # Re-read: the admin may have resolved the case during the LLM call, and a resolved case
+        # must not swallow this complaint as a quiet burst follow-up.
+        existing_case = await _open_case_or_none(c, conversation_id)
+        decision = decide_complaint(existing_case, now, controls.default_language, batch.text)
 
     # Kill-switch freshness: controls may have changed during the 3-8 s debounce or the LLM call
     # above, so re-read them right before anything is persisted or sent. "off" mid-turn behaves
@@ -475,7 +476,11 @@ async def _answer_batch(
     will_send = _will_send(controls, phone)
     case_phone = phone or event.wa_id
 
-    if decision is not None and decision.kind == "quiet":
+    # Cases are only opened/updated for customers who actually get the reply: a shadow or
+    # not-allowlisted customer was never told anything, so a case (and its owner reminders)
+    # would be a phantom. Their draft still persists the fixed ack below for review; a quiet
+    # follow-up just persists the agent's draft like any other shadow turn.
+    if will_send and decision is not None and decision.kind == "quiet":
         # The rest of a complaint burst right after the ack: no extra reply and no assistant row,
         # but the batch is answered and the case records that the customer is still waiting.
         try:
@@ -522,7 +527,7 @@ async def _answer_batch(
     outcome_case: SupportCase | None = None
     newly_opened = False
     fell_back = False
-    if decision is not None:
+    if will_send and decision is not None:
         await c.conversations.mark_handoff_attempted(conversation_id, now)
         recorded = await _record_complaint(
             c, decision, existing_case, conversation_id, case_phone, now
@@ -532,11 +537,11 @@ async def _answer_batch(
             await c.conversations.pause_until(conversation_id, now + HANDOFF_PAUSE_WINDOW)
         else:
             outcome_case, newly_opened = recorded
-    elif existing_case is not None:
+    elif will_send and existing_case is not None:
         await _touch_case(c, existing_case, now)
 
     # `will_send` comes from the freshly re-read controls above (shadow / not-allowlisted never
-    # send). persist + case recording above still run for a shadow turn.
+    # send). persist still runs for a shadow turn; case recording does not.
     if not will_send:
         return True
 

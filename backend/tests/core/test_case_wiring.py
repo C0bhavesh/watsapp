@@ -14,6 +14,7 @@ from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
 from app.core.case_alerts import fallback_alert_text
 from app.core.case_models import SupportCase
+from app.deps import Container
 from app.store.memory import InMemoryCaseStore
 from tests.core.harness import PHONE, Harness, event
 
@@ -21,19 +22,23 @@ OWNER = "+919925491610"
 
 
 @pytest.fixture
-async def ops(h: Harness, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Record every owner ops alert and configure the owner alert number."""
-    alerts: list[tuple[str, str]] = []
-
-    async def fake_send_ops_alert(
-        http: object, cfg: object, to: str, text: str, timeout: float = 10.0
-    ) -> SendResult:
-        alerts.append((to, text))
-        return SendResult(ok=True, status_code=200, wamid="wamid.ops", error=None)
-
-    monkeypatch.setattr(conv, "send_ops_alert", fake_send_ops_alert)
+async def ops(h: Harness) -> list[tuple[str, str]]:
+    """Configure the owner alert number; the shared `h` fixture records every ops alert."""
     await save_controls(h.c.config, AdminControls(send_mode="live", owner_alert_number=OWNER))
-    return alerts
+    return h.ops_alerts
+
+
+@pytest.fixture
+def events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    seen: list[tuple[str, str]] = []
+    real = conv.record_event
+
+    async def spy(c: Container, kind: str, detail: str = "", severity: str = "error") -> None:
+        seen.append((kind, detail))
+        await real(c, kind, detail, severity)
+
+    monkeypatch.setattr(conv, "record_event", spy)
+    return seen
 
 
 def _store(h: Harness) -> InMemoryCaseStore:
@@ -235,18 +240,22 @@ async def test_kill_switch_off_mid_turn_opens_no_case_and_sends_no_alert(
 
 
 async def test_failed_owner_alert_releases_the_claim(
-    h: Harness, monkeypatch: pytest.MonkeyPatch
+    h: Harness, monkeypatch: pytest.MonkeyPatch, events: list[tuple[str, str]]
 ) -> None:
     await save_controls(h.c.config, AdminControls(send_mode="live", owner_alert_number=OWNER))
+    attempts: list[str] = []
 
     async def failing_ops(
         http: object, cfg: object, to: str, text: str, timeout: float = 10.0
     ) -> SendResult:
+        attempts.append(to)
         return SendResult(ok=False, status_code=500, wamid=None, error="boom")
 
     monkeypatch.setattr(conv, "send_ops_alert", failing_ops)
     case = await _open_case(h)
     assert h.sent == [copy_for("case_opened", "en")]
+    assert attempts == [OWNER]
+    assert ("turn_fallback", "owner_alert_failed") in events
     assert case.alert_sent_at is None
 
 
@@ -276,16 +285,103 @@ async def test_missing_owner_number_sends_no_alert_and_claims_nothing(
     assert case.alert_sent_at is None
 
 
-async def test_shadow_mode_opens_the_case_but_sends_no_ack_or_alert(
+async def test_shadow_mode_opens_no_case_and_sends_no_ack_or_alert(
     h: Harness, ops: list[tuple[str, str]]
 ) -> None:
     await save_controls(h.c.config, AdminControls(send_mode="shadow", owner_alert_number=OWNER))
     h.replies = [AgentReply("x", handoff=True)]
     await conv.run_turn(h.c, event("I received a damaged kurta", "wamid.a"))
-    case = await h.c.cases.get_open(await h.conversation_id())
-    assert case is not None and case.category == "damaged"
+    cid = await h.conversation_id()
+    assert await h.c.cases.get_open(cid) is None
+    assert await h.c.conversations.get_paused_until(cid) is None
+    assert await h.c.conversations.get_handoff_attempted_at(cid) is None
     assert h.sent == []
     assert ops == []
+    # The shadow draft still shows what the live bot would have said: the fixed ack.
+    thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
+    assert thread[-1].content == copy_for("case_opened", "en")
+    assert await h.unanswered() == []
+
+
+async def test_allowlist_mode_non_allowlisted_customer_opens_no_case_or_alert(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await save_controls(
+        h.c.config,
+        AdminControls(
+            send_mode="allowlist", allowlist_phones=["+918000000000"], owner_alert_number=OWNER
+        ),
+    )
+    h.replies = [AgentReply("x", handoff=True)]
+    await conv.run_turn(h.c, event("I want a refund", "wamid.a"))
+    assert await h.c.cases.get_open(await h.conversation_id()) is None
+    assert h.sent == []
+    assert ops == []
+
+
+async def test_shadow_mode_complaint_on_an_open_case_is_persisted_not_swallowed(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    case = await _open_case(h)
+    await save_controls(h.c.config, AdminControls(send_mode="shadow", owner_alert_number=OWNER))
+    h.replies = [AgentReply("draft reply", handoff=True)]
+    await conv.run_turn(h.c, event("still nothing!!", "wamid.b"))
+    assert await h.unanswered() == []
+    thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
+    assert thread[-1].content == "draft reply"
+    unchanged = await h.c.cases.get_open(await h.conversation_id())
+    assert unchanged == case
+
+
+async def test_quiet_path_mark_failure_records_batch_mark_failed(
+    h: Harness,
+    ops: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[tuple[str, str]],
+) -> None:
+    await _open_case(h)
+
+    async def failing_mark(ids: list[int]) -> None:
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(h.c.conversations, "mark_answered", failing_mark)
+    h.replies = [AgentReply("x", handoff=True)]
+    await conv.run_turn(h.c, event("still no parcel!!", "wamid.b"))
+    assert ("turn_fallback", "batch_mark_failed") in events
+    assert ("turn_fallback", "turn_exception") not in events
+    assert h.sent == [copy_for("case_opened", "en")]
+    assert await h.unanswered() == ["still no parcel!!"]
+
+
+async def test_claim_failure_still_sends_the_owner_alert(
+    h: Harness, ops: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing_claim(*a: object, **k: object) -> bool:
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(h.c.cases, "claim_notification", failing_claim)
+    await _open_case(h)
+    assert len(ops) == 1
+    assert ops[0][1].startswith("New customer case")
+
+
+async def test_case_resolved_during_the_llm_call_opens_a_fresh_case_with_the_full_ack(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    first = await _open_case(h)
+    cid = await h.conversation_id()
+
+    async def resolve_meanwhile(n: int) -> None:
+        if n == 2:
+            await h.c.cases.resolve(first.id, datetime.now(UTC), "admin")
+
+    h.on_agent = resolve_meanwhile
+    h.replies = [AgentReply("x", handoff=True)]
+    await conv.run_turn(h.c, event("it is damaged too", "wamid.b"))
+    fresh = await h.c.cases.get_open(cid)
+    assert fresh is not None and fresh.id != first.id
+    assert h.sent == [copy_for("case_opened", "en"), copy_for("case_opened", "en")]
+    assert len(ops) == 2
 
 
 async def _wa_cfg(h: Harness) -> conv.WhatsAppConfig:

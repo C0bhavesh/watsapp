@@ -39,6 +39,8 @@ class _YieldingTime:
 class Harness:
     c: Container
     sent: list[str] = field(default_factory=list)
+    # (to, text) of every owner ops alert; conftest stubs conv.send_ops_alert into this list.
+    ops_alerts: list[tuple[str, str]] = field(default_factory=list)
     typing: list[str] = field(default_factory=list)
     contexts: list[AgentContext] = field(default_factory=list)
     replies: list[AgentReply] = field(default_factory=list)

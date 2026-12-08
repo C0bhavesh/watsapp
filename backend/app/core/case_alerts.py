@@ -1,0 +1,67 @@
+"""Pure owner-alert text and reminder schedule for support cases.
+
+Texts go through ``send_ops_alert`` (approved ``ops_alert_v2`` UTILITY template, one body variable):
+single line, plain text, no emojis, no customer message content, only category + phone + wait.
+"""
+
+from datetime import datetime, timedelta
+
+from app.core.case_models import NotifyKind, SupportCase
+
+PROMISE_HOURS = 48
+
+_CATEGORY_LABEL = {
+    "damaged": "damaged or wrong item",
+    "refund": "refund or payment issue",
+    "angry": "angry or threat language",
+    "courier": "courier failure",
+    "person_requested": "customer asked for a person",
+    "other": "needs a human",
+    "manual": "manual follow-up",
+}
+_NORMAL_SCHEDULE: tuple[tuple[NotifyKind, timedelta], ...] = (
+    ("4h", timedelta(hours=4)),
+    ("36h", timedelta(hours=36)),
+)
+_URGENT_SCHEDULE: tuple[tuple[NotifyKind, timedelta], ...] = (
+    ("1h", timedelta(hours=1)),
+    ("4h", timedelta(hours=4)),
+    ("36h", timedelta(hours=36)),
+)
+
+
+def _prefix(case: SupportCase) -> str:
+    return "URGENT: " if case.urgency == "urgent" else ""
+
+
+def open_alert_text(case: SupportCase) -> str:
+    return (
+        f"{_prefix(case)}New customer case ({_CATEGORY_LABEL[case.category]}) from "
+        f"{case.phone_e164}. Please answer them in the admin chat panel; the customer was "
+        f"promised a reply within {PROMISE_HOURS} hours."
+    )
+
+
+def reminder_text(case: SupportCase, kind: NotifyKind, now: datetime) -> str:
+    return (
+        f"{_prefix(case)}Reminder ({kind}): the case from {case.phone_e164} "
+        f"({_CATEGORY_LABEL[case.category]}) is still waiting for a human reply. "
+        f"The customer was promised a reply within {PROMISE_HOURS} hours."
+    )
+
+
+def fallback_alert_text(phone: str) -> str:
+    return (
+        f"A customer ({phone}) needs a human reply. Case tracking is unavailable, so the AI "
+        f"is paused for this chat for 24 hours. Please answer them in the admin chat panel."
+    )
+
+
+def due_notifications(case: SupportCase, now: datetime) -> list[NotifyKind]:
+    """Reminder kinds that are due and not yet sent, in order. Empty once a human replied."""
+    if case.status != "open" or case.awaiting_human_since is None:
+        return []
+    waited = now - case.awaiting_human_since
+    schedule = _URGENT_SCHEDULE if case.urgency == "urgent" else _NORMAL_SCHEDULE
+    sent = {"1h": case.reminder_1h_at, "4h": case.reminder_4h_at, "36h": case.reminder_36h_at}
+    return [kind for kind, after in schedule if waited >= after and sent[kind] is None]

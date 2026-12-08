@@ -12,6 +12,18 @@ from app.core.case_triage import categorize_case, is_threat_language
         "this is a scam, you cheated me",
         "Legal action will be taken",
         "dhokha kiya aapne",
+        "I will put this on social media",
+        "you people are frauds",
+        "I'll call the police",
+        "you cheated me",
+        "consumer court",
+        "worst service ever",
+        "social-media pe daalunga",
+        "Social  Media pe daalunga",
+        "I will report you to the authorities",
+        "this is fraud",
+        "fraudulent company",
+        "I will take you to court",
     ],
 )
 def test_threat_language_detected(text: str) -> None:
@@ -42,3 +54,30 @@ def test_normal_messages_are_not_threats(text: str) -> None:
 )
 def test_categorize_case(text: str, category: str) -> None:
     assert categorize_case(text) == category
+
+
+_BENIGN = [
+    "is cash on delivery fraud free?",
+    "police station pincode?",
+    "cheat code for size chart",
+    "scam alert on my bank card about another site",
+    "can I share your page on social media",
+    "do you have a lawyer-style blazer",
+    "not a scam right? is it legit",
+    "kya ye fraud hai",
+    "is the website fraud?",
+    "report your site bug",
+    "cheaters",
+    "our management team",
+]
+
+
+@pytest.mark.parametrize("text", _BENIGN)
+def test_benign_messages_are_not_threats(text: str) -> None:
+    assert is_threat_language(text) is False
+    assert categorize_case(text) != "angry"
+
+
+def test_word_boundary_in_category_lists() -> None:
+    assert categorize_case("our management team") == "other"
+    assert categorize_case("connect me to an agent") == "person_requested"

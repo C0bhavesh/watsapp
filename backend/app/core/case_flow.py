@@ -11,7 +11,7 @@ from typing import Literal
 
 from app.channels.copy import copy_for
 from app.core.case_models import CaseCategory, CaseUrgency, SupportCase
-from app.core.case_triage import categorize_case, is_threat_language
+from app.core.case_triage import categorize_case
 
 REACK_AFTER = timedelta(hours=6)
 
@@ -29,9 +29,7 @@ def decide_complaint(
 ) -> ComplaintDecision:
     if existing is None:
         category = categorize_case(text)
-        urgency: CaseUrgency = (
-            "urgent" if category == "angry" or is_threat_language(text) else "normal"
-        )
+        urgency: CaseUrgency = "urgent" if category == "angry" else "normal"
         return ComplaintDecision("open", copy_for("case_opened", language), category, urgency)
     if existing.last_ack_at is None or now - existing.last_ack_at >= REACK_AFTER:
         return ComplaintDecision(

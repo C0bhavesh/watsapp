@@ -5,14 +5,33 @@ labels the case and flags threat/abuse language so it can be marked URGENT. Cons
 lists: a miss falls back to category "other", never to a wrong specific label.
 """
 
+import re
 import unicodedata
 
 from app.core.case_models import CaseCategory
 
-_THREAT_PHRASES = (
-    "social media", "consumer court", "consumer forum", "legal action", "lawyer", "police",
-    "cheat", "scam", "fraud", "fake company", "unprofessional", "worst service", "report you",
-    "dhokha", "dhokebaaz", "धोखा", "वकील",
+_THREAT_PATTERNS = tuple(
+    re.compile(p)
+    for p in (
+        r"\b(this|you( people)?|your (company|site|website|store))\s+(is|are)?\s*(a\s+)?"
+        r"(scams?|frauds?|fakes?)\b",
+        r"\byou( people)? (cheated|are cheating|have cheated)\b",
+        r"\bcheat(ed|ing)?\b.{0,10}\b(me|us|customers)\b",
+        r"\bfraud(s|ulent)? (company|site|people)\b",
+        r"\b(call|calling|going to|complain\w* to|inform\w*|file .{0,15}with)\s+(the\s+)?"
+        r"(police|consumer (court|forum|helpline)|cyber)\b",
+        r"\blegal (action|notice)\b",
+        r"\bmy lawyer\b",
+        r"\btake you to court\b",
+        r"\bconsumer (court|forum)\b",
+        r"\b(post|put|daal\w*|viral|expose)\b.{0,25}\bsocial media\b",
+        r"\bsocial media\b.{0,25}\bdaal\w*",
+        r"\breport (you|your company|your site) to\b",
+        r"\bworst service\b",
+        r"\bfake company\b",
+        r"\bunprofessional\b",
+        r"dhokha|dhokebaaz|धोखा|वकील",
+    )
 )
 _DAMAGED = ("damaged", "damage", "broken", "torn", "defective", "wrong item", "wrong product",
             "stained", "kharab", "faata", "फटा", "खराब")
@@ -22,23 +41,34 @@ _COURIER = ("courier", "not picked", "pickup", "pick up", "lost", "rto", "return
             "returned to sender", "reship", "stuck", "not delivered", "parcel")
 _PERSON = ("human", "real person", "talk to someone", "speak to someone", "agent", "customer care",
            "insaan", "manager")
+_WORD_BOUNDED = frozenset({"agent", "human", "lost", "rto", "stuck", "pickup"})
 
 
 def _norm(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).lower()
+    return re.sub(r"[\s\-_]+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
 
 
 def _has(text: str, phrases: tuple[str, ...]) -> bool:
-    return any(p in text for p in phrases)
+    for p in phrases:
+        if p in _WORD_BOUNDED:
+            if re.search(rf"\b{re.escape(p)}\b", text):
+                return True
+        elif p in text:
+            return True
+    return False
+
+
+def _is_threat(normalized: str) -> bool:
+    return any(p.search(normalized) for p in _THREAT_PATTERNS)
 
 
 def is_threat_language(text: str) -> bool:
-    return _has(_norm(text), _THREAT_PHRASES)
+    return _is_threat(_norm(text))
 
 
 def categorize_case(text: str) -> CaseCategory:
     t = _norm(text)
-    if _has(t, _THREAT_PHRASES):
+    if _is_threat(t):
         return "angry"
     if _has(t, _DAMAGED):
         return "damaged"

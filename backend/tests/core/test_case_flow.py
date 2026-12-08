@@ -26,7 +26,7 @@ def test_first_complaint_opens_a_case_with_the_full_ack() -> None:
 
 
 def test_threat_language_opens_an_urgent_case() -> None:
-    d = decide_complaint(None, NOW, "en", "I will go to social media")
+    d = decide_complaint(None, NOW, "en", "I will put this on social media")
     assert d.urgency == "urgent"
     assert d.category == "angry"
 

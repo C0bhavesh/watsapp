@@ -166,7 +166,10 @@ async def test_purge_older_than_deletes_an_aged_conversation_with_its_case(
     assert case_left is None and conv_left is None
 
 
-async def test_purge_older_than_deletes_only_aged_rows(pool: LazyPool) -> None:
+async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
+    pool: LazyPool,
+) -> None:
+    # Client Q15 (2026-08-06): order_mappings / outbound_messages are kept indefinitely.
     store = PostgresIngestStore(pool)
     old_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     new_gid = f"gid://shopify/Order/{uuid.uuid4()}"
@@ -177,20 +180,54 @@ async def test_purge_older_than_deletes_only_aged_rows(pool: LazyPool) -> None:
             email="a@b.c", language="en", financial_status_at_create="PENDING", is_cod=True,
         )
         await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", m, None)
-    # Backdate one row well past the cutoff.
+
+    convs = PostgresConversationStore(pool)
+    cases = PostgresCaseStore(pool)
+    old_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    new_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    old_conv = await convs.get_or_create(old_phone)
+    new_conv = await convs.get_or_create(new_phone)
+    await cases.open_case(old_conv, old_phone, "courier", "normal", datetime.now(UTC))
+    await cases.open_case(new_conv, new_phone, "courier", "normal", datetime.now(UTC))
     async with pool.acquire() as conn:
+        for cid in (old_conv, new_conv):
+            await conn.execute(
+                "INSERT INTO messages (conversation_id, role, content, answered) "
+                "VALUES ($1, 'user', 'hi', true)",
+                cid,
+            )
         await conn.execute(
             "UPDATE order_mappings SET created_at = $1 WHERE order_gid = $2",
             datetime.now(UTC) - timedelta(days=400), old_gid,
         )
+        await conn.execute(
+            "UPDATE conversations SET last_active_at = $1 WHERE id = $2",
+            datetime.now(UTC) - timedelta(days=400), old_conv,
+        )
 
     result = await store.purge_older_than(datetime.now(UTC) - timedelta(days=365))
 
-    assert result.order_mappings >= 1
+    assert result.order_mappings == 0
+    assert result.outbound_messages == 0
+    assert result.conversations >= 1
+    assert result.messages >= 1
     async with pool.acquire() as conn:
-        gone = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", old_gid)
-        kept = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", new_gid)
-    assert gone is None and kept == 1
+        old_map = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", old_gid)
+        new_map = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", new_gid)
+        old_c = await conn.fetchval("SELECT 1 FROM conversations WHERE id = $1", old_conv)
+        old_m = await conn.fetchval(
+            "SELECT 1 FROM messages WHERE conversation_id = $1", old_conv
+        )
+        old_case = await conn.fetchval(
+            "SELECT 1 FROM support_cases WHERE conversation_id = $1", old_conv
+        )
+        new_c = await conn.fetchval("SELECT 1 FROM conversations WHERE id = $1", new_conv)
+        new_case = await conn.fetchval(
+            "SELECT 1 FROM support_cases WHERE conversation_id = $1", new_conv
+        )
+    assert old_map == 1 and new_map == 1
+    assert old_c is None and old_m is None and old_case is None
+    assert new_c == 1 and new_case == 1
 
 
 # --- pending_delivery_confirmations + fulfillment shipment_status (RTO-aware delivery) ---

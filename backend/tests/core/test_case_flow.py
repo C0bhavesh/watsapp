@@ -65,6 +65,23 @@ async def test_apply_complaint_open_path_creates_and_acks() -> None:
     assert got is not None and got.id == case.id and got.last_ack_at == NOW
 
 
+async def test_apply_complaint_open_on_an_already_open_case_rearms_awaiting() -> None:
+    """An 'open' decision can land on an existing case (e.g. after a get_open blip): the
+    complaint must still re-arm awaiting_human_since (and so the reminders)."""
+    store = InMemoryCaseStore()
+    case, _ = await store.open_case(7, "+919821078882", "courier", "normal", NOW)
+    await store.record_human_reply(7, "+919821078882", NOW + timedelta(hours=1))
+    later = NOW + timedelta(hours=2)
+    d = decide_complaint(None, later, "en", "the parcel is still lost")
+    got_case, created = await apply_complaint(store, d, None, 7, "+919821078882", later)
+    assert created is False and got_case.id == case.id
+    got = await store.get_open(7)
+    assert got is not None
+    assert got.awaiting_human_since == later
+    assert got.last_customer_msg_at == later
+    assert got.last_ack_at == later
+
+
 async def test_apply_complaint_quiet_restarts_awaiting_without_reack() -> None:
     store = InMemoryCaseStore()
     case, _ = await store.open_case(7, "+919821078882", "courier", "normal", NOW)

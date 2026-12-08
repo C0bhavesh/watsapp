@@ -62,6 +62,10 @@ async def apply_complaint(
         case, created = await cases.open_case(
             conversation_id, phone_e164, decision.category, decision.urgency, now
         )
+        if not created:
+            # The case was already open (a stale or failed lookup): this is still a complaint, so
+            # re-arm awaiting_human_since and the reminders exactly as a follow-up would.
+            await cases.touch_customer(case.id, now, complaint=True)
         await cases.mark_acked(case.id, now)
         return case, created
     if existing is None:

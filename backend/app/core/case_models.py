@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 CaseCategory = Literal[
-    "damaged", "refund", "angry", "courier", "person_requested", "other", "manual"
+    "damaged", "wrong_item", "refund", "angry", "courier", "person_requested", "other", "manual"
 ]
 CaseUrgency = Literal["normal", "urgent"]
 CaseStatus = Literal["open", "resolved"]

@@ -7,11 +7,13 @@ single line, plain text, no emojis, no customer message content, only category +
 from datetime import datetime, timedelta
 
 from app.core.case_models import NotifyKind, SupportCase
+from app.core.intake_models import ComplaintIntake
 
 PROMISE_HOURS = 48
 
 _CATEGORY_LABEL = {
-    "damaged": "damaged or wrong item",
+    "damaged": "damaged or defective item",
+    "wrong_item": "wrong item received",
     "refund": "refund or payment issue",
     "angry": "angry or threat language",
     "courier": "courier failure",
@@ -65,3 +67,44 @@ def due_notifications(case: SupportCase, now: datetime) -> list[NotifyKind]:
     schedule = _URGENT_SCHEDULE if case.urgency == "urgent" else _NORMAL_SCHEDULE
     sent = {"1h": case.reminder_1h_at, "4h": case.reminder_4h_at, "36h": case.reminder_36h_at}
     return [kind for kind, after in schedule if waited >= after and sent[kind] is None]
+
+
+_HANDOVER_LABEL = {
+    "complete": "all evidence collected",
+    "customer_declined": "customer could not send everything",
+    "stalled": "customer stopped replying",
+    "escalated": "customer asked for a person",
+}
+# Owner-only template body variable: one line, no runs of spaces (Meta rejects newlines, tabs
+# and more than four consecutive spaces in a parameter), short.
+_MAX_ALERT_PRODUCT_CHARS = 60
+
+
+def _one_line(text: str | None) -> str | None:
+    if text is None:
+        return None
+    squashed = " ".join(text.split())[:_MAX_ALERT_PRODUCT_CHARS]
+    return squashed or None
+
+
+def _received(count: int) -> str:
+    return f"received ({count})" if count > 0 else "missing"
+
+
+def intake_alert_text(case: SupportCase, intake: ComplaintIntake) -> str:
+    """The ONE owner alert for a handed-over intake: what was collected and what is missing."""
+    if intake.order_name:
+        order = intake.order_name
+    elif intake.order_needed:
+        order = "missing"
+    else:
+        order = "no order linked to this number"
+    product = _one_line(intake.product_text) or "missing"
+    reason = _HANDOVER_LABEL.get(intake.handed_over_reason or "complete", "all evidence collected")
+    return (
+        f"{_prefix(case)}New customer case ({_CATEGORY_LABEL[case.category]}) from "
+        f"{case.phone_e164}. Order: {order}. Product: {product}. "
+        f"Photo: {_received(intake.photo_count)}. Video: {_received(intake.video_count)}. "
+        f"Intake: {reason}. Please answer them in the admin chat panel; the customer was "
+        f"promised a reply within {PROMISE_HOURS} hours."
+    )

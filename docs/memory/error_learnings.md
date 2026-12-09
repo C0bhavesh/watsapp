@@ -635,8 +635,8 @@
 **Correct:** `IngestStore.delete_by_phone` and `PostgresCaseStore.delete_by_phone` delete cases first with `phone_e164 = $1 OR conversation_id IN (SELECT id FROM conversations WHERE user_id = $1)`; `purge_older_than` ages cases out with their parent conversation (deleting an open case by retention age is intentional).
 **Pattern:** when a new table FKs into an erased parent, erase it by BOTH its own key and the parent's owner key, before the parent, and add a differing-phone test. The Postgres variants are unexecuted locally (need `TEST_DATABASE_URL`).
 
-## [2026-12-08] Free-text owner handoff alert vs approved template (Task 0 still open)
-**Mistake/Issue:** the old handoff alert used free-text `send_text` to the owner, which Meta rejects outside the 24h customer-service window (expected error 131047), so the owner may never have been paged (e.g. the Anita Peter chat, 2026-12-07 ~1:13 pm). Whether it ever reached the owner was NOT verified (Task 0 pending the owner: Vercel log search for `owner handoff alert failed` + ask the owner).
+## [2026-12-08] Free-text owner handoff alert vs approved template (Task 0 RESOLVED 2026-12-09)
+**Mistake/Issue:** the old handoff alert used free-text `send_text` to the owner, which Meta rejects outside the 24h customer-service window (expected error 131047), so the owner may never have been paged (e.g. the Anita Peter chat, 2026-12-07 ~1:13 pm). **Task 0 answer (owner, 2026-12-09):** the owner's WhatsApp showed only the template health alerts (`ops_alert`: outbound stuck, webhook/db errors, all clear); the last alert received was Sunday 2026-12-06 ~7:00 pm, and NO handoff alert arrived for the 2026-12-07/08 handoffs. So the free-text handoff alert never reached the owner, while template alerts to the same number do. Vercel logs were not searched.
 **Correct:** owner pages now go through `send_ops_alert` (approved UTILITY `ops_alert_v2`, valid outside the window), via `case_alerts` texts.
 **Pattern:** a business-initiated message outside the 24h window must be a template; an unmonitored failure path (log-only warning) means "alert never arrived" looks identical to "no incident".
 

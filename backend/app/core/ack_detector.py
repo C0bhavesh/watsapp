@@ -8,6 +8,7 @@ is real content and goes to the normal pipeline.
 
 import re
 import unicodedata
+from typing import Literal
 
 # Words that, on their own or combined, carry no request. Latin (en/hinglish), Devanagari, Gujarati.
 _ACK_TOKENS = frozenset(
@@ -44,6 +45,44 @@ _TOKEN_RE = re.compile(r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]+")
 # A question counts only when it is near the END of the bot's last message.
 _QUESTION_TAIL_CHARS = 120
 
+LoneEmoji = Literal["positive", "negative", "neutral"]
+# A lone emoji from this set gets one fixed "what went wrong?" reply (spec 2026-12-09, 1.5).
+NEGATIVE_EMOJI = frozenset("👎😡😠🤬😤💔😞😔😢☹🙁😒😩😫")
+# Separators allowed around a lone emoji ("👍 !").
+_EMOJI_SEPARATORS = frozenset(" \t\r\n.,!~*_-")
+
+
+def _is_emoji(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x1F000 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2B00 <= cp <= 0x2BFF
+        or unicodedata.category(ch) == "So"
+    )
+
+
+def bot_asked_question(last_assistant_text: str | None) -> bool:
+    """True when the bot's previous message ended (within its tail) with a question."""
+    return last_assistant_text is not None and "?" in last_assistant_text[-_QUESTION_TAIL_CHARS:]
+
+
+def classify_lone_emoji(text: str) -> LoneEmoji | None:
+    """Classify a message made ONLY of emoji; ``None`` for anything else.
+
+    A lone emoji never opens a case: a negative one gets one fixed question, a positive or
+    neutral one gets no reply unless it answers a bot question. Any letter, digit or "?" makes
+    the message real content (``None``) for the normal pipeline.
+    """
+    chars = [ch for ch in _normalise(text) if ch not in _EMOJI_SEPARATORS]
+    if not chars or not all(_is_emoji(ch) for ch in chars):
+        return None
+    if any(ch in NEGATIVE_EMOJI for ch in chars):
+        return "negative"
+    if all(ch in _ACK_EMOJI for ch in chars):
+        return "positive"
+    return "neutral"
+
 
 def _normalise(text: str) -> str:
     return unicodedata.normalize("NFKC", text).lower().translate(_STRIP_TABLE)
@@ -59,7 +98,7 @@ def is_pure_acknowledgement(text: str, last_assistant_text: str | None = None) -
         return False
     if "?" in text:
         return False
-    if last_assistant_text is not None and "?" in last_assistant_text[-_QUESTION_TAIL_CHARS:]:
+    if bot_asked_question(last_assistant_text):
         return False
     normalised = _normalise(text)
     saw_emoji = any(ch in _ACK_EMOJI for ch in normalised)

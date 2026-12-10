@@ -5,6 +5,7 @@ from app.agents.base import (
     extract_json_blob,
     extract_reply_text,
     model_asked_for_handoff,
+    model_complaint_kind,
     personality_for,
 )
 from app.agents.product_search import ProductSource
@@ -76,7 +77,9 @@ async def run(context: AgentContext, shopify: ProductSource) -> AgentReply:
         # A transient provider failure is not an escalation -- handing off here would pause the
         # AI for 24h on every blip. Only the model's own judgment escalates.
         return AgentReply(text=fallback)
+    data = extract_json_blob(result.text)
     return AgentReply(
         text=extract_reply_text(result.text, fallback),
-        handoff=model_asked_for_handoff(extract_json_blob(result.text)),
+        handoff=model_asked_for_handoff(data),
+        complaint_kind=model_complaint_kind(data),
     )

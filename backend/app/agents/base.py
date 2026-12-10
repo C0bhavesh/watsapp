@@ -5,6 +5,7 @@ from typing import Any
 
 from app.channels.copy import DEFAULT_LANGUAGE
 from app.core.exchange_models import ExchangeRequest
+from app.core.intake_models import ComplaintKind
 from app.providers.base import LLMProvider, Message
 from app.shopify.models import AuthorizedOrder
 
@@ -74,8 +75,13 @@ teammate into this chat. Do NOT offer to connect them, and do NOT set "handoff" 
 because one exact detail is missing from an otherwise complete, useful answer. Set "handoff" to \
 false on every reply you handle yourself.
 
+If you set "handoff" to true because the customer reports a damaged or defective item they \
+received, also set "complaint_kind" to "damaged"; if they received the wrong item, set it to \
+"wrong_item"; in every other case set "complaint_kind" to null.
+
 Respond with STRICT JSON only, no other text:
-{"reply": "<your reply to the customer>", "handoff": <true or false>}"""
+{"reply": "<your reply to the customer>", "handoff": <true or false>, \
+"complaint_kind": <"damaged", "wrong_item" or null>}"""
 
 # Appended to the shared preamble while the conversation has an open support case
 # (core/conversation.py sets AgentContext.open_case), so the AI keeps answering factual
@@ -133,6 +139,9 @@ class AgentContext:
 class AgentReply:
     text: str
     handoff: bool = False
+    # Set only for a damaged/wrong-item handoff: core/conversation.py then collects evidence
+    # (complaint intake) before paging a human. Never a mutation trigger.
+    complaint_kind: ComplaintKind | None = None
 
 
 def personality_for(context: AgentContext) -> str:
@@ -170,6 +179,21 @@ def model_asked_for_handoff(data: dict[str, object] | None) -> bool:
     if isinstance(value, bool):
         return value
     return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def model_complaint_kind(data: dict[str, object] | None) -> ComplaintKind | None:
+    """Read the model's ``complaint_kind`` strictly; anything unrecognised is None."""
+    if data is None:
+        return None
+    value = data.get("complaint_kind")
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    if normalized == "damaged":
+        return "damaged"
+    if normalized == "wrong_item":
+        return "wrong_item"
+    return None
 
 
 def _think_stripped(raw_text: str) -> str:

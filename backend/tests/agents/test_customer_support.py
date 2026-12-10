@@ -1,5 +1,6 @@
 import json
 
+from app.agents import customer_support
 from app.agents.base import AgentContext
 from app.agents.customer_support import HANDOFF_MESSAGE, run
 from app.providers.base import CompletionResult, Message, ProviderError, ProviderErrorKind
@@ -139,3 +140,36 @@ async def test_run_renders_knowledge_in_system_prompt() -> None:
     assert system_message.role == "system"
     assert faq_content in system_message.content
     assert business_content in system_message.content
+
+
+class _OneShot:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self.payload = payload
+        self.system = ""
+
+    async def complete(self, model: str, messages: list[Message], api_key: str, timeout: float,
+                       *, extra_params: dict[str, object] | None = None) -> CompletionResult:
+        self.system = messages[0].content
+        return CompletionResult(text=json.dumps(self.payload), model=model)
+
+
+def _ctx(provider: object, text: str) -> AgentContext:
+    return AgentContext(
+        wa_id="919999999999", phone_e164="+919999999999", user_text=text, history=[],
+        orders=[], is_vip=False, knowledge={}, provider=provider, model="m",  # type: ignore[arg-type]
+        api_key="k", extra_params=None,
+    )
+
+
+async def test_customer_support_returns_the_models_complaint_kind() -> None:
+    provider = _OneShot({"reply": "Sorry", "handoff": True, "complaint_kind": "damaged"})
+    reply = await customer_support.run(_ctx(provider, "my kurta arrived torn"))
+    assert reply.handoff is True
+    assert reply.complaint_kind == "damaged"
+    assert '"complaint_kind"' in provider.system
+
+
+async def test_customer_support_without_complaint_kind_returns_none() -> None:
+    provider = _OneShot({"reply": "Hi there", "handoff": False})
+    reply = await customer_support.run(_ctx(provider, "hello"))
+    assert reply.complaint_kind is None

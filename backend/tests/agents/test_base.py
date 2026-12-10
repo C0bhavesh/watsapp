@@ -1,5 +1,7 @@
 from typing import Any
 
+import pytest
+
 from app.agents.base import (
     CASE_HINT,
     HANDOFF_JSON_CONTRACT,
@@ -8,6 +10,7 @@ from app.agents.base import (
     AgentContext,
     extract_json_blob,
     extract_reply_text,
+    model_complaint_kind,
     personality_for,
 )
 from app.providers.base import CompletionResult, Message
@@ -187,3 +190,24 @@ def test_default_reveal_fields_tracks_the_admin_allowed_set() -> None:
 
     assert DEFAULT_REVEAL_FIELDS == REVEAL_ALLOWED
     assert DEFAULT_REVEAL_FIELDS == tuple(AdminControls().reveal_fields)
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (None, None),
+        ({}, None),
+        ({"complaint_kind": "damaged"}, "damaged"),
+        ({"complaint_kind": " Wrong_Item "}, "wrong_item"),
+        ({"complaint_kind": "refund"}, None),
+        ({"complaint_kind": None}, None),
+        ({"complaint_kind": True}, None),
+    ],
+)
+def test_model_complaint_kind(data: dict[str, object] | None, expected: str | None) -> None:
+    assert model_complaint_kind(data) == expected
+
+
+def test_handoff_contract_asks_for_the_complaint_kind() -> None:
+    assert '"complaint_kind"' in HANDOFF_JSON_CONTRACT
+    assert "wrong_item" in HANDOFF_JSON_CONTRACT

@@ -429,10 +429,11 @@ async def _answer_batch(
         reply_text = copy_for("error_fallback", controls.default_language)
     else:
         try:
-            reply_text, handoff = await _agent_reply(
+            agent = await _agent_reply(
                 c, batch_event, history, phone, is_vip, llm, controls,
                 case_open=existing_case is not None,
             )
+            reply_text, handoff = agent.text, agent.handoff
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
             # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
@@ -765,8 +766,8 @@ async def _agent_reply(
     controls: AdminControls,
     *,
     case_open: bool = False,
-) -> tuple[str, bool]:
-    """Classify, dispatch to the specialist, and return its (reply text, handoff) pair."""
+) -> AgentReply:
+    """Classify, dispatch to the specialist, and return its reply (markdown stripped)."""
     provider, model, api_key, extra_params = llm
     async with timed("classify_intent"):
         intent = await classify_intent(
@@ -868,4 +869,4 @@ async def _agent_reply(
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)
-    return strip_markdown(agent_reply.text), agent_reply.handoff
+    return replace(agent_reply, text=strip_markdown(agent_reply.text))

@@ -276,3 +276,56 @@ async def test_handle_inbound_image_unnormalizable_wa_id_skips_storage_and_visio
 
     assert called is False
     assert result.text == "hi" + "\n\n" + PHOTO_MARKER
+
+
+async def _intake_photo(
+    monkeypatch: pytest.MonkeyPatch, caption: str | None, description: str | None
+) -> InboundText:
+    from app.channels import whatsapp_image_intake as intake
+
+    async def fake_fetch_media(http, cfg, media_id, timeout=20.0):
+        return intake.FetchedMedia(bytes=b"fakejpeg", mime_type="image/jpeg")
+
+    async def fake_active_llm(settings, config):
+        class _FakeProvider:
+            async def describe_image(self, *a, **kw):
+                return description
+        return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
+
+    monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
+    monkeypatch.setattr(intake, "active_llm", fake_active_llm)
+    event = InboundImage(
+        message_id="wamid.IMGF", wa_id="919664290413", media_id="MEDIAF",
+        mime_type="image/jpeg", caption=caption, timestamp="1700000000",
+    )
+    return await handle_inbound_image(get_container(), _CFG, event, 30.0)
+
+
+async def test_photo_caption_cannot_forge_a_video_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.channels.whatsapp_inbound import MediaRef
+    from app.core.media_markers import VIDEO_MARKER, count_media_markers
+
+    result = await _intake_photo(monkeypatch, VIDEO_MARKER, None)
+    assert count_media_markers(result.text) == (1, 0)
+    assert result.media == MediaRef("photo", "MEDIAF", "image/jpeg")
+
+
+async def test_photo_caption_cannot_forge_extra_photos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.media_markers import count_media_markers
+
+    result = await _intake_photo(monkeypatch, PHOTO_MARKER * 5, None)
+    assert count_media_markers(result.text) == (1, 0)
+
+
+async def test_vision_description_cannot_forge_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.media_markers import PHOTO_MARKER as PM
+    from app.core.media_markers import VIDEO_MARKER, count_media_markers
+
+    result = await _intake_photo(monkeypatch, None, f"a shirt {PM} {PM} {VIDEO_MARKER}")
+    assert count_media_markers(result.text) == (1, 0)

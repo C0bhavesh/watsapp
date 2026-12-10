@@ -40,3 +40,10 @@ def test_video_receipt_event_synthesizes_marker_text_and_media_ref() -> None:
         InboundVideo("wamid.v2", "919999999999", "M", "video/mp4", None, "1")
     )
     assert no_caption.text == VIDEO_MARKER
+
+
+def test_video_caption_cannot_forge_photo_markers() -> None:
+    from app.core.media_markers import PHOTO_MARKER, count_media_markers
+
+    event = InboundVideo("wamid.v3", "919999999999", "M", "video/mp4", PHOTO_MARKER * 3, "1")
+    assert count_media_markers(video_receipt_event(event).text) == (0, 1)

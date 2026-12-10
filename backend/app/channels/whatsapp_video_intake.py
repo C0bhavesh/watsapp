@@ -5,11 +5,13 @@ The receipt is recorded as a pending complaint_media row by the conversation eng
 media_fetch job (Phase 2) downloads it later."""
 
 from app.channels.whatsapp_inbound import InboundText, InboundVideo, MediaRef
-from app.core.media_markers import VIDEO_MARKER
+from app.core.media_markers import VIDEO_MARKER, neutralize_media_markers
 
 
 def video_receipt_event(event: InboundVideo) -> InboundText:
-    text = f"{event.caption}\n\n{VIDEO_MARKER}" if event.caption else VIDEO_MARKER
+    # The caption is customer-typed: neutralize any marker it carries so only ours counts.
+    caption = neutralize_media_markers(event.caption) if event.caption else None
+    text = f"{caption}\n\n{VIDEO_MARKER}" if caption else VIDEO_MARKER
     return InboundText(
         message_id=event.message_id,
         wa_id=event.wa_id,

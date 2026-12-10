@@ -5,7 +5,12 @@ from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_inbound import InboundImage, InboundText, MediaRef
 from app.channels.whatsapp_media import FetchedMedia, fetch_media
 from app.config.crypto import VaultError
-from app.core.media_markers import PHOTO_DESCRIBED_PREFIX, PHOTO_FAILED_MARKER, PHOTO_MARKER
+from app.core.media_markers import (
+    PHOTO_DESCRIBED_PREFIX,
+    PHOTO_FAILED_MARKER,
+    PHOTO_MARKER,
+    neutralize_media_markers,
+)
 from app.core.phone import normalize_phone
 from app.deps import Container, active_llm
 from app.providers.base import ProviderError
@@ -95,10 +100,12 @@ async def handle_inbound_image(
     # storage/vision entirely and degrade straight to the caption/placeholder path below.
 
     parts: list[str] = []
+    # Caption and vision description are customer-controlled (the latter derives from image
+    # content), so neutralize any marker they carry; only the markers added below are real.
     if event.caption:
-        parts.append(event.caption)
+        parts.append(neutralize_media_markers(event.caption))
     if description:
-        parts.append(f"{PHOTO_DESCRIBED_PREFIX} {description}]")
+        parts.append(f"{PHOTO_DESCRIBED_PREFIX} {neutralize_media_markers(description)}]")
     elif event.caption:
         # Every photo carries a marker, so the complaint intake can count it.
         parts.append(PHOTO_MARKER)

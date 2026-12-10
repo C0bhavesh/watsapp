@@ -17,7 +17,11 @@ from app.store.health import HealthSourceUnavailable, HealthStore
 logger = logging.getLogger("app.core.health_rules")
 
 RULE_WEBHOOK_DB = "webhook_db_errors"
+# Reuses the production alert_state row key "outbound_stuck", now driving the once-per-24h DIGEST
+# (slow/stuck over 24h + ordinary failures in the last 24h).
 RULE_OUTBOUND = "outbound_stuck"
+RULE_OUTBOUND_BURST = "outbound_burst"
+RULE_OUTBOUND_REJECTED = "outbound_rejected"
 RULE_TURN = "turn_degraded"
 RULE_JOB = "job_not_running"
 
@@ -26,7 +30,12 @@ TURN_KINDS = (KIND_TURN_TIMEOUT, KIND_TURN_FALLBACK, KIND_SLOW_TURN)
 
 WEBHOOK_DB_THRESHOLD = 3
 WEBHOOK_DB_WINDOW = timedelta(minutes=10)
-STUCK_AFTER = timedelta(minutes=15)
+# A message that is only slow/retrying (queued/processing) is NOT a problem until it has been
+# stuck for more than 24 hours (owner decision 2026-12-10): a retry that succeeds first never
+# alerts. Ordinary failures are summarised over the same 24h window in the digest.
+STUCK_AFTER = timedelta(hours=24)
+DIGEST_FAIL_WINDOW = timedelta(hours=24)
+# The burst rule stays an immediate outage signal: 5+ delivery failures inside 30 minutes.
 DELIVERY_FAIL_THRESHOLD = 5
 DELIVERY_FAIL_WINDOW = timedelta(minutes=30)
 TURN_THRESHOLD = 3
@@ -36,7 +45,9 @@ JOB_MAX_SILENCE = timedelta(minutes=30)
 
 _LABELS = {
     RULE_WEBHOOK_DB: "Webhook or database errors",
-    RULE_OUTBOUND: "Outbound messages stuck or failing",
+    RULE_OUTBOUND: "Outbound messages need attention",
+    RULE_OUTBOUND_BURST: "Outbound delivery failures spiking",
+    RULE_OUTBOUND_REJECTED: "Messages rejected by WhatsApp",
     RULE_TURN: "Customer replies slow or failing",
     RULE_JOB: "Scheduled delivery job not running",
 }
@@ -60,13 +71,37 @@ async def _webhook_db(store: HealthStore, now: datetime, golive: datetime) -> Ru
 
 
 async def _outbound(store: HealthStore, now: datetime, golive: datetime) -> RuleResult:
+    """The once-per-24h digest: messages stuck > 24h and ordinary failures in the last 24h,
+    reported together. The job gives this rule a 24h cooldown so it fires at most once a day."""
     stuck = await store.count_stuck_outbound(now - STUCK_AFTER, golive)
-    failures = await store.count_outbound_failures(now - DELIVERY_FAIL_WINDOW)
-    firing = stuck > 0 or failures >= DELIVERY_FAIL_THRESHOLD
+    failures = await store.count_outbound_failures(now - DIGEST_FAIL_WINDOW)
+    firing = stuck > 0 or failures > 0
     return RuleResult(
         RULE_OUTBOUND,
         firing,
-        f"{_LABELS[RULE_OUTBOUND]}: {stuck} stuck over 15 minutes, {failures} failed in 30 minutes",
+        f"{_LABELS[RULE_OUTBOUND]}: {stuck} message(s) stuck over 24 hours, "
+        f"{failures} failed in the last 24 hours",
+    )
+
+
+async def _outbound_burst(store: HealthStore, now: datetime, golive: datetime) -> RuleResult:
+    """Immediate outage signal: a spike of delivery failures. Given a 24h cooldown by the job so a
+    single burst never repeats hourly; flap damping + all-clear reuse the shared state machine."""
+    failures = await store.count_outbound_failures(now - DELIVERY_FAIL_WINDOW)
+    return RuleResult(
+        RULE_OUTBOUND_BURST,
+        failures >= DELIVERY_FAIL_THRESHOLD,
+        f"{_LABELS[RULE_OUTBOUND_BURST]}: {failures} failed in the last 30 minutes",
+    )
+
+
+def rejected_result(count: int) -> RuleResult:
+    """Build the immediate per-message rejection alert. The firing decision is count-driven; the
+    job owns the watermark (see health_check._process_rejected) so each message alerts once."""
+    return RuleResult(
+        RULE_OUTBOUND_REJECTED,
+        count > 0,
+        f"{_LABELS[RULE_OUTBOUND_REJECTED]}: {count} message(s) rejected by Meta (not retryable)",
     )
 
 
@@ -96,6 +131,7 @@ _RuleFn = Callable[[HealthStore, datetime, datetime], Awaitable[RuleResult]]
 _RULES: tuple[tuple[str, _RuleFn], ...] = (
     (RULE_WEBHOOK_DB, _webhook_db),
     (RULE_OUTBOUND, _outbound),
+    (RULE_OUTBOUND_BURST, _outbound_burst),
     (RULE_TURN, _turn),
     (RULE_JOB, _job),
 )

@@ -82,13 +82,13 @@ async def test_failed_send_is_retried_next_run(monkeypatch) -> None:
 
 
 async def test_all_clear_sent_once_when_rule_resolves(monkeypatch, clock) -> None:
-    # Updated in the final-review wave: a resolve inside the 1h alert cooldown is now HELD, so the
-    # all-clear is sent on the first resolved tick at/after the cooldown.
+    # A resolve inside the alert cooldown is HELD, so the all-clear is sent on the first resolved
+    # tick at/after the cooldown. The digest cooldown is now 24h (noise fix 2026-12-10).
     ops = FakeOps()
     _install(monkeypatch, ops)
     c = get_container()
     await _tick(c, clock, firing=True)
-    sent = await _tick(c, clock, firing=False, minutes=61)
+    sent = await _tick(c, clock, firing=False, minutes=24 * 60 + 1)
     again = await _tick(c, clock, firing=False)
     assert sent == 1 and "All clear" in ops.calls[-1][1]
     assert again == 0
@@ -244,9 +244,9 @@ async def test_resolve_within_cooldown_is_held_then_all_clear_after_cooldown(
     _install(monkeypatch, ops)
     c = get_container()
     assert await _tick(c, clock, firing=True) == 1
-    assert await _tick(c, clock, firing=False, minutes=30) == 0  # held
+    assert await _tick(c, clock, firing=False, minutes=60) == 0  # held (well inside 24h)
     assert (await c.health.get_alert_state(RULE_OUTBOUND)).state == "firing"
-    assert await _tick(c, clock, firing=False, minutes=31) == 1  # >= 1h since the alert
+    assert await _tick(c, clock, firing=False, minutes=24 * 60) == 1  # >= 24h since the alert
     assert "All clear" in ops.calls[-1][1]
     assert (await c.health.get_alert_state(RULE_OUTBOUND)).state == "ok"
     assert await _tick(c, clock, firing=False) == 0
@@ -317,3 +317,90 @@ async def test_rule_failure_logs_type_name_only(monkeypatch, caplog) -> None:
         await run_health_check(c)
     text = " ".join(r.getMessage() + str(r.exc_info) for r in caplog.records)
     assert "RuntimeError" in text and "secret-detail-do-not-log" not in text
+
+
+# --- Outbound alert-noise fix (owner decision 2026-12-10) ----------------------------------------
+
+
+async def test_slow_row_under_24h_gives_no_alert(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound("queued", created_at=clock.t - timedelta(hours=10))  # type: ignore[attr-defined]
+    out = await run_health_check(c)
+    assert out["messages_sent"] == 0 and ops.calls == []
+
+
+async def test_stuck_over_24h_digests_once_and_not_again_within_24h(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound("processing", created_at=clock.t - timedelta(hours=25))  # type: ignore[attr-defined]
+    assert (await run_health_check(c))["messages_sent"] == 1
+    assert "stuck over 24 hours" in ops.calls[-1][1]
+    clock.t += timedelta(hours=23)
+    assert (await run_health_check(c))["messages_sent"] == 0  # inside the 24h digest cooldown
+    clock.t += timedelta(hours=2)  # now > 24h since the digest alert
+    assert (await run_health_check(c))["messages_sent"] == 1
+
+
+async def test_rejected_row_alerts_immediately_and_only_once(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(hours=48))
+    # updated_at > 24h ago keeps the digest window from also firing -> isolates the immediate path.
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t - timedelta(hours=31),
+        updated_at=clock.t - timedelta(hours=30), last_error_code="131026",
+    )
+    assert (await run_health_check(c))["messages_sent"] == 1
+    assert "rejected by Meta" in ops.calls[-1][1]
+    clock.t += timedelta(minutes=5)
+    assert (await run_health_check(c))["messages_sent"] == 0  # same message, not re-alerted
+    assert len(ops.calls) == 1
+
+
+async def test_retryable_failure_does_not_alert_immediately(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(hours=48))
+    # A transport error that exhausted retries: terminal 'failed' but NOT a Meta rejection.
+    # updated_at > 24h ago so the digest does not fire either -> proves no IMMEDIATE alert.
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "failed", created_at=clock.t - timedelta(hours=31),
+        updated_at=clock.t - timedelta(hours=30), last_error_code="transport_error",
+    )
+    out = await run_health_check(c)
+    assert out["messages_sent"] == 0 and ops.calls == []
+
+
+async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]  queued at 10h, delivered within 24h
+        "sent", created_at=clock.t - timedelta(hours=10),
+        updated_at=clock.t - timedelta(hours=9),
+    )
+    out = await run_health_check(c)
+    assert out["messages_sent"] == 0 and ops.calls == []
+
+
+async def test_rejected_send_failure_releases_watermark_for_retry(monkeypatch, clock) -> None:
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(hours=48))
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t - timedelta(hours=31),
+        updated_at=clock.t - timedelta(hours=30), last_error_code="131047",
+    )
+    _install(monkeypatch, FakeOps(raises=True))
+    assert (await run_health_check(c))["messages_sent"] == 0  # send failed -> claim released
+    good = FakeOps()
+    _install(monkeypatch, good)
+    assert (await run_health_check(c))["messages_sent"] == 1  # retried on the next tick
+    assert "rejected by Meta" in good.calls[-1][1]

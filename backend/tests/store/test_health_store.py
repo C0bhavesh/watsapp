@@ -61,3 +61,50 @@ async def test_claim_alert_respects_cooldown_and_release() -> None:
     assert await s.claim_alert("r", NOW + timedelta(minutes=61), cooldown) is True
     await s.release_alert("r")
     assert await s.claim_alert("r", NOW + timedelta(minutes=62), cooldown) is True
+
+
+REJECTED_CODES = ("131026", "131047", "131049")
+
+
+async def test_count_stuck_outbound_respects_age_and_golive_window() -> None:
+    s = InMemoryHealthStore()
+    s.add_outbound("queued", created_at=NOW - timedelta(hours=10))  # too young to be stuck
+    s.add_outbound("processing", created_at=NOW - timedelta(hours=25))  # stuck > 24h
+    older_than = NOW - timedelta(hours=24)
+    assert await s.count_stuck_outbound(older_than, NOW - timedelta(days=30)) == 1
+    # a golive floor newer than the old row excludes it (pre-golive rows never alert)
+    assert await s.count_stuck_outbound(older_than, NOW - timedelta(hours=24, minutes=30)) == 0
+
+
+async def test_count_stuck_outbound_ignores_terminal_rows() -> None:
+    s = InMemoryHealthStore()
+    s.add_outbound("sent", created_at=NOW - timedelta(hours=25))
+    s.add_outbound("failed", created_at=NOW - timedelta(hours=25))
+    assert await s.count_stuck_outbound(NOW - timedelta(hours=24), NOW - timedelta(days=30)) == 0
+
+
+async def test_count_outbound_failures_window_and_knob() -> None:
+    s = InMemoryHealthStore()
+    s.outbound_failures = 2  # baseline knob still supported
+    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
+                   last_error_code="500")
+    assert await s.count_outbound_failures(NOW - timedelta(hours=24)) == 3
+    assert await s.count_outbound_failures(NOW - timedelta(minutes=30)) == 2  # row outside window
+
+
+async def test_count_rejected_outbound_matches_codes_and_watermark() -> None:
+    s = InMemoryHealthStore()
+    s.add_outbound("undeliverable", created_at=NOW - timedelta(hours=1),
+                   updated_at=NOW - timedelta(minutes=30), last_error_code="131026")
+    s.add_outbound("failed", created_at=NOW - timedelta(hours=1),
+                   updated_at=NOW - timedelta(minutes=10), last_error_code="transport_error")
+    assert await s.count_rejected_outbound(NOW - timedelta(hours=2), REJECTED_CODES) == 1
+    # watermark strictly past the rejection -> not re-counted (once-per-message)
+    assert await s.count_rejected_outbound(NOW - timedelta(minutes=5), REJECTED_CODES) == 0
+
+
+async def test_count_rejected_outbound_excludes_never_sent_expired() -> None:
+    s = InMemoryHealthStore()
+    s.add_outbound("failed", created_at=NOW, updated_at=NOW,
+                   last_error_code="never_sent_expired")
+    assert await s.count_rejected_outbound(NOW - timedelta(hours=1), REJECTED_CODES) == 0

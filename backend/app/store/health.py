@@ -22,6 +22,19 @@ class AlertState:
     last_changed_at: datetime
 
 
+_STUCK_STATES = ("queued", "processing")
+_FAILURE_STATES = ("failed", "undeliverable")
+
+
+@dataclass(frozen=True)
+class _OutboundRow:
+    state: str
+    created_at: datetime
+    updated_at: datetime
+    last_error_code: str | None
+    delivery_status: str | None
+
+
 class HealthStore(Protocol):
     async def add_event(
         self, kind: str, severity: str, detail: str, created_at: datetime | None = None
@@ -30,6 +43,7 @@ class HealthStore(Protocol):
     async def purge_events_before(self, cutoff: datetime) -> int: ...
     async def count_stuck_outbound(self, older_than: datetime, created_after: datetime) -> int: ...
     async def count_outbound_failures(self, since: datetime) -> int: ...
+    async def count_rejected_outbound(self, since: datetime, codes: Sequence[str]) -> int: ...
     async def last_job_success(self, jobname: str) -> datetime | None: ...
     async def ensure_golive(self, now: datetime) -> datetime: ...
     async def get_alert_state(self, rule_key: str) -> AlertState: ...
@@ -43,11 +57,28 @@ class InMemoryHealthStore:
         self._events: list[tuple[str, str, str, datetime]] = []
         self._alerts: dict[str, AlertState] = {}
         self._golive: datetime | None = None
-        # Test knobs: the Postgres impl reads these from other tables / the cron schema.
+        self._outbound: list[_OutboundRow] = []
+        # Test knobs: the Postgres impl reads these from other tables / the cron schema. They are
+        # age-agnostic baselines ADDED to any age-aware rows registered via add_outbound.
         self.stuck_outbound = 0
         self.outbound_failures = 0
         self.job_last_success: datetime | None = None
         self.job_unavailable = False
+
+    def add_outbound(
+        self,
+        state: str,
+        *,
+        created_at: datetime,
+        updated_at: datetime | None = None,
+        last_error_code: str | None = None,
+        delivery_status: str | None = None,
+    ) -> None:
+        """Register an age-aware outbound row so the count_* helpers model the real SQL windows."""
+        self._outbound.append(
+            _OutboundRow(state, created_at, updated_at or created_at, last_error_code,
+                         delivery_status)
+        )
 
     async def add_event(
         self, kind: str, severity: str, detail: str, created_at: datetime | None = None
@@ -63,10 +94,30 @@ class InMemoryHealthStore:
         return before - len(self._events)
 
     async def count_stuck_outbound(self, older_than: datetime, created_after: datetime) -> int:
-        return self.stuck_outbound
+        rows = sum(
+            1 for r in self._outbound
+            if r.state in _STUCK_STATES and created_after <= r.created_at < older_than
+        )
+        return self.stuck_outbound + rows
 
     async def count_outbound_failures(self, since: datetime) -> int:
-        return self.outbound_failures
+        rows = sum(
+            1 for r in self._outbound
+            if r.updated_at >= since
+            and (r.state in _FAILURE_STATES or r.delivery_status == "failed")
+            and (r.last_error_code or "") != "never_sent_expired"
+        )
+        return self.outbound_failures + rows
+
+    async def count_rejected_outbound(self, since: datetime, codes: Sequence[str]) -> int:
+        # Strict `>`: once an alert claims the watermark (last_alerted_at), rows at/below it are
+        # never re-counted, so each Meta-rejected message alerts exactly once.
+        return sum(
+            1 for r in self._outbound
+            if r.updated_at > since
+            and r.state in _FAILURE_STATES
+            and (r.last_error_code or "") in codes
+        )
 
     async def last_job_success(self, jobname: str) -> datetime | None:
         if self.job_unavailable:
@@ -149,6 +200,19 @@ class PostgresHealthStore:
                 "AND (state IN ('failed', 'undeliverable') OR delivery_status = 'failed') "
                 "AND COALESCE(last_error_code, '') <> 'never_sent_expired'",
                 since,
+            )
+        return int(value or 0)
+
+    async def count_rejected_outbound(self, since: datetime, codes: Sequence[str]) -> int:
+        # Messages Meta terminally rejected (non-retryable 4xx codes, see outbox_drain's
+        # classification). Strict `updated_at > $1`: $1 is the alert watermark (last_alerted_at),
+        # so a message already alerted on an earlier tick is never re-counted. never_sent_expired
+        # is excluded by construction (it is not one of the rejected `codes`).
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM outbound_messages WHERE updated_at > $1 "
+                "AND state IN ('failed', 'undeliverable') AND last_error_code = ANY($2::text[])",
+                since, list(codes),
             )
         return int(value or 0)
 

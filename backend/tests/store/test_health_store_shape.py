@@ -21,6 +21,10 @@ class _FakeConn:
         self.calls.append((sql, args))
         return {"rule_key": "r"}
 
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.calls.append((sql, args))
+        return 0
+
     async def execute(self, sql: str, *args: Any) -> str:
         self.calls.append((sql, args))
         return "UPDATE 1"
@@ -64,3 +68,17 @@ async def test_set_state_sql_never_touches_last_alerted_at() -> None:
 
     sql, _args = conn.calls[0]
     assert "last_alerted_at" not in sql
+
+
+async def test_count_rejected_outbound_uses_strict_watermark_and_code_array() -> None:
+    conn = _FakeConn()
+    store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
+    codes = ("131026", "131047", "131049")
+
+    assert await store.count_rejected_outbound(NOW, codes) == 0
+
+    sql, args = conn.calls[0]
+    assert "updated_at > $1" in sql  # strict watermark: an already-alerted row never re-counts
+    assert "state IN ('failed', 'undeliverable')" in sql
+    assert "last_error_code = ANY($2::text[])" in sql
+    assert args == (NOW, list(codes))

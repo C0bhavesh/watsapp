@@ -5,6 +5,7 @@ import pytest
 from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_image_intake import handle_inbound_image
 from app.channels.whatsapp_inbound import InboundImage, InboundText
+from app.core.media_markers import PHOTO_MARKER
 from app.deps import get_container, reset_container
 
 _CFG = WhatsAppConfig(
@@ -75,7 +76,7 @@ async def test_handle_inbound_image_falls_back_to_caption_only_when_media_fetch_
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
-    assert result.text.strip() == "do you have this in blue?"
+    assert result.text == "do you have this in blue?" + "\n\n" + PHOTO_MARKER
     assert await c.ingest.find_inbound_images_by_phone("+919664290413") == []
 
 
@@ -127,7 +128,7 @@ async def test_handle_inbound_image_falls_back_to_caption_only_when_vision_raise
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
-    assert result.text.strip() == "is this in stock?"
+    assert result.text == "is this in stock?" + "\n\n" + PHOTO_MARKER
     saved = await c.ingest.find_inbound_images_by_phone("+919664290413")
     assert len(saved) == 1
 
@@ -220,7 +221,7 @@ async def test_handle_inbound_image_wall_clock_timeout_cuts_off_a_stuck_fetch(
     # under stuck_fetch_media's 10s sleep.
     result = await handle_inbound_image(c, _CFG, event, 6.0)
 
-    assert result.text.strip() == "still there?"
+    assert result.text == "still there?" + "\n\n" + PHOTO_MARKER
     assert await c.ingest.find_inbound_images_by_phone("+919664290413") == []
 
 
@@ -248,7 +249,7 @@ async def test_handle_inbound_image_skips_network_when_budget_too_low(
     result = await handle_inbound_image(c, _CFG, event, 3.0)
 
     assert called is False
-    assert result.text.strip() == "quick question"
+    assert result.text == "quick question" + "\n\n" + PHOTO_MARKER
     assert await c.ingest.find_inbound_images_by_phone("+919664290413") == []
 
 
@@ -274,4 +275,4 @@ async def test_handle_inbound_image_unnormalizable_wa_id_skips_storage_and_visio
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
     assert called is False
-    assert result.text.strip() == "hi"
+    assert result.text == "hi" + "\n\n" + PHOTO_MARKER

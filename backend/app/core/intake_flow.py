@@ -3,6 +3,12 @@
 The LLM never decides completeness: it only reports facts (agents/intake_facts.py), which the
 conversation engine resolves (order ownership, media markers) into ``IntakeFacts``. This module
 merges them into the intake and picks the next fixed question or the hand-over.
+
+Hand-over rule: escalation (a person asked for, or threat language) wins first. Otherwise an
+item the customer declines is recorded on the intake, never asked again, and collection goes on
+with the rest. Each remaining item is asked at most ``MAX_ASKS`` times. Once nothing is left to
+ask, the reason is ``customer_declined`` if any item was declined, else ``complete`` when
+nothing is missing, else ``stalled`` (asks exhausted).
 """
 
 import re
@@ -62,7 +68,8 @@ class IntakeDecision:
     progressed: bool = False
 
 
-def missing_items(intake: ComplaintIntake) -> list[IntakeItem]:
+def _unreceived(intake: ComplaintIntake) -> list[IntakeItem]:
+    """Checklist items not yet received, whether or not the customer declined them."""
     missing: list[IntakeItem] = []
     if intake.order_needed and intake.order_gid is None:
         missing.append("order")
@@ -75,11 +82,25 @@ def missing_items(intake: ComplaintIntake) -> list[IntakeItem]:
     return missing
 
 
+def missing_items(intake: ComplaintIntake) -> list[IntakeItem]:
+    """Items still worth asking for: not received and not declined."""
+    return [item for item in _unreceived(intake) if item not in intake.declined]
+
+
+def _require_aware(value: datetime) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("intake timestamps must be timezone-aware")
+
+
 def _merge(intake: ComplaintIntake, facts: IntakeFacts, now: datetime) -> ComplaintIntake:
     order_gid, order_name = intake.order_gid, intake.order_name
     if order_gid is None and facts.order_gid is not None:
         order_gid, order_name = facts.order_gid, facts.order_name
     product = intake.product_text if intake.product_text is not None else facts.product_text
+    newly_declined = [
+        item for item in _unreceived(intake)
+        if item in facts.declined and item not in intake.declined
+    ]
     return replace(
         intake,
         order_gid=order_gid,
@@ -87,27 +108,31 @@ def _merge(intake: ComplaintIntake, facts: IntakeFacts, now: datetime) -> Compla
         product_text=product,
         photo_count=intake.photo_count + max(facts.photos, 0),
         video_count=intake.video_count + max(facts.videos, 0),
+        declined=(*intake.declined, *newly_declined),
         last_customer_msg_at=now,
     )
 
 
 def decide_intake(intake: ComplaintIntake, facts: IntakeFacts, now: datetime) -> IntakeDecision:
+    if intake.status != "collecting":
+        raise ValueError(f"cannot decide on an intake that is {intake.status}")
+    _require_aware(now)
+    _require_aware(intake.last_customer_msg_at)
     merged = _merge(intake, facts, now)
     missing = missing_items(merged)
-    progressed = len(missing) < len(missing_items(intake))
+    progressed = len(_unreceived(merged)) < len(_unreceived(intake))
     if facts.wants_person or facts.threat:
         return IntakeDecision("hand_over", merged, "escalated", progressed)
-    if facts.declined & set(missing):
-        return IntakeDecision("hand_over", merged, "customer_declined", progressed)
     for item in missing:
         field_name = _ASKS_FIELD[item]
         asks = int(getattr(merged, field_name))
         if asks < MAX_ASKS:
             bumped: dict[str, Any] = {field_name: asks + 1}
             return IntakeDecision(_ACTION[item], replace(merged, **bumped), None, progressed)
-    return IntakeDecision(
-        "hand_over", merged, "complete" if not missing else "stalled", progressed
+    reason: HandOverReason = (
+        "customer_declined" if merged.declined else "stalled" if missing else "complete"
     )
+    return IntakeDecision("hand_over", merged, reason, progressed)
 
 
 def should_collect_first(kind: ComplaintKind | None, text: str) -> bool:
@@ -135,6 +160,8 @@ def match_owned_order(
 
 
 def stall_due(intake: ComplaintIntake, now: datetime) -> bool:
+    _require_aware(now)
+    _require_aware(intake.last_customer_msg_at)
     return intake.status == "collecting" and now - intake.last_customer_msg_at >= STALL_AFTER
 
 

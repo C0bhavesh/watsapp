@@ -87,8 +87,10 @@ def _one_line(text: str | None) -> str | None:
     return squashed or None
 
 
-def _received(count: int) -> str:
-    return f"received ({count})" if count > 0 else "missing"
+def _received(count: int, declined: bool) -> str:
+    if count > 0:
+        return f"received ({count})"
+    return "customer has none" if declined else "missing"
 
 
 def intake_alert_text(case: SupportCase, intake: ComplaintIntake) -> str:
@@ -96,15 +98,18 @@ def intake_alert_text(case: SupportCase, intake: ComplaintIntake) -> str:
     if intake.order_name:
         order = intake.order_name
     elif intake.order_needed:
-        order = "missing"
+        order = "customer did not provide" if "order" in intake.declined else "missing"
     else:
         order = "no order linked to this number"
-    product = _one_line(intake.product_text) or "missing"
+    product = _one_line(intake.product_text) or (
+        "customer did not provide" if "product" in intake.declined else "missing"
+    )
     reason = _HANDOVER_LABEL.get(intake.handed_over_reason or "complete", "all evidence collected")
     return (
         f"{_prefix(case)}New customer case ({_CATEGORY_LABEL[case.category]}) from "
         f"{case.phone_e164}. Order: {order}. Product: {product}. "
-        f"Photo: {_received(intake.photo_count)}. Video: {_received(intake.video_count)}. "
+        f"Photo: {_received(intake.photo_count, 'photo' in intake.declined)}. "
+        f"Video: {_received(intake.video_count, 'video' in intake.declined)}. "
         f"Intake: {reason}. Please answer them in the admin chat panel; the customer was "
         f"promised a reply within {PROMISE_HOURS} hours."
     )

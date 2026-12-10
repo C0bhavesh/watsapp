@@ -40,6 +40,8 @@ class ComplaintIntake:
     status: IntakeStatus
     handed_over_reason: HandOverReason | None
     case_id: int | None
+    # Items the customer said they cannot provide: never asked again, shown as declined.
+    declined: tuple[IntakeItem, ...] = ()
 
 
 @dataclass(frozen=True)

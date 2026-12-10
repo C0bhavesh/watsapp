@@ -82,7 +82,7 @@ def _intake(**overrides: object) -> ComplaintIntake:
         order_gid="gid://shopify/Order/1001", order_name="tavas1001", product_text="blue kurta",
         photo_count=2, video_count=0, order_asks=1, product_asks=0, photo_asks=1, video_asks=2,
         started_at=T0, last_customer_msg_at=T0, status="handed_over",
-        handed_over_reason="customer_declined", case_id=1,
+        handed_over_reason="customer_declined", case_id=1, declined=("video",),
     )
     base.update(overrides)
     return ComplaintIntake(**base)  # type: ignore[arg-type]
@@ -94,7 +94,8 @@ def test_intake_alert_lists_order_product_and_evidence() -> None:
     assert "Order: tavas1001." in text
     assert "Product: blue kurta." in text
     assert "Photo: received (2)." in text
-    assert "Video: missing." in text
+    assert "Video: customer has none." in text
+    assert "Video: missing" not in text
     assert "customer could not send everything" in text
     assert "48" in text
     assert "\n" not in text
@@ -118,3 +119,8 @@ def test_intake_alert_squashes_customer_text_to_one_short_line() -> None:
     assert "    " not in text
     assert "Product: blue kurta " in text
     assert len(text) < 600
+
+
+def test_intake_alert_still_shows_an_undeclined_missing_video_as_missing() -> None:
+    text = intake_alert_text(_case(), _intake(declined=(), handed_over_reason="stalled"))
+    assert "Video: missing." in text

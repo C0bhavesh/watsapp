@@ -51,9 +51,28 @@ def _intake(**overrides: object) -> ComplaintIntake:
         ({"product_text": "kurta"}, IntakeFacts(photos=1), "ask_video", None),
         ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(videos=1), "hand_over",
          "complete"),
-        # declining a missing item hands over at once
+        # declining the last missing item: nothing left to ask, handed over as declined
         ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(declined=frozenset({"video"})),
          "hand_over", "customer_declined"),
+        # declining one item keeps collecting the rest
+        ({"product_text": "kurta"}, IntakeFacts(declined=frozenset({"photo"})),
+         "ask_video", None),
+        # a previously declined item is never asked again
+        ({"product_text": "kurta", "declined": ("photo",)}, IntakeFacts(), "ask_video", None),
+        # declined plus the rest asked out: still reported as declined, not stalled
+        ({"product_text": "kurta", "declined": ("photo",), "video_asks": 2}, IntakeFacts(),
+         "hand_over", "customer_declined"),
+        # declined plus the rest received: declined, not complete
+        ({"product_text": "kurta", "declined": ("photo",)}, IntakeFacts(videos=1), "hand_over",
+         "customer_declined"),
+        # escalation wins over a decline in the same message
+        ({"product_text": "kurta"},
+         IntakeFacts(declined=frozenset({"photo"}), wants_person=True), "hand_over", "escalated"),
+        # a counter of 1 still asks
+        ({"product_asks": 1}, IntakeFacts(), "ask_product", None),
+        # the order asked twice moves on to the product
+        ({"order_needed": True, "order_gid": None, "order_name": None, "order_asks": 2},
+         IntakeFacts(), "ask_product", None),
         # declining an item already received is ignored
         ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(declined=frozenset({"photo"})),
          "ask_video", None),
@@ -175,3 +194,65 @@ def test_hand_over_reply_is_the_case_ack() -> None:
     assert intake_reply(_decision("hand_over"), "gu", [], first_turn=False) == copy_for(
         "case_opened", "gu"
     )
+
+
+def test_a_decline_is_persisted_on_the_new_intake_and_only_for_missing_items() -> None:
+    intake = _intake(product_text="kurta", photo_count=1)
+    decision = decide_intake(
+        intake, IntakeFacts(declined=frozenset({"video", "photo"})), NOW
+    )
+    assert decision.intake.declined == ("video",)
+    kept = decide_intake(_intake(declined=("video",)), IntakeFacts(), NOW)
+    assert kept.intake.declined == ("video",)
+
+
+def test_declining_alone_is_not_progress() -> None:
+    decision = decide_intake(_intake(), IntakeFacts(declined=frozenset({"photo"})), NOW)
+    assert decision.progressed is False
+
+
+def test_missing_items_skips_declined_items() -> None:
+    assert missing_items(_intake(declined=("photo",))) == ["product", "video"]
+
+
+def test_a_counter_of_one_rises_to_two() -> None:
+    decision = decide_intake(_intake(product_asks=1), IntakeFacts(), NOW)
+    assert decision.intake.product_asks == 2
+
+
+def test_negative_media_counts_are_clamped() -> None:
+    decision = decide_intake(
+        _intake(photo_count=2, video_count=1), IntakeFacts(photos=-5, videos=-5), NOW
+    )
+    assert (decision.intake.photo_count, decision.intake.video_count) == (2, 1)
+
+
+def test_the_input_intake_is_not_mutated() -> None:
+    intake = _intake()
+    before = repr(intake)
+    decide_intake(intake, IntakeFacts(product_text="kurta", photos=1), NOW)
+    assert repr(intake) == before
+
+
+def test_naive_datetimes_are_rejected() -> None:
+    naive = datetime(2026, 12, 9, 10, 5)
+    with pytest.raises(ValueError):
+        decide_intake(_intake(), IntakeFacts(), naive)
+    with pytest.raises(ValueError):
+        stall_due(_intake(), naive)
+    with pytest.raises(ValueError):
+        stall_due(_intake(last_customer_msg_at=datetime(2026, 12, 9, 10, 0)), NOW)
+    with pytest.raises(ValueError):
+        decide_intake(_intake(last_customer_msg_at=datetime(2026, 12, 9, 10, 0)),
+                      IntakeFacts(), NOW)
+
+
+@pytest.mark.parametrize("status", ["handed_over", "abandoned"])
+def test_deciding_on_a_closed_intake_is_a_caller_bug(status: str) -> None:
+    with pytest.raises(ValueError):
+        decide_intake(_intake(status=status), IntakeFacts(), NOW)
+
+
+def test_two_owned_orders_with_the_same_digits_do_not_match() -> None:
+    owned = [("tavas1001", "g1"), ("TAVAS-1001", "g9")]
+    assert match_owned_order("1001", owned) is None

@@ -8,6 +8,13 @@ import asyncpg
 
 from app.core.case_models import CaseCategory, CaseUrgency, NotifyKind, SupportCase
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
+from app.core.intake_models import (
+    ComplaintIntake,
+    ComplaintKind,
+    ComplaintMedia,
+    HandOverReason,
+    MediaKind,
+)
 from app.core.phone import normalize_phone
 from app.shopify.models import (
     Customer,
@@ -2379,6 +2386,199 @@ class PostgresCaseStore:
             result = await conn.execute(
                 "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
                 "(SELECT id FROM conversations WHERE user_id = $1)",
+                phone_e164,
+            )
+        return _rows_affected(result)
+
+
+# declined_items is the only column whose name differs from its dataclass field (declined), and
+# asyncpg hands back a list for a text[] -- _intake_from_row rewrites both so the splat below the
+# other columns stays a straight "columns == fields" copy.
+_INTAKE_COLUMNS = (
+    "id, conversation_id, phone_e164, kind, order_needed, order_gid, order_name, product_text, "
+    "photo_count, video_count, order_asks, product_asks, photo_asks, video_asks, started_at, "
+    "last_customer_msg_at, status, handed_over_reason, case_id, declined_items"
+)
+_MEDIA_COLUMNS = (
+    "id, conversation_id, phone_e164, intake_id, kind, wa_media_id, mime, size_bytes, "
+    "storage_path, status, attempts, claimed_until, created_at"
+)
+_START_INTAKE_ATTEMPTS = 3
+_OWNED_CONVERSATIONS = "(SELECT id FROM conversations WHERE user_id = $1)"
+
+
+def _intake_from_row(row: asyncpg.Record) -> ComplaintIntake:
+    data = dict(row)
+    declined = data.pop("declined_items")  # text[] -> tuple[IntakeItem, ...]
+    return ComplaintIntake(declined=tuple(declined), **data)  # remaining columns == fields
+
+
+def _media_from_row(row: asyncpg.Record) -> ComplaintMedia:
+    return ComplaintMedia(**{key: row[key] for key in row.keys()})  # columns == fields
+
+
+class PostgresIntakeStore:
+    def __init__(self, pool: LazyPool) -> None:
+        self._pool = pool
+
+    async def start(
+        self, conversation_id: int, phone_e164: str, kind: ComplaintKind, order_needed: bool,
+        order_gid: str | None, order_name: str | None, now: datetime,
+    ) -> tuple[ComplaintIntake, bool]:
+        # The partial unique index makes "one collecting intake per conversation" atomic, the
+        # same bounded insert-or-select retry as PostgresCaseStore.open_case.
+        async with self._pool.acquire() as conn:
+            for _ in range(_START_INTAKE_ATTEMPTS):
+                row = await conn.fetchrow(
+                    "INSERT INTO complaint_intakes (conversation_id, phone_e164, kind, "
+                    "order_needed, order_gid, order_name, started_at, last_customer_msg_at) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $7) "
+                    "ON CONFLICT (conversation_id) WHERE status = 'collecting' DO NOTHING "
+                    f"RETURNING {_INTAKE_COLUMNS}",
+                    conversation_id, phone_e164, kind, order_needed, order_gid, order_name, now,
+                )
+                if row is not None:
+                    return _intake_from_row(row), True
+                existing = await conn.fetchrow(
+                    f"SELECT {_INTAKE_COLUMNS} FROM complaint_intakes "
+                    "WHERE conversation_id = $1 AND status = 'collecting'",
+                    conversation_id,
+                )
+                if existing is not None:
+                    return _intake_from_row(existing), False
+        raise RuntimeError("complaint intake kept vanishing during start")
+
+    async def get(self, intake_id: int) -> ComplaintIntake | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {_INTAKE_COLUMNS} FROM complaint_intakes WHERE id = $1", intake_id
+            )
+        return _intake_from_row(row) if row is not None else None
+
+    async def get_collecting(self, conversation_id: int) -> ComplaintIntake | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {_INTAKE_COLUMNS} FROM complaint_intakes "
+                "WHERE conversation_id = $1 AND status = 'collecting'",
+                conversation_id,
+            )
+        return _intake_from_row(row) if row is not None else None
+
+    async def save_progress(self, intake: ComplaintIntake) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE complaint_intakes SET order_gid = $2, order_name = $3, "
+                "product_text = $4, photo_count = $5, video_count = $6, order_asks = $7, "
+                "product_asks = $8, photo_asks = $9, video_asks = $10, "
+                "last_customer_msg_at = $11, declined_items = $12 "
+                "WHERE id = $1 AND status = 'collecting' RETURNING id",
+                intake.id, intake.order_gid, intake.order_name, intake.product_text,
+                intake.photo_count, intake.video_count, intake.order_asks, intake.product_asks,
+                intake.photo_asks, intake.video_asks, intake.last_customer_msg_at,
+                list(intake.declined),
+            )
+        return row is not None
+
+    async def mark_handed_over(self, intake_id: int, reason: HandOverReason) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE complaint_intakes SET status = 'handed_over', handed_over_reason = $2 "
+                "WHERE id = $1 AND status = 'collecting' RETURNING id",
+                intake_id, reason,
+            )
+        return row is not None
+
+    async def reopen(self, intake_id: int) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE complaint_intakes AS i SET status = 'collecting', "
+                "handed_over_reason = NULL "
+                "WHERE i.id = $1 AND i.status = 'handed_over' AND i.case_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM complaint_intakes o "
+                "WHERE o.conversation_id = i.conversation_id AND o.status = 'collecting')",
+                intake_id,
+            )
+
+    async def abandon(self, intake_id: int) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE complaint_intakes SET status = 'abandoned' "
+                "WHERE id = $1 AND status = 'collecting'",
+                intake_id,
+            )
+
+    async def link_case(self, intake_id: int, case_id: int) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE complaint_intakes SET case_id = $2 WHERE id = $1", intake_id, case_id
+            )
+
+    async def list_stalled(self, last_msg_before: datetime) -> list[ComplaintIntake]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_INTAKE_COLUMNS} FROM complaint_intakes "
+                "WHERE status = 'collecting' AND last_customer_msg_at <= $1 ORDER BY id LIMIT 50",
+                last_msg_before,
+            )
+        return [_intake_from_row(r) for r in rows]
+
+    async def latest_for_conversation(self, conversation_id: int) -> ComplaintIntake | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {_INTAKE_COLUMNS} FROM complaint_intakes "
+                "WHERE conversation_id = $1 ORDER BY id DESC LIMIT 1",
+                conversation_id,
+            )
+        return _intake_from_row(row) if row is not None else None
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM complaint_intakes WHERE phone_e164 = $1 "
+                f"OR conversation_id IN {_OWNED_CONVERSATIONS}",
+                phone_e164,
+            )
+        return _rows_affected(result)
+
+
+class PostgresMediaStore:
+    def __init__(self, pool: LazyPool) -> None:
+        self._pool = pool
+
+    async def record(
+        self, conversation_id: int, phone_e164: str, intake_id: int | None, kind: MediaKind,
+        wa_media_id: str, mime: str, now: datetime,
+    ) -> int | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "INSERT INTO complaint_media (conversation_id, phone_e164, intake_id, kind, "
+                "wa_media_id, mime, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) "
+                "ON CONFLICT (wa_media_id) DO NOTHING RETURNING id",
+                conversation_id, phone_e164, intake_id, kind, wa_media_id, mime, now,
+            )
+        return int(row["id"]) if row is not None else None
+
+    async def get(self, media_id: int) -> ComplaintMedia | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {_MEDIA_COLUMNS} FROM complaint_media WHERE id = $1", media_id
+            )
+        return _media_from_row(row) if row is not None else None
+
+    async def list_for_conversation(self, conversation_id: int) -> list[ComplaintMedia]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_MEDIA_COLUMNS} FROM complaint_media WHERE conversation_id = $1 "
+                "ORDER BY created_at, id",
+                conversation_id,
+            )
+        return [_media_from_row(r) for r in rows]
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM complaint_media WHERE phone_e164 = $1 "
+                f"OR conversation_id IN {_OWNED_CONVERSATIONS}",
                 phone_e164,
             )
         return _rows_affected(result)

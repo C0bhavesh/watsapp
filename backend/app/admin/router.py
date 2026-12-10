@@ -620,15 +620,35 @@ async def erase_by_phone(request: Request, req: ErasureRequest) -> dict[str, obj
     it is rate-limited like /login. Audit-logged as an erasure for *a* number — the number is
     never written to the log line; the resource is an HMAC fingerprint (recomputable, not PII).
     """
-    result = await get_container().ingest.delete_by_phone(req.phone)
-    deleted_total = sum(asdict(result).values())
+    c = get_container()
+    extra = await _erase_complaint_rows(c, req.phone)
+    result = await c.ingest.delete_by_phone(req.phone)
+    deleted = {**asdict(result), **extra}
+    deleted_total = sum(deleted.values())
     _audit(
         "erasure",
         "success",
         resource=f"phone:{_phone_fingerprint(req.phone)}",
         detail=f"deleted={deleted_total}",
     )
-    return {"ok": True, "deleted": asdict(result)}
+    return {"ok": True, "deleted": deleted}
+
+
+async def _erase_complaint_rows(c: Container, phone: str) -> dict[str, int]:
+    """Explicit erasure of complaint rows. In Postgres the conversations FK cascade inside
+    ``delete_by_phone`` is the guarantee; this also covers the in-memory stores and a row whose
+    own phone differs from the conversation owner. A failure (e.g. tables not yet migrated) is
+    logged by type and never blocks the rest of the erasure."""
+    counts = {"complaint_media": 0, "complaint_intakes": 0}
+    try:
+        counts["complaint_media"] = await c.media.delete_by_phone(phone)
+    except Exception as exc:
+        logger.warning("erasure: complaint_media delete failed: type=%s", type(exc).__name__)
+    try:
+        counts["complaint_intakes"] = await c.intakes.delete_by_phone(phone)
+    except Exception as exc:
+        logger.warning("erasure: complaint_intakes delete failed: type=%s", type(exc).__name__)
+    return counts
 
 
 @admin_router.get("/mappings", dependencies=[Depends(require_admin)])

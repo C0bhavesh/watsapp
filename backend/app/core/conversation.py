@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Sequence
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from app.admin.controls import AdminControls, load_controls
@@ -354,6 +354,15 @@ class _BatchMarkFailedError(Exception):
     """Persist/mark failed (already recorded as a health event): stop leading, no leftover alarm."""
 
 
+@dataclass(frozen=True)
+class _ReplyPlan:
+    """What one batch's reply is, decided before anything is persisted or sent."""
+
+    reply_text: str
+    decision: ComplaintDecision | None = None
+    existing_case: SupportCase | None = None
+
+
 async def _answer_batch(
     c: Container,
     event: InboundText,
@@ -389,19 +398,9 @@ async def _answer_batch(
         history = await history_for(c.conversations, conversation_id, exclude_ids=batch.ids)
     last_assistant = history[-1].content if history and history[-1].role == "assistant" else None
     if is_pure_acknowledgement(batch.text, last_assistant):
-        # "ok" / "hm" / a thumbs-up: stored, marked answered, never replied to and never sent to
-        # the LLM. Marked BEFORE returning True, per the coordinator's contract.
-        try:
-            await c.conversations.mark_answered(batch.ids)
-        except Exception as exc:
-            logger.warning(
-                "ack batch not marked answered: conversation=%s type=%s",
-                conversation_id, type(exc).__name__,
-            )
-            await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
-            raise _BatchMarkFailedError from exc
-        logger.info("pure acknowledgement not answered: conversation %s", conversation_id)
-        return True
+        return await _mark_silently(
+            c, conversation_id, batch, "pure acknowledgement not answered"
+        )
 
     # An open support case changes two things below: the agent prompt (answer facts, leave the
     # complaint to the human) and the ack rule for a complaint message (decide_complaint).
@@ -461,11 +460,38 @@ async def _answer_batch(
         existing_case = await _open_case_or_none(c, conversation_id)
         decision = decide_complaint(existing_case, now, controls.default_language, batch.text)
 
-    # Kill-switch freshness: controls may have changed during the 3-8 s debounce or the LLM call
-    # above, so re-read them right before anything is persisted or sent. "off" mid-turn behaves
-    # like a kill switch flipped between rounds (before_round): stop leading, send nothing and
-    # leave the batch unanswered (no reply persisted, no case opened, no alert). Shadow /
-    # not-allowlisted still persist + mark answered, but never send.
+    fresh = await _reload_controls(c, conversation_id, batch)
+    if fresh is None:
+        return False
+    return await _deliver(
+        c, event, fresh, wa_cfg, phone, conversation_id, batch, now,
+        _ReplyPlan(reply_text, decision, existing_case),
+    )
+
+
+async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what: str) -> bool:
+    """Answer a batch with nothing: stored, marked answered, never replied to and never sent to
+    the LLM. Marked BEFORE returning True, per the coordinator's contract."""
+    try:
+        await c.conversations.mark_answered(batch.ids)
+    except Exception as exc:
+        logger.warning(
+            "silent batch not marked answered: conversation=%s type=%s",
+            conversation_id, type(exc).__name__,
+        )
+        await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
+        raise _BatchMarkFailedError from exc
+    logger.info("%s: conversation %s", what, conversation_id)
+    return True
+
+
+async def _reload_controls(
+    c: Container, conversation_id: int, batch: Batch
+) -> AdminControls | None:
+    """Kill-switch freshness: controls may have changed during the 3-8 s debounce or the LLM
+    call, so they are re-read right before anything is persisted or sent. ``None`` means "off"
+    mid-turn: stop leading, send nothing and leave the batch unanswered (no reply persisted, no
+    case opened, no alert). Shadow / not-allowlisted still persist + mark answered, never send."""
     async with timed("reload_controls"):
         controls = await load_controls(c.config)
     if controls.send_mode == "off":
@@ -473,9 +499,27 @@ async def _answer_batch(
             "send mode switched off mid-turn, batch left unanswered: conversation=%s messages=%d",
             conversation_id, len(batch.ids),
         )
-        return False
+        return None
+    return controls
+
+
+async def _deliver(
+    c: Container,
+    event: InboundText,
+    controls: AdminControls,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+    now: datetime,
+    plan: _ReplyPlan,
+) -> bool:
+    """Persist, mark, record the complaint, send and alert for one planned reply."""
     will_send = _will_send(controls, phone)
     case_phone = phone or event.wa_id
+    reply_text = plan.reply_text
+    decision = plan.decision
+    existing_case = plan.existing_case
 
     # Cases are only opened/updated for customers who actually get the reply: a shadow or
     # not-allowlisted customer was never told anything, so a case (and its owner reminders)
@@ -629,7 +673,8 @@ async def _touch_case(c: Container, case: SupportCase, now: datetime) -> None:
 
 
 async def _alert_owner(
-    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase
+    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase,
+    text: str | None = None,
 ) -> None:
     """Page the store owner that a new support case is waiting for a human.
 
@@ -640,6 +685,7 @@ async def _alert_owner(
     An unset ``owner_alert_number`` degrades silently (same posture as an empty
     ``allowlist_phones``) and claims nothing. A claim that fails on a store error still sends:
     a possible duplicate page is better than a silent case.
+    ``text`` overrides the standard open-case text (the complaint-intake evidence summary).
     """
     if not owner_number:
         return
@@ -653,7 +699,8 @@ async def _alert_owner(
         )
     if not claimed:
         return
-    if await _send_owner_text(c, wa_cfg, owner_number, open_alert_text(case)):
+    alert_text = open_alert_text(case) if text is None else text
+    if await _send_owner_text(c, wa_cfg, owner_number, alert_text):
         return
     try:
         await c.cases.release_notification(case.id, "alert")

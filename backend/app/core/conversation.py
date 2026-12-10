@@ -40,7 +40,11 @@ from app.channels.whatsapp_sender import (
     send_text,
     send_typing_indicator,
 )
-from app.core.ack_detector import is_pure_acknowledgement
+from app.core.ack_detector import (
+    bot_asked_question,
+    classify_lone_emoji,
+    is_pure_acknowledgement,
+)
 from app.core.cancel_source import cancel_notes_for
 from app.core.case_alerts import fallback_alert_text, open_alert_text
 from app.core.case_flow import ComplaintDecision, apply_complaint, decide_complaint
@@ -397,6 +401,17 @@ async def _answer_batch(
     async with timed("load_history"):
         history = await history_for(c.conversations, conversation_id, exclude_ids=batch.ids)
     last_assistant = history[-1].content if history and history[-1].role == "assistant" else None
+
+    # Lone emoji (spec 2026-12-09, 1.5): never a case, never an owner page. A negative one gets
+    # one fixed question; positive/neutral get no reply unless they answer a bot question.
+    lone = classify_lone_emoji(batch.text)
+    if lone == "negative":
+        return await _answer_negative_emoji(
+            c, event, controls, wa_cfg, phone, conversation_id, batch, now, last_assistant
+        )
+    if lone is not None and not bot_asked_question(last_assistant):
+        return await _mark_silently(c, conversation_id, batch, "lone emoji not answered")
+
     if is_pure_acknowledgement(batch.text, last_assistant):
         return await _mark_silently(
             c, conversation_id, batch, "pure acknowledgement not answered"
@@ -448,6 +463,10 @@ async def _answer_batch(
         # down to nothing -- never persist/send a blank WhatsApp message.
         reply_text = copy_for("error_fallback", controls.default_language)
 
+    if lone is not None:
+        # A lone emoji answering a bot question gets the AI reply, but never opens a case.
+        handoff = False
+
     # A handoff (the agent's own judgment, or an unmistakable legal/fraud threat even when the
     # model missed it) is a complaint for a human: decide the deterministic ack now, record it on
     # the case only after the reply is persisted below. The broad threat detector only affects
@@ -483,6 +502,32 @@ async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what:
         raise _BatchMarkFailedError from exc
     logger.info("%s: conversation %s", what, conversation_id)
     return True
+
+
+async def _answer_negative_emoji(
+    c: Container,
+    event: InboundText,
+    controls: AdminControls,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+    now: datetime,
+    last_assistant: str | None,
+) -> bool:
+    """One fixed "what went wrong?" for a lone negative emoji: no LLM call, no case, no alert.
+    Asked once: a second lone negative emoji right after it gets no reply."""
+    if last_assistant == copy_for("emoji_sorry", controls.default_language):
+        return await _mark_silently(
+            c, conversation_id, batch, "repeated negative emoji not answered"
+        )
+    fresh = await _reload_controls(c, conversation_id, batch)
+    if fresh is None:
+        return False
+    return await _deliver(
+        c, event, fresh, wa_cfg, phone, conversation_id, batch, now,
+        _ReplyPlan(copy_for("emoji_sorry", fresh.default_language)),
+    )
 
 
 async def _reload_controls(

@@ -12,6 +12,7 @@ import pytest
 
 from app.admin.controls import AdminControls, save_controls
 from app.core import conversation as conv
+from app.core.case_flow import ComplaintDecision
 from app.core.case_models import SupportCase
 from app.core.turn_batching import Batch
 from app.deps import Container
@@ -133,6 +134,23 @@ async def test_deliver_in_shadow_mode_persists_the_draft_but_sends_nothing(h: Ha
     assert await h.unanswered() == []
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
     assert thread[-1].content == "Shadow draft"
+
+
+async def test_deliver_with_a_quiet_decision_returns_true_without_sending(h: Harness) -> None:
+    # The rest of a complaint burst within the ack window: the batch is answered and the case
+    # records the customer is still waiting, but no reply is sent and no assistant row is added.
+    cid, batch = await _stored_batch(h, "still waiting")
+    case, _opened = await h.c.cases.open_case(cid, PHONE, "courier", "normal", datetime.now(UTC))
+    plan = conv._ReplyPlan("ignored", ComplaintDecision("quiet", None, "courier", "normal"), case)
+    result = await conv._deliver(
+        h.c, event("still waiting", "wamid.q"), AdminControls(send_mode="live"),
+        await _wa_cfg(h), PHONE, cid, batch, datetime.now(UTC), plan,
+    )
+    assert result is True
+    assert h.sent == []
+    assert await h.unanswered() == []
+    thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
+    assert [m for m in thread if m.role == "assistant"] == []
 
 
 # --- _alert_owner text override -----------------------------------------------------------------

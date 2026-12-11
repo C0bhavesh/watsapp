@@ -71,16 +71,19 @@ async def _webhook_db(store: HealthStore, now: datetime, golive: datetime) -> Ru
 
 
 async def _outbound(store: HealthStore, now: datetime, golive: datetime) -> RuleResult:
-    """The once-per-24h digest: messages stuck > 24h and ordinary failures in the last 24h,
-    reported together. The job gives this rule a 24h cooldown so it fires at most once a day."""
+    """The once-per-24h digest: messages stuck > 24h, ordinary failures, and never-sent-expired
+    messages in the last 24h, reported together. (never_sent_expired is excluded from the failure
+    count and reported as its own third count.) The job gives this rule a 24h cooldown so it fires
+    at most once a day."""
     stuck = await store.count_stuck_outbound(now - STUCK_AFTER, golive)
     failures = await store.count_outbound_failures(now - DIGEST_FAIL_WINDOW)
-    firing = stuck > 0 or failures > 0
+    never_sent = await store.count_never_sent_expired(now - DIGEST_FAIL_WINDOW)
+    firing = stuck > 0 or failures > 0 or never_sent > 0
     return RuleResult(
         RULE_OUTBOUND,
         firing,
         f"{_LABELS[RULE_OUTBOUND]}: {stuck} message(s) stuck over 24 hours, "
-        f"{failures} failed in the last 24 hours",
+        f"{failures} failed, {never_sent} never sent in the last 24 hours",
     )
 
 

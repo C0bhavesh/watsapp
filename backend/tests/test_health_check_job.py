@@ -428,14 +428,15 @@ async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock
 
 
 async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch, clock) -> None:
-    # Finding 1: a failed send must restore the watermark to its PREVIOUS value (not NULL), so the
-    # next tick re-alerts only the message that failed to send - never the already-alerted ones.
+    # Findings 1 + C (at-least-once): the cursor advances only AFTER a successful send, so a send
+    # that fails/crashes re-alerts on the next tick - and re-alerts ONLY the message that failed,
+    # never the already-committed ones.
     c = get_container()
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     good = FakeOps()
     _install(monkeypatch, good)
     await run_health_check(c)  # seed with no rows
-    # M1 rejected and alerted successfully
+    # M1 rejected and alerted successfully -> cursor committed past M1
     c.health.add_outbound(  # type: ignore[attr-defined]
         "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
         last_error_code="131026",
@@ -443,7 +444,7 @@ async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch,
     clock.t += timedelta(minutes=5)
     await run_health_check(c)
     assert len(_rejected_calls(good)) == 1 and "1 message(s)" in _rejected_calls(good)[-1]
-    # M2 rejected, but this tick's send fails -> watermark restored to just-after-M1
+    # M2 rejected, but this tick's send fails -> cursor NOT advanced
     c.health.add_outbound(  # type: ignore[attr-defined]
         "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
         last_error_code="131047",
@@ -459,3 +460,39 @@ async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch,
     await run_health_check(c)
     calls = _rejected_calls(retry)
     assert len(calls) == 1 and "1 message(s)" in calls[0]
+
+
+async def test_async_delivery_failed_rejection_alerts_immediately_and_once(monkeypatch, clock):
+    # Finding 4: Meta accepted the message, then the delivery-status webhook stamped it
+    # delivery_status='failed' with a non-retryable code while state stays 'template_sent'. It must
+    # still alert immediately, once per message, via the same cursor.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "template_sent", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        delivery_status="failed", last_error_code="131026",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1  # once per message
+
+
+async def test_digest_reports_never_sent_expired_count(monkeypatch, clock) -> None:
+    # Finding 5: never_sent_expired messages are summarised in the DAILY digest (not an immediate
+    # alert) and the digest fires when that count alone is > 0.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "failed", created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1), last_error_code="never_sent_expired",
+    )
+    assert (await run_health_check(c))["messages_sent"] == 1
+    assert "never sent in the last 24 hours" in ops.calls[-1][1]

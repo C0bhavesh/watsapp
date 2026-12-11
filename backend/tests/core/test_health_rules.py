@@ -102,14 +102,27 @@ async def test_outbound_digest_fires_only_when_stuck_over_24h() -> None:
     assert "1 message(s) stuck over 24 hours" in r.summary
 
 
-async def test_outbound_digest_fires_on_any_failure_in_24h_and_reports_both_counts() -> None:
+async def test_outbound_digest_fires_on_any_failure_in_24h_and_reports_three_counts() -> None:
     s = InMemoryHealthStore()
     s.job_last_success = NOW
     s.outbound_failures = 1  # a single ordinary failure, nowhere near the burst threshold
     r = _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND]
     assert r.firing is True
     assert "0 message(s) stuck over 24 hours" in r.summary
-    assert "1 failed in the last 24 hours" in r.summary
+    assert "1 failed" in r.summary
+    assert "0 never sent in the last 24 hours" in r.summary
+
+
+async def test_outbound_digest_fires_on_never_sent_expired_alone() -> None:
+    s = InMemoryHealthStore()
+    s.job_last_success = NOW
+    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
+                   last_error_code="never_sent_expired")
+    r = _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND]
+    assert r.firing is True  # never-sent counts even though it is excluded from the failure count
+    assert "0 message(s) stuck over 24 hours" in r.summary
+    assert "0 failed" in r.summary
+    assert "1 never sent in the last 24 hours" in r.summary
 
 
 async def test_burst_rule_fires_at_five_failures_in_30_minutes() -> None:

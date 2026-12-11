@@ -91,27 +91,29 @@ async def _process_rule(
 async def _process_rejected(
     c: Container, cfg: WhatsAppConfig, owner: str, now: datetime
 ) -> int:
-    """Immediate, once-per-message alert for Meta-rejected (non-retryable) messages.
+    """Immediate alert for Meta-rejected (non-retryable) messages, including async rejections that
+    the delivery-status webhook stamps (delivery_status='failed' with the send row's state
+    unchanged).
 
-    Unlike the latched rules this uses a monotonic WATERMARK (the rejected rule's last_alerted_at),
-    which is always a real DB updated_at, never the app clock. ensure_rejected_cursor seeds it past
-    everything existing on the first tick (no stale alert for historical rejections);
-    advance_rejected_cursor counts rejections strictly newer than the watermark and
-    compare-and-swaps it to the newest counted row, so each message alerts exactly once and two
-    overlapping ticks cannot both alert. There is no all-clear — a rejection is terminal. On a send
-    failure the watermark is restored to its previous value (NOT cleared), so the next tick
-    re-alerts ONLY the message that failed to send, never the already-alerted ones."""
+    Uses a monotonic WATERMARK (the rejected rule's last_alerted_at), always a real DB updated_at,
+    never the app clock. ensure_rejected_cursor seeds it past everything existing on the first tick
+    (no stale alert for historical rejections). peek_rejected counts rejections strictly newer than
+    the watermark WITHOUT moving it; the cursor is advanced (commit_rejected_cursor) only AFTER a
+    successful send. This makes the rule AT-LEAST-ONCE: a crash/failure between peek and send leaves
+    the cursor untouched, so the next tick re-alerts rather than losing the alert. The commit is a
+    compare-and-swap on the old watermark, so two overlapping ticks can never both advance the same
+    batch — the trade-off is that two overlapping ticks may, rarely, both send the SAME alert (a
+    duplicate is acceptable; a dropped alert is not). There is no all-clear — a rejection is
+    terminal."""
     store = c.health
     cursor = await store.ensure_rejected_cursor(RULE_OUTBOUND_REJECTED, now)
-    count, new_cursor = await store.advance_rejected_cursor(
-        RULE_OUTBOUND_REJECTED, cursor, _REJECTED_CODES
-    )
+    count, new_cursor = await store.peek_rejected(cursor, _REJECTED_CODES)
     if count == 0 or new_cursor is None:
         return 0
-    if await _deliver(c.http, cfg, owner, alert_text(rejected_result(count))):
-        return 1
-    await store.restore_rejected_cursor(RULE_OUTBOUND_REJECTED, new_cursor, cursor)
-    return 0
+    if not await _deliver(c.http, cfg, owner, alert_text(rejected_result(count))):
+        return 0  # not advanced -> the next tick re-alerts (at-least-once)
+    await store.commit_rejected_cursor(RULE_OUTBOUND_REJECTED, cursor, new_cursor)
+    return 1
 
 
 async def run_health_check(c: Container) -> dict[str, Any]:

@@ -43,13 +43,12 @@ class HealthStore(Protocol):
     async def purge_events_before(self, cutoff: datetime) -> int: ...
     async def count_stuck_outbound(self, older_than: datetime, created_after: datetime) -> int: ...
     async def count_outbound_failures(self, since: datetime) -> int: ...
+    async def count_never_sent_expired(self, since: datetime) -> int: ...
     async def ensure_rejected_cursor(self, rule_key: str, default_ts: datetime) -> datetime: ...
-    async def advance_rejected_cursor(
-        self, rule_key: str, old: datetime, codes: Sequence[str]
+    async def peek_rejected(
+        self, cursor: datetime, codes: Sequence[str]
     ) -> tuple[int, datetime | None]: ...
-    async def restore_rejected_cursor(
-        self, rule_key: str, new_cursor: datetime, old: datetime
-    ) -> None: ...
+    async def commit_rejected_cursor(self, rule_key: str, old: datetime, new: datetime) -> bool: ...
     async def last_job_success(self, jobname: str) -> datetime | None: ...
     async def ensure_golive(self, now: datetime) -> datetime: ...
     async def get_alert_state(self, rule_key: str) -> AlertState: ...
@@ -115,6 +114,12 @@ class InMemoryHealthStore:
         )
         return self.outbound_failures + rows
 
+    async def count_never_sent_expired(self, since: datetime) -> int:
+        return sum(
+            1 for r in self._outbound
+            if r.updated_at >= since and (r.last_error_code or "") == "never_sent_expired"
+        )
+
     async def ensure_rejected_cursor(self, rule_key: str, default_ts: datetime) -> datetime:
         st = await self.get_alert_state(rule_key)
         if st.last_alerted_at is not None:
@@ -125,29 +130,28 @@ class InMemoryHealthStore:
         self._alerts[rule_key] = AlertState(rule_key, st.state, seed, st.last_changed_at)
         return seed
 
-    async def advance_rejected_cursor(
-        self, rule_key: str, old: datetime, codes: Sequence[str]
+    async def peek_rejected(
+        self, cursor: datetime, codes: Sequence[str]
     ) -> tuple[int, datetime | None]:
+        # Read-only: count rejections strictly newer than the cursor, including async Meta
+        # rejections (delivery_status='failed' with state unchanged). The cursor is NOT advanced
+        # here -- the caller commits it only after a successful send (at-least-once).
         matched = [
             r.updated_at for r in self._outbound
-            if r.updated_at > old and r.state in _FAILURE_STATES
+            if r.updated_at > cursor
+            and (r.state in _FAILURE_STATES or r.delivery_status == "failed")
             and (r.last_error_code or "") in codes
         ]
         if not matched:
             return (0, None)
-        new_max = max(matched)
+        return (len(matched), max(matched))
+
+    async def commit_rejected_cursor(self, rule_key: str, old: datetime, new: datetime) -> bool:
         st = await self.get_alert_state(rule_key)
         if st.last_alerted_at != old:  # compare-and-swap: a concurrent tick already advanced it
-            return (0, None)
-        self._alerts[rule_key] = AlertState(rule_key, st.state, new_max, st.last_changed_at)
-        return (len(matched), new_max)
-
-    async def restore_rejected_cursor(
-        self, rule_key: str, new_cursor: datetime, old: datetime
-    ) -> None:
-        st = await self.get_alert_state(rule_key)
-        if st.last_alerted_at == new_cursor:  # only roll back our own advance
-            self._alerts[rule_key] = AlertState(rule_key, st.state, old, st.last_changed_at)
+            return False
+        self._alerts[rule_key] = AlertState(rule_key, st.state, new, st.last_changed_at)
+        return True
 
     async def last_job_success(self, jobname: str) -> datetime | None:
         if self.job_unavailable:
@@ -233,12 +237,25 @@ class PostgresHealthStore:
             )
         return int(value or 0)
 
+    async def count_never_sent_expired(self, since: datetime) -> int:
+        # Digest-only (Finding 5): messages dropped unsent because their window expired. Excluded
+        # from count_outbound_failures above, so the digest reports them as a distinct third count.
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM outbound_messages WHERE updated_at >= $1 "
+                "AND last_error_code = 'never_sent_expired'",
+                since,
+            )
+        return int(value or 0)
+
     async def ensure_rejected_cursor(self, rule_key: str, default_ts: datetime) -> datetime:
         # One-time seed of the rejection watermark (last_alerted_at of this rule_key). Seeding to
         # the newest existing outbound row means no historical rejection ever pages the owner on the
-        # first tick after deploy; thereafter last_alerted_at is a real DB timestamp, never NULL
-        # (restore rolls back to the previous value, never to NULL), so NULL unambiguously means
-        # "not yet initialised".
+        # first tick after deploy; thereafter last_alerted_at is a real DB timestamp, never NULL (a
+        # failed send simply does not advance it -- it is never cleared), so NULL unambiguously
+        # means "not yet initialised". When no row exists yet the fallback is the DB clock (now()),
+        # NOT default_ts, so the seed can never be skewed by the app clock; default_ts is the
+        # in-memory store's fallback only.
         async with self._pool.acquire() as conn:
             await conn.execute(
                 "INSERT INTO alert_state (rule_key) VALUES ($1) ON CONFLICT (rule_key) DO NOTHING",
@@ -246,54 +263,49 @@ class PostgresHealthStore:
             )
             await conn.execute(
                 "UPDATE alert_state SET last_alerted_at = "
-                "COALESCE((SELECT max(updated_at) FROM outbound_messages), $2) "
+                "COALESCE((SELECT max(updated_at) FROM outbound_messages), now()) "
                 "WHERE rule_key = $1 AND last_alerted_at IS NULL",
-                rule_key, default_ts,
+                rule_key,
             )
             value = await conn.fetchval(
                 "SELECT last_alerted_at FROM alert_state WHERE rule_key = $1", rule_key
             )
+        _ = default_ts  # Postgres seeds from the DB clock; the param satisfies the shared Protocol.
         return value  # type: ignore[no-any-return]
 
-    async def advance_rejected_cursor(
-        self, rule_key: str, old: datetime, codes: Sequence[str]
+    async def peek_rejected(
+        self, cursor: datetime, codes: Sequence[str]
     ) -> tuple[int, datetime | None]:
-        # Messages Meta terminally rejected (non-retryable codes, reused from outbox_drain's
-        # classification). Strict `updated_at > $1`: $1 is the watermark, so an already-alerted row
-        # never re-counts. never_sent_expired is excluded by construction (not in `codes`). The
-        # watermark advances to the MAX updated_at actually counted (a real DB timestamp, never the
-        # app clock). The advance is a compare-and-swap on the OLD watermark so two overlapping
-        # ticks can never both alert the same batch.
+        # Read-only count of Meta-rejected messages (non-retryable codes, reused from outbox_drain's
+        # classification) strictly newer than the cursor. Includes async rejections surfaced by the
+        # delivery-status webhook (delivery_status='failed' with the send row's state unchanged,
+        # e.g. 'template_sent'); that webhook bumps updated_at, so the cursor advances for them too.
+        # never_sent_expired is excluded by construction (not in `codes`). The MAX updated_at is a
+        # real DB timestamp; the cursor is NOT advanced here (the caller commits after a good send).
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT count(*) AS n, max(updated_at) AS mx FROM outbound_messages "
-                "WHERE updated_at > $1 AND state IN ('failed', 'undeliverable') "
+                "WHERE updated_at > $1 "
+                "AND (state IN ('failed', 'undeliverable') OR delivery_status = 'failed') "
                 "AND last_error_code = ANY($2::text[])",
-                old, list(codes),
+                cursor, list(codes),
             )
-            count = int(row["n"] or 0)
-            if count == 0:
-                return (0, None)
-            new_max = row["mx"]
+        count = int(row["n"] or 0)
+        return (count, row["mx"]) if count else (0, None)
+
+    async def commit_rejected_cursor(self, rule_key: str, old: datetime, new: datetime) -> bool:
+        # Advance the watermark old -> new, but only as a compare-and-swap on the OLD value, so two
+        # overlapping ticks can never both advance the same batch. Called ONLY after a successful
+        # send, so a crash/failure between peek and send simply leaves the cursor and re-alerts next
+        # tick (at-least-once).
+        async with self._pool.acquire() as conn:
             won = await conn.fetchrow(
                 "UPDATE alert_state SET last_alerted_at = $2 "
                 "WHERE rule_key = $1 AND last_alerted_at IS NOT DISTINCT FROM $3 "
                 "RETURNING rule_key",
-                rule_key, new_max, old,
+                rule_key, new, old,
             )
-        return (count, new_max) if won is not None else (0, None)
-
-    async def restore_rejected_cursor(
-        self, rule_key: str, new_cursor: datetime, old: datetime
-    ) -> None:
-        # Roll the watermark back to its previous value after a failed send, but only if it is still
-        # the value we set (IS NOT DISTINCT FROM), so a later tick's advance is never clobbered.
-        async with self._pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE alert_state SET last_alerted_at = $3 "
-                "WHERE rule_key = $1 AND last_alerted_at IS NOT DISTINCT FROM $2",
-                rule_key, new_cursor, old,
-            )
+        return won is not None
 
     async def last_job_success(self, jobname: str) -> datetime | None:
         try:

@@ -7,8 +7,11 @@ stopped working. ``run_outbox_drain`` remains as a manual/backstop tool: it is i
 ``GET /internal/jobs/outbox_drain`` (a manual/admin ``POST`` with ``X-Cron-Secret`` also works) and
 picks up anything the inline path could not complete (a shadow/off row left queued, a timed-out or
 retryable send bumped back to ``queued``, or a row stranded ``processing`` by a killed inline
-invocation). It is currently WITHOUT a working scheduler, so treat it as a manual backstop, not an
-automatic safety net. Each run atomically claims queued ``outbound_messages`` rows
+invocation). The ``outbox-retry-sweep`` pg_cron job (every 5 minutes, same ``X-Cron-Secret`` pattern
+as the other sweeps) now drives it on a schedule, bounded by a per-run time budget
+(``_DRAIN_TIME_BUDGET_SECONDS``) and a per-call send timeout (``_DRAIN_SEND_TIMEOUT_SECONDS``) so a
+run always fits inside the function's ``maxDuration``; it is still invocable manually as a backstop.
+Each run atomically claims queued ``outbound_messages`` rows
 (``queued -> processing``) and sends each ``cod_confirmation`` template with the deterministic
 ``order:confirm:{gid}`` / ``order:cancel:{gid}`` quick-reply button payloads — byte-for-byte the
 same per-row state machine (``send_one_outbound``) the inline path uses.
@@ -66,6 +69,24 @@ _DEDUPE_PREFIXES = (
 # picked up by the next 1-minute tick, and any row stranded 'processing' by a killed invocation is
 # reclaimed by claim_queued_outbound's staleness predicate.
 _CLAIM_LIMIT = 5
+
+# Per-run WALL-CLOCK budget for the scheduled drain (the ``outbox-retry-sweep`` pg_cron job). The
+# run stops sending once this is spent; any still-claimed rows stay 'processing' and are reclaimed
+# by claim_queued_outbound's 10-minute staleness predicate on a later tick (never stranded, never
+# double-sent). Combined with the bounded per-call timeout below, a full _CLAIM_LIMIT batch
+# (5 x _DRAIN_SEND_TIMEOUT_SECONDS = 40s <= 45s) comfortably fits inside the budget, so the deadline
+# is a backstop for a pathological slow run, not the normal exit. Set the Vercel function
+# maxDuration above this budget + one in-flight send (owner deploy config).
+_DRAIN_TIME_BUDGET_SECONDS = 45.0
+
+# Per-call (httpx) send timeout on the SCHEDULED cron-drain path. Unlike the historical "no <5s ack
+# constraint -> use send_template's 20s default" rationale, a scheduled invocation DOES have a
+# platform maxDuration ceiling, so a single hung/slow Meta connection must not be able to consume
+# the whole per-run budget (the budget check only runs BETWEEN rows). A slow-but-responding Meta
+# surfaces as a typed WhatsAppSendError (httpx timeout) and flows through the normal cron
+# bump-and-requeue path, exactly like any other transport error -> the row is retried next tick,
+# never stranded. Mirrors the inline path's "overall budget + strictly-smaller per-op timeout".
+_DRAIN_SEND_TIMEOUT_SECONDS = 8.0
 
 # Short, path-specific OVERALL BUDGET for the INLINE order-confirmation send (send_inline_outbound),
 # which runs synchronously inside the Shopify orders/create webhook request BEFORE the ack. It is
@@ -357,7 +378,26 @@ async def send_one_outbound(
     return OUTCOME_FAILED if state == "failed" else OUTCOME_RETRY
 
 
-async def run_outbox_drain(c: Container) -> dict[str, object]:
+async def run_outbox_drain(
+    c: Container,
+    *,
+    time_budget: float = _DRAIN_TIME_BUDGET_SECONDS,
+    send_timeout: float = _DRAIN_SEND_TIMEOUT_SECONDS,
+) -> dict[str, object]:
+    """Send a bounded batch of queued outbound rows; the scheduled ``outbox-retry-sweep`` entry.
+
+    Picks up ONLY rows that are safe to (re)send: a never-attempted row (reminders, a row left
+    queued because ``send_mode`` was ``off`` at ingest) and a row whose last attempt was a definite
+    retryable failure (Meta 5xx / 429 / network error) that ``bump_outbound_attempt`` moved back to
+    ``queued``. It can NEVER re-send a terminal row: an outcome-unknown inline send is written
+    terminal ``failed``/``inline_timeout`` and an undeliverable Meta code is written
+    ``undeliverable`` -- neither is ``queued``, so ``claim_queued_outbound`` never returns it. The
+    send-error classification is the ONE in ``send_one_outbound`` (reused, not duplicated).
+
+    ``time_budget`` bounds the whole run and ``send_timeout`` bounds each Meta call, so a run always
+    fits inside the function's maxDuration even if Meta is slow (see the two module constants). Both
+    are overridable for tests; the cron entry uses the defaults.
+    """
     controls = await load_controls(c.config)
     if controls.send_mode == "off":
         return {"drained": 0, "sent": 0, "suppressed": 0, "reason": "send_mode off"}
@@ -366,9 +406,18 @@ async def run_outbox_drain(c: Container) -> dict[str, object]:
         return {"drained": 0, "error": "whatsapp not configured"}
 
     rows = await c.ingest.claim_queued_outbound(limit=_CLAIM_LIMIT)
-    sent = suppressed = failed = undeliverable = 0
+    sent = suppressed = failed = undeliverable = skipped = 0
+    deadline = asyncio.get_running_loop().time() + time_budget
     for row in rows:
-        outcome = await send_one_outbound(c, cfg, controls, row)
+        # Per-run time budget backstop: once the wall-clock budget is spent, stop sending. The
+        # remaining claimed rows stay 'processing' and are reclaimed by claim_queued_outbound's
+        # 10-minute staleness predicate on a later tick -- never stranded, never double-sent. The
+        # bounded send_timeout keeps a single hung Meta connection from blowing the budget between
+        # these checks.
+        if asyncio.get_running_loop().time() >= deadline:
+            skipped += 1
+            continue
+        outcome = await send_one_outbound(c, cfg, controls, row, timeout=send_timeout)
         if outcome == OUTCOME_SENT:
             sent += 1
         elif outcome == OUTCOME_SUPPRESSED:
@@ -379,13 +428,18 @@ async def run_outbox_drain(c: Container) -> dict[str, object]:
             failed += 1
         # OUTCOME_RETRY: bumped but still queued -> not a terminal count, exactly as before.
 
-    return {
+    result: dict[str, object] = {
         "drained": len(rows),
         "sent": sent,
         "suppressed": suppressed,
         "failed": failed,
         "undeliverable": undeliverable,
     }
+    if skipped:
+        # Only surfaced when the budget actually curtailed the run, so the steady-state result dict
+        # (and every existing exact-match assertion on it) is unchanged.
+        result["skipped"] = skipped
+    return result
 
 
 def _inline_failure_code(exc: BaseException) -> str:

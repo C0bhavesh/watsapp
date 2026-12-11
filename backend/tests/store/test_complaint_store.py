@@ -251,6 +251,18 @@ async def test_delete_by_phone_removes_intakes_and_media_of_that_phone_only(h: H
     assert await h.intakes.latest_for_conversation(other) is not None
 
 
+def test_schema_indexes_complaint_intakes_by_conversation() -> None:
+    """Task 7 carry-forward: latest_for_conversation (WHERE conversation_id ORDER BY id DESC) and
+    the conversations ON DELETE CASCADE must not sequentially scan complaint_intakes. The index is
+    additive and idempotent (IF NOT EXISTS), like every other statement in schema.sql."""
+    sql = _SCHEMA.read_text()
+    stmt = (
+        "CREATE INDEX IF NOT EXISTS idx_complaint_intakes_conversation "
+        "ON complaint_intakes (conversation_id, id);"
+    )
+    assert stmt in sql
+
+
 async def test_delete_by_phone_also_covers_rows_whose_own_phone_differs(h: Harness) -> None:
     if not h.is_postgres:
         pytest.skip("in-memory stores have no conversation->phone link")

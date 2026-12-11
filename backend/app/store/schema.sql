@@ -467,6 +467,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_complaint_intakes_one_collecting
     ON complaint_intakes (conversation_id) WHERE status = 'collecting';
 CREATE INDEX IF NOT EXISTS idx_complaint_intakes_collecting_last_msg
     ON complaint_intakes (last_customer_msg_at) WHERE status = 'collecting';
+-- Supports latest_for_conversation (WHERE conversation_id = $1 ORDER BY id DESC LIMIT 1) and the
+-- conversations ON DELETE CASCADE, so neither sequentially scans complaint_intakes. Additive +
+-- idempotent (CREATE INDEX IF NOT EXISTS), applied the same way every other index here is.
+CREATE INDEX IF NOT EXISTS idx_complaint_intakes_conversation ON complaint_intakes (conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_complaint_intakes_case ON complaint_intakes (case_id);
 CREATE INDEX IF NOT EXISTS idx_complaint_intakes_phone ON complaint_intakes (phone_e164);
 ALTER TABLE complaint_intakes ENABLE ROW LEVEL SECURITY;
@@ -492,7 +496,8 @@ CREATE TABLE IF NOT EXISTS complaint_media (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_complaint_media_wa_media_id ON complaint_media (wa_media_id);
 CREATE INDEX IF NOT EXISTS idx_complaint_media_conversation
     ON complaint_media (conversation_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_complaint_media_pending ON complaint_media (id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_complaint_media_pending
+    ON complaint_media (id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_complaint_media_intake ON complaint_media (intake_id);
 CREATE INDEX IF NOT EXISTS idx_complaint_media_phone ON complaint_media (phone_e164);
 ALTER TABLE complaint_media ENABLE ROW LEVEL SECURITY;

@@ -5,12 +5,13 @@ below): the ``orders/create`` webhook queues a row and then sends THAT row inlin
 single-row ``await`` before the ack — because the external scheduler that used to drive the drain
 stopped working. ``run_outbox_drain`` remains as a manual/backstop tool: it is invoked via
 ``GET /internal/jobs/outbox_drain`` (a manual/admin ``POST`` with ``X-Cron-Secret`` also works) and
-picks up anything the inline path could not complete (a shadow/off row left queued, a timed-out or
-retryable send bumped back to ``queued``, or a row stranded ``processing`` by a killed inline
+picks up anything the inline path could not complete (a shadow/off row left queued, a retryable
+connect-phase send bumped back to ``queued``, or a row stranded ``processing`` by a killed inline
 invocation). The ``outbox-retry-sweep`` pg_cron job (every 5 minutes, same ``X-Cron-Secret`` pattern
 as the other sweeps) now drives it on a schedule, bounded by a per-run time budget
-(``_DRAIN_TIME_BUDGET_SECONDS``) and a per-call send timeout (``_DRAIN_SEND_TIMEOUT_SECONDS``) so a
-run always fits inside the function's ``maxDuration``; it is still invocable manually as a backstop.
+(``_DRAIN_TIME_BUDGET_SECONDS``) and a per-call send timeout (``_DRAIN_SEND_TIMEOUT_SECONDS``); its
+~61s worst-case run (see those constants) fits inside the function's ``maxDuration`` only once the
+owner sets ``maxDuration`` >= 70s. It is still invocable manually as a backstop.
 Each run atomically claims queued ``outbound_messages`` rows
 (``queued -> processing``) and sends each ``cod_confirmation`` template with the deterministic
 ``order:confirm:{gid}`` / ``order:cancel:{gid}`` quick-reply button payloads — byte-for-byte the
@@ -71,21 +72,23 @@ _DEDUPE_PREFIXES = (
 _CLAIM_LIMIT = 5
 
 # Per-run WALL-CLOCK budget for the scheduled drain (the ``outbox-retry-sweep`` pg_cron job). The
-# run stops sending once this is spent; any still-claimed rows stay 'processing' and are reclaimed
-# by claim_queued_outbound's 10-minute staleness predicate on a later tick (never stranded, never
-# double-sent). Combined with the bounded per-call timeout below, a full _CLAIM_LIMIT batch
-# (5 x _DRAIN_SEND_TIMEOUT_SECONDS = 40s <= 45s) comfortably fits inside the budget, so the deadline
-# is a backstop for a pathological slow run, not the normal exit. Set the Vercel function
-# maxDuration above this budget + one in-flight send (owner deploy config).
+# deadline gates STARTING each row: once it is spent the loop stops and any still-claimed rows stay
+# 'processing', reclaimed by claim_queued_outbound's 10-minute staleness predicate on a later tick
+# (never stranded, never double-sent). Because the check is per-row, the WORST-CASE wall-clock of a
+# run EXCEEDS this budget: the last row can start at ~44.9s, then run up to the per-call timeout
+# (8s) AND do one image-less media retry of up to another 8s -> ~61s. So the owner must set the
+# Vercel function maxDuration to >= 70s and the pg_cron net.http_post timeout_milliseconds to 70000
+# (owner deploy config), comfortably above that ~61s worst case.
 _DRAIN_TIME_BUDGET_SECONDS = 45.0
 
 # Per-call (httpx) send timeout on the SCHEDULED cron-drain path. Unlike the historical "no <5s ack
 # constraint -> use send_template's 20s default" rationale, a scheduled invocation DOES have a
 # platform maxDuration ceiling, so a single hung/slow Meta connection must not be able to consume
-# the whole per-run budget (the budget check only runs BETWEEN rows). A slow-but-responding Meta
-# surfaces as a typed WhatsAppSendError (httpx timeout) and flows through the normal cron
-# bump-and-requeue path, exactly like any other transport error -> the row is retried next tick,
-# never stranded. Mirrors the inline path's "overall budget + strictly-smaller per-op timeout".
+# the whole per-run budget (the budget check only runs BETWEEN rows). It also bounds the ~61s
+# worst-case above. Note a read/write/pool timeout here is an AMBIGUOUS send (the request may have
+# reached Meta), so it is made TERMINAL, NOT requeued (see the WhatsAppSendError handling in
+# send_one_outbound); only a connect-phase failure (nothing written) is retried next tick. Mirrors
+# the inline path's "overall budget + strictly-smaller per-op timeout".
 _DRAIN_SEND_TIMEOUT_SECONDS = 8.0
 
 # Short, path-specific OVERALL BUDGET for the INLINE order-confirmation send (send_inline_outbound),
@@ -350,18 +353,34 @@ async def send_one_outbound(
                 "retrying image-less", row.id,
             )
             result = await _send(None)
-    except WhatsAppSendError:
-        # Inline path: a transport error / httpx timeout is an AMBIGUOUS-acceptance case (Meta may
-        # have received the request but we never read its response), so it must NOT be requeued.
-        # Re-raise so send_inline_outbound records the row TERMINAL 'failed' instead of bumping.
+    except WhatsAppSendError as exc:
+        # Inline path: any transport error is an AMBIGUOUS-acceptance case (Meta may have received
+        # the request but we never read its response), so it must NOT be requeued. Re-raise so
+        # send_inline_outbound records the row TERMINAL 'failed' instead of bumping (unchanged).
         if overall_timeout is not None:
             raise
-        # Cron path: retryable. Bump and move on — never abort the drain. The exception text (an
-        # httpx network error) carries no secret, but is not logged to keep the drain output clean;
-        # the row id is enough to trace.
-        logger.warning("outbox drain: transport error sending row %s (retry queued)", row.id)
-        await c.ingest.bump_outbound_attempt(row.id, "transport_error")
-        return OUTCOME_RETRY
+        # Cron path: split connect-phase from ambiguous. A connect-phase failure (ConnectError /
+        # ConnectTimeout) never wrote the request, so nothing reached Meta -> retry is safe: bump
+        # and move on, never abort the drain. The exception text carries no secret but is not
+        # logged; the row id is enough to trace.
+        if exc.connect_phase:
+            logger.warning(
+                "outbox drain: connect-phase transport error sending row %s (retry queued)", row.id
+            )
+            await c.ingest.bump_outbound_attempt(row.id, "transport_error")
+            return OUTCOME_RETRY
+        # Ambiguous transport failure (read/write/pool timeout, remote protocol error, ...): the
+        # request may already be in flight and Meta may have accepted it, so this row must NEVER be
+        # resent. Write it TERMINAL 'failed' via the SAME guard + _inline_failure_code the inline
+        # path uses, so both send paths agree ('inline_timeout' for a timeout, else 'inline_error').
+        # fail_outbound_if_processing is a no-op on any non-'processing' row.
+        failure_code = _inline_failure_code(exc)
+        await c.ingest.fail_outbound_if_processing(row.id, failure_code)
+        logger.warning(
+            "outbox drain: ambiguous transport error sending row %s -> %s (terminal, not resent)",
+            row.id, failure_code,
+        )
+        return OUTCOME_FAILED
 
     if result.ok:
         # The terminal success write runs OUTSIDE the wait_for (which bounded only the HTTP send)
@@ -394,9 +413,10 @@ async def run_outbox_drain(
     ``undeliverable`` -- neither is ``queued``, so ``claim_queued_outbound`` never returns it. The
     send-error classification is the ONE in ``send_one_outbound`` (reused, not duplicated).
 
-    ``time_budget`` bounds the whole run and ``send_timeout`` bounds each Meta call, so a run always
-    fits inside the function's maxDuration even if Meta is slow (see the two module constants). Both
-    are overridable for tests; the cron entry uses the defaults.
+    ``time_budget`` gates starting each row and ``send_timeout`` bounds each Meta call; the
+    resulting ~61s worst-case run (see the two module constants) fits inside the function's
+    maxDuration only once the owner sets maxDuration >= 70s. Both are overridable for tests; the
+    cron entry uses the defaults.
     """
     controls = await load_controls(c.config)
     if controls.send_mode == "off":

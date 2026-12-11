@@ -14,13 +14,14 @@ Owner decisions under test (2026-12-01):
   double-send the same row (atomic claim).
 """
 
+import asyncio
 import json
 
 import httpx
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
-from app.channels.whatsapp_sender import SendResult
+from app.channels.whatsapp_sender import SendResult, WhatsAppSendError
 from app.deps import get_container, reset_container
 from app.jobs.outbox_drain import _DRAIN_SEND_TIMEOUT_SECONDS, run_outbox_drain
 from app.store.base import MappingUpsert, OutboundDraft
@@ -72,6 +73,15 @@ def _install_sender(monkeypatch: pytest.MonkeyPatch, sender: FakeSender) -> None
 async def _view(c, dedupe_key: str):
     """Fetch the single outbound row with this dedupe_key from the recent-outbound view."""
     return next(v for v in await c.ingest.recent_outbound(10) if v.dedupe_key == dedupe_key)
+
+
+def _wrapped(exc: httpx.HTTPError) -> WhatsAppSendError:
+    """Build the WhatsAppSendError exactly as whatsapp_sender._post_message would for this httpx
+    transport error: connect_phase set from the exception type, original attached as __cause__."""
+    connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+    err = WhatsAppSendError(str(exc), connect_phase=connect_phase)
+    err.__cause__ = exc
+    return err
 
 
 async def _seed_row(gid: str, dedupe_key: str | None = None) -> int | None:
@@ -217,6 +227,118 @@ async def test_order_confirmation_after_unknown_outcome_is_never_resent(
     assert sender.calls == []  # the confirmation is never resent after an unknown outcome
 
 
+# --- cron transport errors: connect-phase retryable vs ambiguous terminal --------------------
+
+async def test_cron_read_timeout_is_terminal_not_resent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A ReadTimeout happens AFTER the request was written: Meta may already have accepted the
+    # message, so the outcome is unknown. The owner rule (an outcome-unknown row is never resent)
+    # means the sweep must mark this row TERMINAL ('failed'/'inline_timeout'), NOT bump it back to
+    # 'queued' for a later run. Proven by running the sweep twice: exactly ONE send attempt.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/20"  # an order confirmation -> the owner-called-out case
+    await _seed_row(gid)
+    sender = FakeSender([_wrapped(httpx.ReadTimeout("read timed out"))])
+    _install_sender(monkeypatch, sender)
+
+    first = await run_outbox_drain(c)
+    assert first["sent"] == 0
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "failed"
+    assert view.last_error_code == "inline_timeout"
+
+    second = await run_outbox_drain(c)
+    assert second["drained"] == 0  # terminal row is never re-claimed
+    assert len(sender.calls) == 1  # the ambiguous send was attempted exactly once
+
+
+async def test_cron_write_timeout_is_terminal_not_resent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A WriteTimeout is also ambiguous (the request may have been partially/fully written).
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/21"
+    await _seed_row(gid)
+    sender = FakeSender([_wrapped(httpx.WriteTimeout("write timed out"))])
+    _install_sender(monkeypatch, sender)
+
+    await run_outbox_drain(c)
+    await run_outbox_drain(c)
+
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "failed"
+    assert view.last_error_code == "inline_timeout"
+    assert len(sender.calls) == 1
+
+
+async def test_cron_remote_protocol_error_is_terminal_not_resent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A RemoteProtocolError (server disconnected mid-exchange) is ambiguous and NOT a timeout, so
+    # it is terminal with the 'inline_error' code (mirrors the inline path's _inline_failure_code).
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/22"
+    await _seed_row(gid)
+    sender = FakeSender([_wrapped(httpx.RemoteProtocolError("server disconnected"))])
+    _install_sender(monkeypatch, sender)
+
+    await run_outbox_drain(c)
+    await run_outbox_drain(c)
+
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "failed"
+    assert view.last_error_code == "inline_error"
+    assert len(sender.calls) == 1
+
+
+async def test_cron_connect_error_stays_retryable_and_sends_next_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A ConnectError (DNS / connection refused) happens BEFORE the request is written: nothing
+    # reached Meta, so a resend is safe. The sweep must bump it back to 'queued' (retryable) and a
+    # later run sends it -- it must NOT be made terminal.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/23"
+    await _seed_row(gid)
+    sender = FakeSender([
+        _wrapped(httpx.ConnectError("connection refused")),
+        SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
+    ])
+    _install_sender(monkeypatch, sender)
+
+    first = await run_outbox_drain(c)
+    assert first["sent"] == 0
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "queued"
+    assert view.attempts == 1
+
+    second = await run_outbox_drain(c)
+    assert second["sent"] == 1
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "sent"
+    assert len(sender.calls) == 2  # retried on the next run after the connect-phase failure
+
+
+async def test_cron_connect_timeout_stays_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ConnectTimeout is also connect-phase (nothing sent) -> retryable, even though it is a
+    # TimeoutException (which the ambiguous path would otherwise classify 'inline_timeout').
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/24"
+    await _seed_row(gid)
+    sender = FakeSender([_wrapped(httpx.ConnectTimeout("connect timed out"))])
+    _install_sender(monkeypatch, sender)
+
+    result = await run_outbox_drain(c)
+
+    assert result["sent"] == 0
+    assert result["failed"] == 0
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "queued"
+    assert view.attempts == 1
+
+
 # --- kill switch, attempts cap, concurrency --------------------------------------------------
 
 async def test_send_mode_off_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,6 +426,36 @@ async def test_exhausted_time_budget_sends_nothing_and_reports_skipped(
     assert result["sent"] == 0
     assert result["skipped"] == result["drained"]
     assert sender.calls == []
+
+
+async def test_budget_expires_mid_batch_sends_some_skips_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Realistic case: the per-run budget runs out partway through the claimed batch. Rows already
+    # sent stay sent; the rest are left (claimed, 'processing') and reported 'skipped' for a later
+    # reclaim -- the run must not keep sending past the budget. A per-send sleep (0.2s) wider than
+    # the 0.1s budget makes exactly the first row land before the deadline and the rest skip.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    for n in (30, 31, 32):
+        await _seed_row(f"gid://shopify/Order/{n}")
+
+    calls = 0
+
+    async def _slow_ok(*args: object, **kwargs: object) -> SendResult:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.2)
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", _slow_ok)
+
+    result = await run_outbox_drain(c, time_budget=0.1)
+
+    assert result["drained"] == 3
+    assert result["sent"] == 1  # only the first row fit inside the budget
+    assert result["skipped"] == 2  # the other two were left for a later reclaim
+    assert calls == 1  # nothing was sent after the budget expired
 
 
 async def test_normal_budget_omits_skipped_key(monkeypatch: pytest.MonkeyPatch) -> None:

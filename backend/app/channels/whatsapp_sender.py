@@ -53,7 +53,20 @@ def _safe_error(resp: httpx.Response, access_token: str) -> str:
 
 
 class WhatsAppSendError(Exception):
-    """Raised on a transport failure (network/timeout) -- not a >=400 HTTP response."""
+    """Raised on a transport failure (network/timeout) -- not a >=400 HTTP response.
+
+    ``connect_phase`` is True ONLY when the failure happened while establishing the connection
+    (``httpx.ConnectError`` / ``httpx.ConnectTimeout``) -- i.e. the request was NEVER written, so
+    nothing reached Meta and a resend is safe. Every other transport failure (read/write/pool
+    timeout, remote protocol error, ...) is AMBIGUOUS: the request may already have been written and
+    Meta may have accepted the message, so it must NOT be resent. Defaults to False (ambiguous) so
+    an unclassified error fails safe -- never resent. The original httpx exception is kept as
+    ``__cause__`` for the timeout-vs-other classification both send paths share.
+    """
+
+    def __init__(self, message: str, *, connect_phase: bool = False) -> None:
+        super().__init__(message)
+        self.connect_phase = connect_phase
 
 
 @dataclass(frozen=True)
@@ -80,7 +93,11 @@ async def _post_message(
             _messages_url(cfg), json=payload, headers=headers, timeout=timeout
         )
     except httpx.HTTPError as exc:
-        raise WhatsAppSendError(str(exc)) from exc
+        # Connect-phase failures (DNS / refused / connect timeout) mean the request was never
+        # written, so nothing reached Meta -> a resend is safe. Everything else (read/write/pool
+        # timeout, remote protocol error, ...) is ambiguous: the request may already be in flight.
+        connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+        raise WhatsAppSendError(str(exc), connect_phase=connect_phase) from exc
     if resp.status_code >= 400:
         return SendResult(
             ok=False,

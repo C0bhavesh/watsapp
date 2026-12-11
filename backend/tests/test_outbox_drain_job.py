@@ -981,7 +981,10 @@ async def test_transport_error_bumps_and_continues(monkeypatch: pytest.MonkeyPat
     await _seed_row(second_gid)
     sender = FakeSender(
         [
-            WhatsAppSendError("network down"),
+            # A connect-phase failure (nothing written to Meta) is the retryable transport case:
+            # it bumps back to 'queued' for a later run. An AMBIGUOUS transport error is terminal
+            # instead -- that split is covered in tests/test_outbox_retry_sweep.py.
+            WhatsAppSendError("network down", connect_phase=True),
             SendResult(ok=True, status_code=200, wamid="wamid.2", error=None),
         ]
     )

@@ -2224,14 +2224,17 @@ async def test_post_text_event_threads_history_into_router_classification(
 async def test_post_image_event_calls_handle_inbound_image_then_run_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.channels.whatsapp_inbound import InboundText
+    from app.channels.whatsapp_inbound import InboundText, MediaRef
 
     async def fake_handle_inbound_image(c, cfg, event, budget_seconds):
         assert event.media_id == "MEDIA1"
+        # Mirror the real handle_inbound_image: a synthesized media event carries a MediaRef, so
+        # conversation._stored_text trusts its (already-neutralized) marker instead of defanging it.
         return InboundText(
             message_id=event.message_id, wa_id=event.wa_id,
             text="what's the price? [Photo — appears to show: a black hoodie]",
             timestamp=event.timestamp,
+            media=MediaRef("photo", event.media_id, event.mime_type),
         )
 
     monkeypatch.setattr("app.channels.whatsapp.handle_inbound_image", fake_handle_inbound_image)

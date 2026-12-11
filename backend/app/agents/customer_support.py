@@ -44,6 +44,8 @@ set "handoff" to true and a teammate will take over this same chat.
 If you set "handoff" to true because the customer reports a damaged or defective item they
 received, also set "complaint_kind" to "damaged"; if they received the wrong item, set it to
 "wrong_item"; otherwise set it to null.
+If the customer is angry or abusive, or asks to speak to a person, set
+"complaint_kind" to null even when they also mention a damaged or wrong item.
 
 Respond with STRICT JSON only, no other text:
 {{"reply": "<your reply to the customer>", "handoff": <true or false>, \

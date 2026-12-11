@@ -211,3 +211,11 @@ def test_model_complaint_kind(data: dict[str, object] | None, expected: str | No
 def test_handoff_contract_asks_for_the_complaint_kind() -> None:
     assert '"complaint_kind"' in HANDOFF_JSON_CONTRACT
     assert "wrong_item" in HANDOFF_JSON_CONTRACT
+
+
+def test_handoff_contract_nulls_complaint_kind_for_anger_or_person_requests() -> None:
+    """Anger/abuse or an explicit request for a person is an immediate handoff, never a
+    collect-first intake -- the contract tells the model to null complaint_kind for those so the
+    deterministic checks and the model agree."""
+    assert "angry or abusive, or asks to speak to a person" in HANDOFF_JSON_CONTRACT
+    assert '"complaint_kind" to null even when' in HANDOFF_JSON_CONTRACT

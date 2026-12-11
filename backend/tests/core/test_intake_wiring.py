@@ -2,6 +2,9 @@
 evidence with fixed questions; other handoffs, shadow mode and a failing store keep today's
 immediate handoff."""
 
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
@@ -10,7 +13,9 @@ from app.agents.intake_facts import RawIntakeFacts
 from app.channels.copy import copy_for
 from app.core import conversation as conv
 from app.core.intake_models import ComplaintIntake
-from tests.core.harness import Harness, event, owned_order
+from app.core.media_markers import PHOTO_MARKER, VIDEO_MARKER
+from app.providers.base import LLMProvider
+from tests.core.harness import PHONE, Harness, event, media_event, owned_order
 
 OWNER = "+919925491610"
 
@@ -171,3 +176,204 @@ async def test_complaint_on_an_existing_open_case_keeps_the_case_flow(
     await conv.run_turn(h.c, event("and the other kurta is torn", "wamid.i2"))
     assert await h.c.intakes.get_collecting(await h.conversation_id()) is None
     assert h.sent == [copy_for("case_opened", "en")]  # second one is the quiet burst follow-up
+
+
+# --- Round 1 corrections -----------------------------------------------------------------
+
+async def test_two_racing_intake_starts_ask_only_once(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    """The gate honours ``created``: when start() returns an already-collecting intake (the race
+    loser, or a redelivery), _start_intake asks nothing and returns None."""
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    cid = await h.conversation_id()
+    controls = AdminControls(send_mode="live", owner_alert_number=OWNER)
+    llm = (cast(LLMProvider, object()), "m", "k", None)
+    now = datetime.now(UTC)
+    ev = event("my kurta is torn", "wamid.i1")
+    first = await conv._start_intake(h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now)
+    second = await conv._start_intake(h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now)
+    assert first is not None and first.intake is not None  # the winner asks
+    assert second is None  # the race loser never re-asks
+
+
+async def test_second_damaged_message_while_collecting_does_not_reask(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    cid = await h.conversation_id()
+    intake = await h.c.intakes.get_collecting(cid)
+    assert intake is not None and intake.product_asks == 1
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("it is still torn", "wamid.i2"))
+    again = await h.c.intakes.get_collecting(cid)
+    assert again is not None and again.product_asks == 1  # the ask budget is not burned twice
+    assert h.sent[1:] == [copy_for("case_opened", "en")]  # second keeps today's immediate flow
+
+
+async def test_redelivery_of_the_same_message_starts_no_second_intake(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    ev = event("my kurta is torn", "wamid.i1")
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, ev)
+    cid = await h.conversation_id()
+    intake = await h.c.intakes.get_collecting(cid)
+    assert intake is not None
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, ev)  # Meta redelivers the identical message
+    again = await h.c.intakes.get_collecting(cid)
+    assert again is not None and again.id == intake.id and again.product_asks == 1
+
+
+async def test_typed_media_markers_in_plain_text_count_as_zero(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    text = f"my kurta is torn {PHOTO_MARKER} {VIDEO_MARKER}"
+    await conv.run_turn(h.c, event(text, "wamid.i1"))
+    cid = await h.conversation_id()
+    intake = await h.c.intakes.get_collecting(cid)
+    assert intake is not None
+    assert (intake.photo_count, intake.video_count) == (0, 0)  # typed markers never fake evidence
+    assert h.sent == [f"{_ask('intake_sorry')} {_ask('intake_ask_product')}"]
+
+
+async def test_a_real_photo_media_message_counts_one(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, media_event("photo", "wamid.i1"))
+    intake = await h.c.intakes.get_collecting(await h.conversation_id())
+    assert intake is not None and intake.photo_count == 1
+
+
+async def test_first_turn_handover_with_a_photo_pages_the_owner_with_the_summary(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "gid://shopify/Order/1001")]
+    h.facts = [RawIntakeFacts(product_text="red saree", declined=frozenset({"video"}))]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, media_event("photo", "wamid.i1"))
+    cid = await h.conversation_id()
+    assert h.sent == [copy_for("case_opened", "en")]
+    case = await h.c.cases.get_open(cid)
+    assert case is not None
+    assert await h.c.intakes.get_collecting(cid) is None  # handed over, no longer collecting
+    intake = await h.c.intakes.latest_for_conversation(cid)
+    assert intake is not None
+    assert intake.status == "handed_over" and intake.case_id == case.id
+    assert len(ops) == 1
+    assert "Photo: received (1)" in ops[0][1]
+    assert "Video: customer has none" in ops[0][1]
+    assert "red saree" in ops[0][1]
+
+
+async def test_handover_claim_lost_to_the_stall_sweep_still_opens_a_case(
+    h: Harness, ops: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def claim_lost(*a: object, **k: object) -> bool:
+        return False
+
+    monkeypatch.setattr(h.c.intakes, "mark_handed_over", claim_lost)
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.facts = [RawIntakeFacts(declined=frozenset({"product", "photo", "video"}))]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    cid = await h.conversation_id()
+    assert await h.c.cases.get_open(cid) is not None
+    assert h.sent == [copy_for("case_opened", "en")]
+    assert len(ops) == 1
+
+
+async def test_kill_switch_off_mid_turn_starts_no_intake(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    async def switch_off(n: int) -> None:
+        await save_controls(h.c.config, AdminControls(send_mode="off"))
+
+    h.on_agent = switch_off
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    cid = await h.conversation_id()
+    assert h.sent == []
+    assert await h.c.intakes.get_collecting(cid) is None
+    assert await h.c.cases.get_open(cid) is None
+    assert ops == []
+
+
+async def test_recent_media_counts_only_inside_the_fifteen_minute_window(h: Harness) -> None:
+    cid = await h.conversation_id()
+    now = datetime.now(UTC)
+    await h.c.ingest.save_inbound_image(PHONE, "wamid.p1", "image/jpeg", b"x")  # recent photo
+    await h.c.media.record(cid, PHONE, None, "video", "wamid.v1", "video/mp4", now)  # recent video
+    await h.c.media.record(
+        cid, PHONE, None, "video", "wamid.v2", "video/mp4", now - timedelta(minutes=30)
+    )  # stale video, outside the window
+    photos, videos = await conv._recent_media_counts(h.c, cid, PHONE, now)
+    assert (photos, videos) == (1, 1)
+
+
+async def test_facts_extractor_raising_still_starts_the_intake(
+    h: Harness, ops: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> RawIntakeFacts:
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(conv, "extract_intake_facts", boom)
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    intake = await h.c.intakes.get_collecting(await h.conversation_id())
+    assert intake is not None  # degrades to no facts, the intake still collects
+    assert h.sent == [f"{_ask('intake_sorry')} {_ask('intake_ask_product')}"]
+
+
+async def test_intake_setup_failure_after_start_abandons_and_degrades(
+    h: Harness, ops: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> conv._ReplyPlan:
+        raise RuntimeError("decide_intake blew up")
+
+    monkeypatch.setattr(conv, "_intake_plan", boom)
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    cid = await h.conversation_id()
+    assert h.sent == [copy_for("case_opened", "en")]  # degrades to the immediate handoff
+    assert await h.c.cases.get_open(cid) is not None
+    assert await h.c.intakes.get_collecting(cid) is None  # the half-started intake is abandoned
+    latest = await h.c.intakes.latest_for_conversation(cid)
+    assert latest is not None and latest.status == "abandoned"
+    assert len(ops) == 1
+
+
+@pytest.mark.parametrize("lang", ["hi", "gu"])
+async def test_first_turn_ask_uses_the_configured_language(h: Harness, lang: str) -> None:
+    await save_controls(h.c.config, AdminControls(send_mode="live", default_language=lang))
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta is torn", "wamid.i1"))
+    assert h.sent == [f"{_ask('intake_sorry', lang)} {_ask('intake_ask_product', lang)}"]
+
+
+@pytest.mark.parametrize(
+    "text", ["my kurta is torn, worst service", "torn kurta and so unprofessional"]
+)
+async def test_broad_anger_phrase_skips_the_intake_and_hands_over(
+    h: Harness, ops: list[tuple[str, str]], text: str
+) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event(text, "wamid.i1"))
+    cid = await h.conversation_id()
+    assert await h.c.intakes.get_collecting(cid) is None
+    assert await h.c.cases.get_open(cid) is not None
+    assert h.sent == [copy_for("case_opened", "en")]
+    assert len(ops) == 1

@@ -72,7 +72,7 @@ from app.core.intake_flow import (
     should_collect_first,
 )
 from app.core.intake_models import ComplaintIntake, ComplaintKind
-from app.core.media_markers import count_media_markers
+from app.core.media_markers import count_media_markers, neutralize_media_markers
 from app.core.memory import history_for, inbound_created_at, open_conversation, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
@@ -228,6 +228,14 @@ async def run_turn(
         _turn_deadline.reset(deadline_token)
 
 
+def _stored_text(event: InboundText) -> str:
+    """The text persisted for an inbound message. Evidence markers a customer TYPES are
+    neutralised here at the ingest edge so a typed "[Customer sent a photo]" can never fake
+    intake evidence; only our own synthesized media markers (a real photo/video sets
+    ``event.media``) are trusted and later counted by ``count_media_markers``."""
+    return event.text if event.media is not None else neutralize_media_markers(event.text)
+
+
 def _will_send(controls: AdminControls, phone: str | None) -> bool:
     """Whether a reply will actually go out for this sender under these controls.
 
@@ -270,13 +278,14 @@ async def _run_turn(
         # so the admin thread shows customer messages in the order they were sent (spec
         # 2026-12-02). Unanswered until a reply that considered it is persisted.
         inbound_id = await c.conversations.append_inbound(
-            conversation_id, event.text, inbound_created_at(event.timestamp, now)
+            conversation_id, _stored_text(event), inbound_created_at(event.timestamp, now)
         )
         inbound_ids = [inbound_id]
         for sibling in siblings:
             inbound_ids.append(
                 await c.conversations.append_inbound(
-                    conversation_id, sibling.text, inbound_created_at(sibling.timestamp, now)
+                    conversation_id, _stored_text(sibling),
+                    inbound_created_at(sibling.timestamp, now),
                 )
             )
     paused_until = await c.conversations.get_paused_until(conversation_id)
@@ -892,7 +901,7 @@ async def _start_intake(
     single = owned[0].order if len(owned) == 1 else None
     phone_e164 = phone or event.wa_id
     try:
-        intake, _created = await c.intakes.start(
+        intake, created = await c.intakes.start(
             conversation_id, phone_e164, kind, len(owned) > 1,
             single.gid if single else None, single.name if single else None, now,
         )
@@ -902,14 +911,32 @@ async def _start_intake(
         )
         await record_event(c, KIND_TURN_FALLBACK, "intake_store_failed")
         return None
-    facts = await _intake_facts(c, llm, intake, text, owned)
-    recent_photos, recent_videos = await _recent_media_counts(c, conversation_id, phone_e164, now)
-    facts = replace(
-        facts, photos=max(facts.photos, recent_photos), videos=max(facts.videos, recent_videos)
-    )
-    return await _intake_plan(
-        c, controls, conversation_id, intake, facts, owned, now, first_turn=True, will_send=True
-    )
+    if not created:
+        # An intake is already collecting (a redelivery, or the race loser of two turns): Task 11
+        # only STARTS intakes -- continuing one is Task 12. Until then do not re-ask or bump the
+        # ask budget; keep today's immediate-handoff flow for this message.
+        return None
+    # Everything after the row exists is best-effort setup; if any of it raises, abandon the
+    # half-started intake and degrade to the immediate handoff, like the store-failure path above.
+    try:
+        facts = await _intake_facts(c, llm, intake, text, owned)
+        recent_photos, recent_videos = await _recent_media_counts(
+            c, conversation_id, phone_e164, now
+        )
+        facts = replace(
+            facts, photos=max(facts.photos, recent_photos), videos=max(facts.videos, recent_videos)
+        )
+        return await _intake_plan(
+            c, controls, conversation_id, intake, facts, owned, now,
+            first_turn=True, will_send=True,
+        )
+    except Exception as exc:
+        logger.warning(
+            "intake setup failed after start: intake=%s type=%s", intake.id, type(exc).__name__
+        )
+        await _abandon_intake(c, intake.id)
+        await record_event(c, KIND_TURN_FALLBACK, "intake_store_failed")
+        return None
 
 
 async def _intake_plan(
@@ -969,6 +996,15 @@ async def _save_intake_progress(c: Container, intake: ComplaintIntake) -> None:
     except Exception as exc:
         logger.warning(
             "intake progress not saved: intake=%s type=%s", intake.id, type(exc).__name__
+        )
+
+
+async def _abandon_intake(c: Container, intake_id: int) -> None:
+    try:
+        await c.intakes.abandon(intake_id)
+    except Exception as exc:
+        logger.warning(
+            "intake not abandoned: intake=%s type=%s", intake_id, type(exc).__name__
         )
 
 

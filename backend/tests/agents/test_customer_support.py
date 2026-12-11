@@ -173,3 +173,8 @@ async def test_customer_support_without_complaint_kind_returns_none() -> None:
     provider = _OneShot({"reply": "Hi there", "handoff": False})
     reply = await customer_support.run(_ctx(provider, "hello"))
     assert reply.complaint_kind is None
+
+
+def test_system_template_nulls_complaint_kind_for_anger_or_person_requests() -> None:
+    assert "angry or abusive, or asks to speak to a person" in customer_support._SYSTEM_TEMPLATE
+    assert '"complaint_kind" to null even when' in customer_support._SYSTEM_TEMPLATE

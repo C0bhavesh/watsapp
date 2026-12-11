@@ -391,36 +391,43 @@ async def test_sweep_fails_stale_processing_row_never_resent(
     assert view.last_error_code == "stale_processing"
 
 
-async def test_budget_skipped_row_becomes_terminal_once_stale(
+async def test_budget_skipped_row_is_released_to_queued_and_sent_next_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Owner-accepted consequence: a row skipped by the time budget is left 'processing'; it is NOT
-    # retried later but, once stale, is marked TERMINAL 'failed'/'stale_processing'. This is why the
-    # time budget matters -- a skipped row is a dropped send, not a deferred one.
+    # Design improvement (2026-12-11 review): a row the time budget SKIPS was claimed but NEVER
+    # attempted -- its outcome is KNOWN (not sent) -- so the run RELEASES it back to 'queued' at the
+    # end (not left 'processing', so it never goes stale/terminal). A later run then sends it: a
+    # skipped send is DEFERRED, not dropped. Attempted rows are untouched by the release.
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
-    gid = "gid://shopify/Order/41"
-    outbound_id = await _seed_row(gid)
-    assert outbound_id is not None
-    sender = FakeSender([])  # budget=0 -> never sent; any call would IndexError
-    _install_sender(monkeypatch, sender)
+    for n in (50, 51, 52):
+        await _seed_row(f"gid://shopify/Order/{n}")
 
-    first = await run_outbox_drain(c, time_budget=0.0)
-    assert first["skipped"] == 1
-    assert first["sent"] == 0
-    # The skipped row is still 'processing' with a fresh updated_at; age it past the threshold.
-    meta = c.ingest._meta_by_id(outbound_id)
-    assert meta is not None
-    assert meta.state == "processing"
-    meta.updated_at = datetime.now(UTC) - timedelta(minutes=15)
+    async def _slow_ok(*args: object, **kwargs: object) -> SendResult:
+        await asyncio.sleep(0.2)  # wider than the 0.1 budget -> only the first row fits
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
 
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", _slow_ok)
+
+    first = await run_outbox_drain(c, time_budget=0.1)
+
+    assert first["sent"] == 1
+    assert first["skipped"] == 2
+    sent_view = await _view(c, "order_created:gid://shopify/Order/50")
+    assert sent_view.state == "sent"  # attempted row unaffected by the release
+    for n in (51, 52):
+        v = await _view(c, f"order_created:gid://shopify/Order/{n}")
+        assert v.state == "queued"  # released, NOT left 'processing' and NOT failed
+        assert v.last_error_code is None
+
+    # A later run with time to spare sends the two released rows (deferred, not dropped).
+    fast = FakeSender(SendResult(ok=True, status_code=200, wamid="w2", error=None))
+    _install_sender(monkeypatch, fast)
     second = await run_outbox_drain(c)
 
-    assert second["drained"] == 0
-    assert sender.calls == []
-    view = await _view(c, f"order_created:{gid}")
-    assert view.state == "failed"
-    assert view.last_error_code == "stale_processing"
+    assert second["sent"] == 2
+    for n in (51, 52):
+        assert (await _view(c, f"order_created:gid://shopify/Order/{n}")).state == "sent"
 
 
 # --- kill switch, attempts cap, concurrency --------------------------------------------------

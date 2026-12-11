@@ -262,6 +262,36 @@ async def test_fail_outbound_if_processing_is_state_guarded(pool: LazyPool) -> N
     assert code2 == "inline_timeout"
 
 
+async def test_release_skipped_outbound_only_touches_processing(pool: LazyPool) -> None:
+    # Budget-skipped rows (claimed -> 'processing', never sent) are released back to 'queued'; the
+    # guard makes it a strict no-op on any non-'processing' row, so an attempted/terminal row is
+    # never resurrected.
+    store = PostgresIngestStore(pool)
+    gid_p = f"gid://shopify/Order/{uuid.uuid4()}"  # stays 'processing' (will be released)
+    gid_f = f"gid://shopify/Order/{uuid.uuid4()}"  # attempted -> 'failed' (must be untouched)
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    await _seed(store, gid_p, phone)
+    await _seed(store, gid_f, phone)
+    claims = {c.dedupe_key: c for c in await store.claim_queued_outbound(limit=50)}
+    claim_p = claims[f"order_created:{gid_p}"]
+    claim_f = claims[f"order_created:{gid_f}"]
+    await store.fail_outbound_if_processing(claim_f.id, "inline_error")  # -> terminal 'failed'
+
+    await store.release_skipped_outbound([claim_p.id, claim_f.id])
+
+    assert await _state(pool, claim_p.id) == "queued"  # released
+    assert await _state(pool, claim_f.id) == "failed"  # attempted row untouched
+    async with pool.acquire() as conn:
+        code_p = await conn.fetchval(
+            "SELECT last_error_code FROM outbound_messages WHERE id = $1", claim_p.id
+        )
+    assert code_p is None  # release leaves last_error_code untouched (a fresh queued row)
+
+    # Empty list is a safe no-op.
+    await store.release_skipped_outbound([])
+    assert await _state(pool, claim_p.id) == "queued"
+
+
 async def test_set_mapping_status_reconcile_and_action(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"

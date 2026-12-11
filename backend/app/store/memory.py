@@ -64,9 +64,11 @@ def _fulfillment_update_wins(existing: Fulfillment, incoming: Fulfillment) -> bo
         return False
     return incoming_ts >= stored
 
-# A 'processing' row older than this is treated as abandoned by a dead invocation and re-claimed
-# (mirrors the Postgres claim's `interval '10 minutes'`). There is no real concurrency in the
-# in-memory store, but the staleness semantics must not regress behind Postgres's.
+# A 'processing' row older than this is treated as abandoned by a dead invocation and expired to
+# TERMINAL 'failed'/'stale_processing' (NOT re-claimed — an abandoned row's send outcome is unknown,
+# so it must never be resent; mirrors the Postgres claim's `interval '10 minutes'`). There is no
+# real concurrency in the in-memory store, but the staleness semantics must not regress behind
+# Postgres's.
 _PROCESSING_STALE = timedelta(minutes=10)
 
 # Age ceiling (by created_at) past which a queued/processing row is expired to 'failed' instead of
@@ -837,9 +839,10 @@ class InMemoryIngestStore:
         # the Postgres CTE claim's state transition so tests against either store agree (there is
         # no real concurrency to guard here, but the STATE must move so a claimed row is never
         # re-claimed by a later call and bump can move it back to 'queued' for a retry).
-        # Also reclaim a 'processing' row abandoned by a dead invocation once it is older than the
-        # staleness threshold — mirroring the Postgres predicate so this store does not regress
-        # behind it (a stranded 'processing' row would otherwise be lost forever).
+        # Also expire a 'processing' row abandoned by a dead invocation (older than the staleness
+        # threshold) to TERMINAL 'failed'/'stale_processing' — NOT reclaimed: its send outcome is
+        # unknown, so a resend could duplicate a message Meta already accepted. Mirrors the Postgres
+        # predicate so this store does not regress behind it.
         now = datetime.now(UTC)
         # (1) Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than
         # the never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
@@ -895,8 +898,8 @@ class InMemoryIngestStore:
         # 'queued' -> 'processing' exactly like claim_queued_outbound so a concurrent/backstop
         # run_outbox_drain can never also claim and double-send it. Returns None if the row is
         # missing or not 'queued' (already claimed/sent/suppressed) -> the caller sends nothing.
-        # Unlike claim_queued_outbound this does NOT reclaim a stale 'processing' row: the inline
-        # path only ever targets a just-queued row, and stale reclaim stays the drain's job.
+        # Unlike claim_queued_outbound this does NOT run the stale-processing expiry: the inline
+        # path only ever targets a just-queued row, and stale expiry stays the drain claim's job.
         key = self._outbound_by_id.get(id)
         if key is None:
             return None
@@ -987,8 +990,9 @@ class InMemoryIngestStore:
             meta.state = "failed"
             return "failed"
         # A retryable failure moves the row 'processing' -> 'queued' so a later cron run can
-        # re-claim it; it must NOT stay 'processing' (nothing re-claims a processing row). This
-        # mirrors the Postgres bump's explicit ELSE 'queued'.
+        # re-claim it; it must NOT be left 'processing' (a lingering 'processing' row is never
+        # re-sent — the claim's stale expiry turns it TERMINAL). This mirrors the Postgres bump's
+        # explicit ELSE 'queued'.
         meta.state = "queued"
         return "queued"
 
@@ -1001,6 +1005,17 @@ class InMemoryIngestStore:
             meta.state = "failed"
             meta.last_error_code = code
             meta.updated_at = datetime.now(UTC)
+
+    async def release_skipped_outbound(self, ids: list[int]) -> None:
+        # Put rows the cron drain CLAIMED but SKIPPED (per-run time budget expired before their
+        # turn) back to 'queued' so the next run re-claims them -- each was never sent, so this is a
+        # deferral, not a drop. Guarded on state == 'processing' so it never touches an attempted
+        # row. Mirrors the Postgres `WHERE id = ANY(...) AND state = 'processing'` guard.
+        for id in ids:
+            meta = self._meta_by_id(id)
+            if meta is not None and meta.state == "processing":
+                meta.state = "queued"
+                meta.updated_at = datetime.now(UTC)
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None:
         self._mapping_status[order_gid] = status

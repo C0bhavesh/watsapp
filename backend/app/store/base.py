@@ -327,6 +327,14 @@ class IngestStore(Protocol):
     # timeout/exception/cancellation after the claim; idempotent under retries.
     async def fail_outbound_if_processing(self, id: int, code: str) -> None: ...
 
+    # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before
+    # their turn): each was never sent, so its outcome is KNOWN -- safe to put back to 'queued' for
+    # the next run. Guarded `AND state = 'processing'` so it only ever touches a row still in that
+    # transient claimed state and NEVER an attempted row (sent/failed/undeliverable/already-queued)
+    # -- an outcome-unknown attempted row stays terminal via the normal send paths. Called once at
+    # end-of-run with exactly the skipped ids.
+    async def release_skipped_outbound(self, ids: list[int]) -> None: ...
+
     async def set_mapping_status(self, order_gid: str, status: str) -> None: ...
 
     async def record_order_action(

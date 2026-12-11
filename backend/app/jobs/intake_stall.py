@@ -79,20 +79,28 @@ async def _hand_over(
         # re-arm its awaiting_human_since/last_customer_msg_at (the customer has been silent 6h),
         # text the silent customer, or page the owner a second time.
         return True
-    # A fresh case: stamp the ack timer, page the owner once (before the customer text so a
-    # customer-side store/send error can never skip the owner alert), then ack the customer.
-    try:
-        await c.cases.mark_acked(case.id, now)
-    except Exception as exc:  # noqa: BLE001 - a missed ack timestamp must not undo an opened case
-        logger.warning("stalled intake case not acked: case=%s type=%s", case.id,
-                       type(exc).__name__)
+    # A fresh case: page the owner once (before the customer text so a customer-side store/send
+    # error can never skip the owner alert), then ack the customer and stamp the case ack timer
+    # only when that ack actually went out.
     if cfg is not None and controls.owner_alert_number:
         handed = replace(intake, status="handed_over", handed_over_reason=reason)
-        await _page_owner(c, cfg, controls.owner_alert_number, case, handed, now)
+        try:
+            await _page_owner(c, cfg, controls.owner_alert_number, case, handed, now)
+        except Exception as exc:  # noqa: BLE001 - an alert failure must not skip the customer ack
+            logger.warning("stalled intake owner page failed: case=%s type=%s", case.id,
+                           type(exc).__name__)
     if cfg is not None and send_decision(
         controls.send_mode, controls.allowlist_phones, intake.phone_e164
     ) == "send":
-        await _tell_customer(c, cfg, intake, copy_for("case_opened", controls.default_language))
+        acked = await _tell_customer(
+            c, cfg, intake, copy_for("case_opened", controls.default_language)
+        )
+        if acked:
+            try:
+                await c.cases.mark_acked(case.id, now)
+            except Exception as exc:  # noqa: BLE001 - a missed ack stamp must not undo an open case
+                logger.warning("stalled intake case not acked: case=%s type=%s", case.id,
+                               type(exc).__name__)
     return True
 
 
@@ -106,7 +114,9 @@ async def _link(c: Container, intake_id: int, case_id: int) -> None:
 
 async def _tell_customer(
     c: Container, cfg: WhatsAppConfig, intake: ComplaintIntake, text: str
-) -> None:
+) -> bool:
+    """Persist and send the customer ack. Returns True only when the send actually succeeded, so
+    the caller stamps the case ack timer (``mark_acked``) only when the customer heard from us."""
     try:
         message_id = await persist_turn(c.conversations, intake.conversation_id, text)
         result = await send_text(c.http, cfg, intake.phone_e164, text)
@@ -114,16 +124,17 @@ async def _tell_customer(
         # strand the already handed-over, case-opened, owner-paged intake.
         logger.warning("stalled intake ack not sent: intake=%s type=%s", intake.id,
                        type(exc).__name__)
-        return
+        return False
     if not result.ok:
         logger.warning("stalled intake ack failed: intake=%s status=%s", intake.id,
                        result.status_code)
-        return
+        return False
     if result.wamid:
         try:
             await c.conversations.set_message_wamid(message_id, result.wamid)
         except Exception as exc:  # noqa: BLE001 - a wamid write miss never undoes a sent ack
             logger.warning("stalled intake wamid not stored: type=%s", type(exc).__name__)
+    return True
 
 
 async def _page_owner(

@@ -308,3 +308,90 @@ async def test_link_failure_does_not_abort_hand_over(
     assert intake is not None and intake.status == "handed_over"
     assert await c.cases.get_open(intake.conversation_id) is not None
     assert len(sent["ops"]) == 1
+
+
+async def test_owner_claim_error_still_texts_the_customer(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+
+    async def boom(case_id, kind, now):
+        raise OSError("claim store down")
+
+    monkeypatch.setattr(c.cases, "claim_notification", boom)
+    handed = await _run_pass(c)
+    assert handed == 1
+    assert sent["text"] == [(PHONE, copy_for("case_opened", "en"))]
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None and intake.status == "handed_over"
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and intake.case_id == case.id
+
+
+async def test_owner_alert_transport_error_still_texts_the_customer(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+
+    async def boom(http, cfg, to, text, timeout=10.0):
+        raise OSError("transport down")
+
+    monkeypatch.setattr(intake_stall, "send_ops_alert", boom)
+    handed = await _run_pass(c)
+    assert handed == 1
+    assert sent["text"] == [(PHONE, copy_for("case_opened", "en"))]
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None and intake.case_id is not None
+
+
+async def test_successful_send_sets_last_ack_at(sent) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and case.last_ack_at is not None
+
+
+@pytest.mark.parametrize(
+    "controls_kw",
+    [
+        {"send_mode": "shadow", "owner_alert_number": OWNER},
+        {"send_mode": "off", "owner_alert_number": OWNER},
+        {"send_mode": "allowlist", "allowlist_phones": ["+910000000000"],
+         "owner_alert_number": OWNER},
+    ],
+)
+async def test_suppressed_send_leaves_last_ack_unset(sent, controls_kw) -> None:
+    c = get_container()
+    await save_controls(c.config, AdminControls(**controls_kw))
+    intake_id = await _stalled_intake()
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and case.last_ack_at is None
+    assert sent["text"] == []
+
+
+async def test_send_failure_leaves_last_ack_unset(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+
+    async def failing_text(http, cfg, to, body, timeout=20.0) -> SendResult:
+        return SendResult(ok=False, status_code=500, wamid=None, error="boom")
+
+    monkeypatch.setattr(intake_stall, "send_text", failing_text)
+    intake_id = await _stalled_intake()
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and case.last_ack_at is None

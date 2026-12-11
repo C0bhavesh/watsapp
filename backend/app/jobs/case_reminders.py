@@ -7,6 +7,8 @@ was missed, only the MOST overdue reminder is sent (earlier ones are claimed sil
 never gets a burst. Ops alerts are owner-only, so they are sent regardless of send_mode.
 Reminders depend only on ``awaiting_human_since``, urgency and the sent-flags, never on
 ``alert_sent_at``.
+
+It also hands over complaint intakes stalled for 6 hours (jobs/intake_stall.py).
 """
 
 import logging
@@ -20,6 +22,7 @@ from app.config.crypto import VaultError
 from app.core.case_alerts import due_notifications, reminder_text
 from app.core.case_models import NotifyKind, SupportCase
 from app.deps import Container
+from app.jobs.intake_stall import run_intake_stall_pass
 
 logger = logging.getLogger("app.jobs.case_reminders")
 
@@ -81,8 +84,10 @@ async def run_case_reminders(c: Container) -> dict[str, Any]:
                 sent += await _remind(c, cfg, owner, case, now)
         except Exception as exc:  # noqa: BLE001 - one case's failure must not block the others
             logger.warning("case reminder failed: case=%s type=%s", case.id, type(exc).__name__)
+    intakes_handed_over = await run_intake_stall_pass(c, controls, cfg, now)
     return {
         "sent": sent,
         "auto_closed": auto_closed,
         "alerting": "enabled" if alerting_on else "disabled",
+        "intakes_handed_over": intakes_handed_over,
     }

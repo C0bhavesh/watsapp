@@ -1654,11 +1654,12 @@ class InMemoryIntakeStore:
             self._rows[intake_id] = replace(current, case_id=case_id)
 
     async def list_stalled(self, last_msg_before: datetime) -> list[ComplaintIntake]:
+        # LIMIT 50 mirrors PostgresIntakeStore.list_stalled so both stores sweep the same batch.
         return sorted(
             (i for i in self._rows.values()
              if i.status == "collecting" and i.last_customer_msg_at <= last_msg_before),
             key=lambda i: i.id,
-        )
+        )[:50]
 
     async def latest_for_conversation(self, conversation_id: int) -> ComplaintIntake | None:
         rows = [i for i in self._rows.values() if i.conversation_id == conversation_id]

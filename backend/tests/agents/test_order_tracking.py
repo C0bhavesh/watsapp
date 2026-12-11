@@ -368,6 +368,22 @@ async def test_system_prompt_requests_the_handoff_field() -> None:
     assert '"handoff"' in _system_prompt(provider)
 
 
+async def test_model_complaint_kind_reaches_the_reply() -> None:
+    """A shared-contract agent passes the model's complaint_kind straight through to AgentReply
+    so core.conversation can start a damaged/wrong-item intake instead of an immediate handoff."""
+    provider = _FixedProvider(
+        text='{"reply": "Let me connect you.", "handoff": true, "complaint_kind": "damaged"}'
+    )
+    result = await run(_context(provider, "my kurta arrived torn", []))
+    assert result.complaint_kind == "damaged"
+
+
+async def test_reply_without_complaint_kind_leaves_it_none() -> None:
+    provider = _FixedProvider(text='{"reply": "Your order is on its way.", "handoff": false}')
+    result = await run(_context(provider, "where is my order", []))
+    assert result.complaint_kind is None
+
+
 async def test_order_number_format_hint_is_rendered_into_the_prompt() -> None:
     provider = _CapturingProvider(text='{"reply": "Could you double check your order ID?"}')
     hint = "The customer mentioned a number that doesn't match our order ID format."

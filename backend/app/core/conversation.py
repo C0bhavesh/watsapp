@@ -30,6 +30,7 @@ from app.agents import (
     recommendations,
 )
 from app.agents.base import AgentContext, AgentReply
+from app.agents.intake_facts import EMPTY_FACTS, RawIntakeFacts, extract_intake_facts
 from app.agents.router import Intent, classify_intent
 from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
@@ -46,10 +47,14 @@ from app.core.ack_detector import (
     is_pure_acknowledgement,
 )
 from app.core.cancel_source import cancel_notes_for
-from app.core.case_alerts import fallback_alert_text, open_alert_text
+from app.core.case_alerts import fallback_alert_text, intake_alert_text, open_alert_text
 from app.core.case_flow import ComplaintDecision, apply_complaint, decide_complaint
-from app.core.case_models import SupportCase
-from app.core.case_triage import is_strong_threat_language
+from app.core.case_models import CaseUrgency, SupportCase
+from app.core.case_triage import (
+    asks_for_person,
+    is_strong_threat_language,
+    is_threat_language,
+)
 from app.core.exchange_models import ExchangeRequest
 from app.core.health import (
     KIND_SLOW_TURN,
@@ -57,6 +62,17 @@ from app.core.health import (
     KIND_TURN_TIMEOUT,
     record_event,
 )
+from app.core.intake_flow import (
+    IntakeDecision,
+    IntakeFacts,
+    decide_intake,
+    intake_reply,
+    match_owned_order,
+    missing_items,
+    should_collect_first,
+)
+from app.core.intake_models import ComplaintIntake, ComplaintKind
+from app.core.media_markers import count_media_markers
 from app.core.memory import history_for, inbound_created_at, open_conversation, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
@@ -106,6 +122,9 @@ SLOW_TURN_SECONDS = 30.0
 # Legacy handoff pause, now only the fallback when case tracking is unavailable (a handoff
 # normally opens a support case instead). Self-expiring -- no admin action is needed to resume.
 HANDOFF_PAUSE_WINDOW = timedelta(hours=24)
+
+# Photos/videos sent just before the complaint text count towards a new intake.
+RECENT_MEDIA_WINDOW = timedelta(minutes=15)
 
 # Thetavas order names look like "tavas3733" -- the store prefix + the order number, with NO
 # "#" prefix (see find_order_by_name / phase0-verification-results). Tried in priority order:
@@ -365,6 +384,9 @@ class _ReplyPlan:
     reply_text: str
     decision: ComplaintDecision | None = None
     existing_case: SupportCase | None = None
+    # A complaint-intake step: its progress is saved after the reply is persisted; a hand-over
+    # step links the opened case and pages the owner with the evidence summary.
+    intake: IntakeDecision | None = None
 
 
 async def _answer_batch(
@@ -438,6 +460,7 @@ async def _answer_batch(
     order_count, llm = await asyncio.gather(_resolve_order_count(), _resolve_llm())
     is_vip = order_count >= controls.vip_order_count_threshold
     handoff = False
+    complaint_kind: ComplaintKind | None = None
     if llm is None:
         await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
         reply_text = copy_for("error_fallback", controls.default_language)
@@ -448,6 +471,7 @@ async def _answer_batch(
                 case_open=existing_case is not None,
             )
             reply_text, handoff = agent.text, agent.handoff
+            complaint_kind = agent.complaint_kind
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
             # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
@@ -464,14 +488,26 @@ async def _answer_batch(
         reply_text = copy_for("error_fallback", controls.default_language)
 
     if lone is not None:
-        # A lone emoji answering a bot question gets the AI reply, but never opens a case.
-        handoff = False
+        # A lone emoji answering a bot question gets the AI reply, but never opens a case and
+        # never starts an intake -- clear both the handoff flag and the complaint kind.
+        handoff, complaint_kind = False, None
 
     # A handoff (the agent's own judgment, or an unmistakable legal/fraud threat even when the
     # model missed it) is a complaint for a human: decide the deterministic ack now, record it on
     # the case only after the reply is persisted below. The broad threat detector only affects
     # urgency (categorize_case inside decide_complaint), never whether a case opens.
     handoff = handoff or is_strong_threat_language(batch.text)
+    # Damaged / wrong item (spec 2026-12-09): collect the evidence first instead of paging a
+    # human at once. Threats, person requests and every other category stay immediate. Both a
+    # handoff AND a complaint kind are required, so a stray kind without a handoff never collects.
+    collect_kind = (
+        complaint_kind
+        if handoff
+        and complaint_kind is not None
+        and existing_case is None
+        and should_collect_first(complaint_kind, batch.text)
+        else None
+    )
     decision: ComplaintDecision | None = None
     if handoff:
         # Re-read: the admin may have resolved the case during the LLM call, and a resolved case
@@ -482,10 +518,19 @@ async def _answer_batch(
     fresh = await _reload_controls(c, conversation_id, batch)
     if fresh is None:
         return False
-    return await _deliver(
-        c, event, fresh, wa_cfg, phone, conversation_id, batch, now,
-        _ReplyPlan(reply_text, decision, existing_case),
-    )
+    plan = _ReplyPlan(reply_text, decision, existing_case)
+    if (
+        collect_kind is not None
+        and existing_case is None
+        and llm is not None
+        and _will_send(fresh, phone)
+    ):
+        started = await _start_intake(
+            c, event, fresh, phone, conversation_id, collect_kind, batch.text, llm, now
+        )
+        if started is not None:
+            plan = started
+    return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
 async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what: str) -> bool:
@@ -565,6 +610,7 @@ async def _deliver(
     reply_text = plan.reply_text
     decision = plan.decision
     existing_case = plan.existing_case
+    intake_step = plan.intake
 
     # Cases are only opened/updated for customers who actually get the reply: a shadow or
     # not-allowlisted customer was never told anything, so a case (and its owner reminders)
@@ -608,6 +654,11 @@ async def _deliver(
         await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
         raise _BatchMarkFailedError from exc
 
+    # A still-collecting intake step saves its progress once the reply is safely persisted; a
+    # hand-over step is handled below alongside the case it opens.
+    if will_send and intake_step is not None and intake_step.action != "hand_over":
+        await _save_intake_progress(c, intake_step.intake)
+
     # Only after the reply is persisted and the batch marked answered: a failed persist/mark must
     # never leave a case open (or the conversation paused) for a customer who got no reply.
     # All five specialists ask the model for the same {"reply", "handoff"} contract and parse the
@@ -634,6 +685,8 @@ async def _deliver(
                 logger.warning("fallback pause_until failed: type=%s", type(exc).__name__)
         else:
             outcome_case, newly_opened = recorded
+            if intake_step is not None and intake_step.action == "hand_over":
+                await _link_intake(c, intake_step.intake.id, outcome_case.id)
     elif will_send and existing_case is not None:
         await _touch_case(c, existing_case, now)
 
@@ -667,7 +720,12 @@ async def _deliver(
     # suppress all outbound traffic, and in allowlist mode a conversation that was never answered
     # must not page the owner either. Only a NEWLY opened case alerts; a re-ack never re-pages.
     if newly_opened and outcome_case is not None:
-        await _alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case)
+        alert_text = (
+            intake_alert_text(outcome_case, _handed_over(intake_step))
+            if intake_step is not None and intake_step.action == "hand_over"
+            else None
+        )
+        await _alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case, alert_text)
     elif fell_back:
         await _send_owner_text(
             c, wa_cfg, controls.owner_alert_number, fallback_alert_text(case_phone)
@@ -715,6 +773,212 @@ async def _touch_case(c: Container, case: SupportCase, now: datetime) -> None:
         await c.cases.touch_customer(case.id, now, complaint=False)
     except Exception as exc:
         logger.warning("case touch failed: case=%s type=%s", case.id, type(exc).__name__)
+
+
+async def _collecting_intake_or_none(c: Container, conversation_id: int) -> ComplaintIntake | None:
+    """The conversation's collecting intake. A store failure (including a not-yet-applied
+    migration) degrades to 'no intake', i.e. today's behaviour."""
+    try:
+        return await c.intakes.get_collecting(conversation_id)
+    except Exception as exc:
+        logger.warning(
+            "intake lookup failed for conversation %s: type=%s",
+            conversation_id, type(exc).__name__,
+        )
+        return None
+
+
+async def _intake_orders(c: Container, wa_id: str, text: str) -> list[AuthorizedOrder]:
+    """Orders this sender OWNS (order_resolver ownership check), plus one named in the text if
+    it resolves to the sender. Mirror first, live Shopify fallback. Never raises."""
+    source = MirrorOrderSource(c.ingest, c.shopify)
+    try:
+        orders = await resolve_by_phone(source, c.ingest, wa_id)
+        extra, _hint = await _recover_order_by_name(source, wa_id, text)
+    except Exception as exc:
+        logger.warning("intake order lookup failed: type=%s", type(exc).__name__)
+        return []
+    for order in extra:
+        if not any(o.order.gid == order.order.gid for o in orders):
+            orders.append(order)
+    return orders
+
+
+async def _intake_facts(
+    c: Container,
+    llm: tuple[LLMProvider, str, str, dict[str, object] | None] | None,
+    intake: ComplaintIntake,
+    text: str,
+    owned: Sequence[AuthorizedOrder],
+) -> IntakeFacts:
+    """Resolve one batch into IntakeFacts: the model reports facts, ownership and media are
+    decided here (an order is only ever matched among ``owned``)."""
+    raw: RawIntakeFacts = EMPTY_FACTS
+    names = [o.order.name for o in owned]
+    if llm is not None:
+        provider, model, api_key, extra_params = llm
+        try:
+            async with timed("intake_facts"):
+                raw = await extract_intake_facts(
+                    provider, model, api_key, extra_params, text=text, kind=intake.kind,
+                    pending=missing_items(intake), order_names=names,
+                )
+        except Exception as exc:
+            logger.warning(
+                "intake facts extraction failed: intake=%s type=%s", intake.id, type(exc).__name__
+            )
+    matched = match_owned_order(raw.order_name, [(o.order.name, o.order.gid) for o in owned])
+    photos, videos = count_media_markers(text)
+    return IntakeFacts(
+        order_gid=matched[1] if matched else None,
+        order_name=matched[0] if matched else None,
+        product_text=raw.product_text,
+        photos=photos,
+        videos=videos,
+        declined=raw.declined,
+        wants_person=raw.wants_person or asks_for_person(text),
+        threat=is_threat_language(text),
+    )
+
+
+def _parse_created_at(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+async def _recent_media_counts(
+    c: Container, conversation_id: int, phone_e164: str, now: datetime
+) -> tuple[int, int]:
+    """Photos/videos received in the last RECENT_MEDIA_WINDOW (sent before the complaint text).
+    Best effort: a failing lookup counts nothing."""
+    since = now - RECENT_MEDIA_WINDOW
+    photos = videos = 0
+    try:
+        for image in await c.ingest.find_inbound_images_by_phone(phone_e164, limit=20):
+            created = _parse_created_at(image.created_at)
+            if created is not None and created >= since:
+                photos += 1
+    except Exception as exc:
+        logger.warning("recent photo lookup failed: type=%s", type(exc).__name__)
+    try:
+        videos = sum(
+            1 for m in await c.media.list_for_conversation(conversation_id)
+            if m.kind == "video" and m.created_at >= since
+        )
+    except Exception as exc:
+        logger.warning("recent video lookup failed: type=%s", type(exc).__name__)
+    return photos, videos
+
+
+async def _start_intake(
+    c: Container,
+    event: InboundText,
+    controls: AdminControls,
+    phone: str | None,
+    conversation_id: int,
+    kind: ComplaintKind,
+    text: str,
+    llm: tuple[LLMProvider, str, str, dict[str, object] | None],
+    now: datetime,
+) -> _ReplyPlan | None:
+    """Open a collect-first intake instead of an immediate handoff. ``None`` means the intake
+    store is unavailable (missing table, DB blip): the caller keeps the immediate handoff."""
+    owned = await _intake_orders(c, event.wa_id, text)
+    single = owned[0].order if len(owned) == 1 else None
+    phone_e164 = phone or event.wa_id
+    try:
+        intake, _created = await c.intakes.start(
+            conversation_id, phone_e164, kind, len(owned) > 1,
+            single.gid if single else None, single.name if single else None, now,
+        )
+    except Exception as exc:
+        logger.warning(
+            "intake start failed: conversation=%s type=%s", conversation_id, type(exc).__name__
+        )
+        await record_event(c, KIND_TURN_FALLBACK, "intake_store_failed")
+        return None
+    facts = await _intake_facts(c, llm, intake, text, owned)
+    recent_photos, recent_videos = await _recent_media_counts(c, conversation_id, phone_e164, now)
+    facts = replace(
+        facts, photos=max(facts.photos, recent_photos), videos=max(facts.videos, recent_videos)
+    )
+    return await _intake_plan(
+        c, controls, conversation_id, intake, facts, owned, now, first_turn=True, will_send=True
+    )
+
+
+async def _intake_plan(
+    c: Container,
+    controls: AdminControls,
+    conversation_id: int,
+    intake: ComplaintIntake,
+    facts: IntakeFacts,
+    owned: Sequence[AuthorizedOrder],
+    now: datetime,
+    *,
+    first_turn: bool,
+    will_send: bool,
+) -> _ReplyPlan:
+    """Turn decide_intake's step into a reply plan. A hand-over is claimed atomically first
+    (the stall sweep may race it) and then opens the case through the normal complaint path."""
+    step = decide_intake(intake, facts, now)
+    language = controls.default_language
+    names = [o.order.name for o in owned]
+    if step.action != "hand_over":
+        return _ReplyPlan(intake_reply(step, language, names, first_turn=first_turn), intake=step)
+    ack = copy_for("case_opened", language)
+    if not will_send:
+        # Shadow / not allowlisted: draft the ack only; nothing is claimed, opened or paged.
+        return _ReplyPlan(ack)
+    await _save_intake_progress(c, step.intake)
+    existing = await _open_case_or_none(c, conversation_id)
+    if not await _claim_hand_over(c, step):
+        # The stall sweep handed this intake over meanwhile: its case is the open one.
+        decision = decide_complaint(existing, now, language, "")
+        return _ReplyPlan(decision.reply_text or ack, decision, existing)
+    urgency: CaseUrgency = "urgent" if facts.threat else "normal"
+    return _ReplyPlan(
+        ack, ComplaintDecision("open", ack, step.intake.kind, urgency), existing, intake=step
+    )
+
+
+def _handed_over(step: IntakeDecision) -> ComplaintIntake:
+    return replace(step.intake, status="handed_over", handed_over_reason=step.reason)
+
+
+async def _claim_hand_over(c: Container, step: IntakeDecision) -> bool:
+    """Single-shot claim of the hand-over. A store error still hands over: a possible duplicate
+    is better than a complaint that never reaches a human."""
+    try:
+        return await c.intakes.mark_handed_over(step.intake.id, step.reason or "complete")
+    except Exception as exc:
+        logger.warning(
+            "intake hand-over claim failed: intake=%s type=%s", step.intake.id, type(exc).__name__
+        )
+        return True
+
+
+async def _save_intake_progress(c: Container, intake: ComplaintIntake) -> None:
+    try:
+        await c.intakes.save_progress(intake)
+    except Exception as exc:
+        logger.warning(
+            "intake progress not saved: intake=%s type=%s", intake.id, type(exc).__name__
+        )
+
+
+async def _link_intake(c: Container, intake_id: int, case_id: int) -> None:
+    try:
+        await c.intakes.link_case(intake_id, case_id)
+    except Exception as exc:
+        logger.warning(
+            "intake not linked to case: intake=%s type=%s", intake_id, type(exc).__name__
+        )
 
 
 async def _alert_owner(

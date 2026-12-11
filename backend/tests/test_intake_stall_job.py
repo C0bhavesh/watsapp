@@ -3,15 +3,24 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.admin.controls import AdminControls, save_controls
+from app.admin.controls import AdminControls, load_controls, save_controls
 from app.channels.copy import copy_for
+from app.channels.whatsapp_config import load_whatsapp_config
 from app.channels.whatsapp_sender import SendResult
+from app.core.case_alerts import _HANDOVER_LABEL
+from app.core.intake_flow import STALL_AFTER
 from app.deps import get_container, reset_container
 from app.jobs import intake_stall
 from app.jobs.case_reminders import run_case_reminders
 
 OWNER = "+919925491610"
 PHONE = "+919999900000"
+
+
+async def _run_pass(c, now: datetime | None = None) -> int:
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    return await intake_stall.run_intake_stall_pass(c, controls, cfg, now or datetime.now(UTC))
 
 
 @pytest.fixture(autouse=True)
@@ -90,10 +99,15 @@ async def test_shadow_mode_opens_the_case_and_alerts_but_does_not_text_the_custo
     await save_controls(
         get_container().config, AdminControls(send_mode="shadow", owner_alert_number=OWNER)
     )
-    await _stalled_intake()
-    await run_case_reminders(get_container())
+    intake_id = await _stalled_intake()
+    c = get_container()
+    await run_case_reminders(c)
     assert sent["text"] == []
     assert len(sent["ops"]) == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None and intake.status == "handed_over"
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and intake.case_id == case.id
 
 
 async def test_case_store_failure_releases_the_claim_for_the_next_run(
@@ -144,3 +158,153 @@ async def test_missing_table_skips_the_pass(sent, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(get_container().intakes, "list_stalled", boom)
     out = await run_case_reminders(get_container())
     assert out["intakes_handed_over"] == 0
+
+
+async def test_existing_open_case_is_only_linked_not_re_acked(sent) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    now = datetime.now(UTC)
+    case, _ = await c.cases.open_case(intake.conversation_id, PHONE, "refund", "normal", now)
+    armed = now - timedelta(hours=10)
+    case = replace(
+        case, awaiting_human_since=armed, last_customer_msg_at=armed,
+        last_ack_at=armed, alert_sent_at=armed,
+    )
+    c.cases._cases[case.id] = case  # type: ignore[attr-defined]
+    handed = await _run_pass(c, now)
+    assert handed == 1
+    linked = await c.intakes.get(intake_id)
+    assert linked is not None and linked.status == "handed_over" and linked.case_id == case.id
+    stored = c.cases._cases[case.id]  # type: ignore[attr-defined]
+    assert stored.awaiting_human_since == armed and stored.last_customer_msg_at == armed
+    assert stored.last_ack_at == armed  # not re-acked
+    assert sent["text"] == [] and sent["ops"] == []
+
+
+async def test_case_opened_in_the_race_is_only_linked(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    now = datetime.now(UTC)
+    raced, _ = await c.cases.open_case(intake.conversation_id, PHONE, "damaged", "normal", now)
+
+    async def already_open(*a: object, **k: object):
+        return raced, False  # the live path opened it between our claim and this call
+
+    monkeypatch.setattr(c.cases, "open_case", already_open)
+    handed = await _run_pass(c, now)
+    assert handed == 1
+    linked = await c.intakes.get(intake_id)
+    assert linked is not None and linked.status == "handed_over" and linked.case_id == raced.id
+    assert sent["text"] == [] and sent["ops"] == []
+
+
+async def test_customer_text_store_error_still_pages_owner(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    await _stalled_intake()
+
+    async def boom(store, conversation_id, reply):
+        raise RuntimeError("persist down")
+
+    monkeypatch.setattr(intake_stall, "persist_turn", boom)
+    handed = await _run_pass(c)
+    assert handed == 1
+    assert len(sent["ops"]) == 1
+    assert sent["text"] == []
+
+
+async def test_declined_items_give_customer_declined_reason(sent) -> None:
+    c = get_container()
+    cid = await c.conversations.get_or_create(PHONE)
+    now = datetime.now(UTC)
+    intake, _ = await c.intakes.start(cid, PHONE, "damaged", False, "g1", "tavas1001",
+                                      now - timedelta(hours=7))
+    await c.intakes.save_progress(
+        replace(intake, product_text="kurta", photo_count=1, declined=("video",))
+    )
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    got = await c.intakes.get(intake.id)
+    assert got is not None and got.handed_over_reason == "customer_declined"
+    assert _HANDOVER_LABEL["customer_declined"] in sent["ops"][0][1]
+
+
+async def test_lost_claim_opens_nothing_and_sends_nothing(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+
+    async def already_claimed(intake_id_arg, reason):
+        return False  # the live turn path won the race
+
+    monkeypatch.setattr(c.intakes, "mark_handed_over", already_claimed)
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 0
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None and intake.case_id is None
+    assert await c.cases.get_open(intake.conversation_id) is None
+    assert sent["text"] == [] and sent["ops"] == []
+
+
+async def test_kill_switch_off_suppresses_customer_but_still_opens_and_pages(sent) -> None:
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="off", owner_alert_number=OWNER))
+    intake_id = await _stalled_intake()
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    assert sent["text"] == [] and len(sent["ops"]) == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None
+    case = await c.cases.get_open(intake.conversation_id)
+    assert case is not None and intake.case_id == case.id
+
+
+async def test_allowlist_non_member_customer_is_suppressed(sent) -> None:
+    c = get_container()
+    await save_controls(
+        c.config,
+        AdminControls(
+            send_mode="allowlist", allowlist_phones=["+910000000000"], owner_alert_number=OWNER
+        ),
+    )
+    await _stalled_intake()
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    assert sent["text"] == [] and len(sent["ops"]) == 1
+
+
+async def test_in_memory_list_stalled_caps_at_fifty_like_postgres(sent) -> None:
+    c = get_container()
+    now = datetime.now(UTC)
+    for i in range(60):
+        phone = f"+9199999{i:05d}"
+        cid = await c.conversations.get_or_create(phone)
+        await c.intakes.start(cid, phone, "damaged", False, None, None, now - timedelta(hours=7))
+    rows = await c.intakes.list_stalled(now - STALL_AFTER)
+    assert len(rows) == 50
+
+
+async def test_link_failure_does_not_abort_hand_over(
+    sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = get_container()
+    intake_id = await _stalled_intake()
+
+    async def boom(intake_id_arg, case_id):
+        raise RuntimeError("link down")
+
+    monkeypatch.setattr(c.intakes, "link_case", boom)
+    out = await run_case_reminders(c)
+    assert out["intakes_handed_over"] == 1
+    intake = await c.intakes.get(intake_id)
+    assert intake is not None and intake.status == "handed_over"
+    assert await c.cases.get_open(intake.conversation_id) is not None
+    assert len(sent["ops"]) == 1

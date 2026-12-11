@@ -11,8 +11,9 @@ The hand-over reason is ``customer_declined`` when the customer declined any che
 else ``stalled`` (silence alone). ``mark_handed_over``'s ``WHERE status = 'collecting'`` guard is
 the race arbiter against the live turn path: whichever claims the intake first wins, and the
 loser opens no second case and sends no second alert. When a case is already open for the
-conversation, ``apply_complaint`` returns it (not newly opened), so the intake is linked without
-a duplicate case or a second owner page.
+conversation (an earlier complaint, or a live reply that raced us), ``open_case`` returns it as
+not-newly-opened, so the intake is only linked: the case is not re-acked, its reminder timers are
+not re-armed, the silent customer is not texted, and the owner is not paged a second time.
 """
 
 import logging
@@ -24,7 +25,6 @@ from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_sender import WhatsAppSendError, send_ops_alert, send_text
 from app.core.case_alerts import intake_alert_text
-from app.core.case_flow import ComplaintDecision, apply_complaint
 from app.core.case_models import SupportCase
 from app.core.intake_flow import STALL_AFTER
 from app.core.intake_models import ComplaintIntake, HandOverReason
@@ -65,28 +65,43 @@ async def _hand_over(
     reason: HandOverReason = "customer_declined" if intake.declined else "stalled"
     if not await c.intakes.mark_handed_over(intake.id, reason):
         return False
-    ack = copy_for("case_opened", controls.default_language)
-    decision = ComplaintDecision("open", ack, intake.kind, "normal")
     try:
-        case, created = await apply_complaint(
-            c.cases, decision, None, intake.conversation_id, intake.phone_e164, now
+        case, created = await c.cases.open_case(
+            intake.conversation_id, intake.phone_e164, intake.kind, "normal", now
         )
     except Exception:
         await c.intakes.reopen(intake.id)  # release the claim so the next run retries
         raise
+    await _link(c, intake.id, case.id)
+    if not created:
+        # A case is already open for this conversation (an earlier complaint, or a live reply that
+        # opened it between our claim and now): link the intake and stop. Do NOT re-ack the case,
+        # re-arm its awaiting_human_since/last_customer_msg_at (the customer has been silent 6h),
+        # text the silent customer, or page the owner a second time.
+        return True
+    # A fresh case: stamp the ack timer, page the owner once (before the customer text so a
+    # customer-side store/send error can never skip the owner alert), then ack the customer.
     try:
-        await c.intakes.link_case(intake.id, case.id)
-    except Exception as exc:  # noqa: BLE001 - a link failure must not undo an opened case
-        logger.warning("stalled intake not linked: intake=%s type=%s", intake.id,
+        await c.cases.mark_acked(case.id, now)
+    except Exception as exc:  # noqa: BLE001 - a missed ack timestamp must not undo an opened case
+        logger.warning("stalled intake case not acked: case=%s type=%s", case.id,
                        type(exc).__name__)
+    if cfg is not None and controls.owner_alert_number:
+        handed = replace(intake, status="handed_over", handed_over_reason=reason)
+        await _page_owner(c, cfg, controls.owner_alert_number, case, handed, now)
     if cfg is not None and send_decision(
         controls.send_mode, controls.allowlist_phones, intake.phone_e164
     ) == "send":
-        await _tell_customer(c, cfg, intake, ack)
-    if created and cfg is not None and controls.owner_alert_number:
-        handed = replace(intake, status="handed_over", handed_over_reason=reason)
-        await _page_owner(c, cfg, controls.owner_alert_number, case, handed, now)
+        await _tell_customer(c, cfg, intake, copy_for("case_opened", controls.default_language))
     return True
+
+
+async def _link(c: Container, intake_id: int, case_id: int) -> None:
+    try:
+        await c.intakes.link_case(intake_id, case_id)
+    except Exception as exc:  # noqa: BLE001 - a link failure must not undo an opened/handed case
+        logger.warning("stalled intake not linked: intake=%s type=%s", intake_id,
+                       type(exc).__name__)
 
 
 async def _tell_customer(
@@ -95,7 +110,8 @@ async def _tell_customer(
     try:
         message_id = await persist_turn(c.conversations, intake.conversation_id, text)
         result = await send_text(c.http, cfg, intake.phone_e164, text)
-    except (WhatsAppSendError, OSError) as exc:
+    except Exception as exc:  # noqa: BLE001 - a persist/send failure here must never escape and
+        # strand the already handed-over, case-opened, owner-paged intake.
         logger.warning("stalled intake ack not sent: intake=%s type=%s", intake.id,
                        type(exc).__name__)
         return

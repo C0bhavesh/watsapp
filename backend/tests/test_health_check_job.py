@@ -82,13 +82,13 @@ async def test_failed_send_is_retried_next_run(monkeypatch) -> None:
 
 
 async def test_all_clear_sent_once_when_rule_resolves(monkeypatch, clock) -> None:
-    # Updated in the final-review wave: a resolve inside the 1h alert cooldown is now HELD, so the
-    # all-clear is sent on the first resolved tick at/after the cooldown.
+    # A resolve inside the alert cooldown is HELD, so the all-clear is sent on the first resolved
+    # tick at/after the cooldown. The digest cooldown is now 24h (noise fix 2026-12-10).
     ops = FakeOps()
     _install(monkeypatch, ops)
     c = get_container()
     await _tick(c, clock, firing=True)
-    sent = await _tick(c, clock, firing=False, minutes=61)
+    sent = await _tick(c, clock, firing=False, minutes=24 * 60 + 1)
     again = await _tick(c, clock, firing=False)
     assert sent == 1 and "All clear" in ops.calls[-1][1]
     assert again == 0
@@ -244,9 +244,9 @@ async def test_resolve_within_cooldown_is_held_then_all_clear_after_cooldown(
     _install(monkeypatch, ops)
     c = get_container()
     assert await _tick(c, clock, firing=True) == 1
-    assert await _tick(c, clock, firing=False, minutes=30) == 0  # held
+    assert await _tick(c, clock, firing=False, minutes=60) == 0  # held (well inside 24h)
     assert (await c.health.get_alert_state(RULE_OUTBOUND)).state == "firing"
-    assert await _tick(c, clock, firing=False, minutes=31) == 1  # >= 1h since the alert
+    assert await _tick(c, clock, firing=False, minutes=24 * 60) == 1  # >= 24h since the alert
     assert "All clear" in ops.calls[-1][1]
     assert (await c.health.get_alert_state(RULE_OUTBOUND)).state == "ok"
     assert await _tick(c, clock, firing=False) == 0
@@ -317,3 +317,182 @@ async def test_rule_failure_logs_type_name_only(monkeypatch, caplog) -> None:
         await run_health_check(c)
     text = " ".join(r.getMessage() + str(r.exc_info) for r in caplog.records)
     assert "RuntimeError" in text and "secret-detail-do-not-log" not in text
+
+
+# --- Outbound alert-noise fix (owner decision 2026-12-10) ----------------------------------------
+
+
+async def test_slow_row_under_24h_gives_no_alert(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound("queued", created_at=clock.t - timedelta(hours=10))  # type: ignore[attr-defined]
+    out = await run_health_check(c)
+    assert out["messages_sent"] == 0 and ops.calls == []
+
+
+async def test_stuck_over_24h_digests_once_and_not_again_within_24h(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound("processing", created_at=clock.t - timedelta(hours=25))  # type: ignore[attr-defined]
+    assert (await run_health_check(c))["messages_sent"] == 1
+    assert "stuck over 24 hours" in ops.calls[-1][1]
+    clock.t += timedelta(hours=23)
+    assert (await run_health_check(c))["messages_sent"] == 0  # inside the 24h digest cooldown
+    clock.t += timedelta(hours=2)  # now > 24h since the digest alert
+    assert (await run_health_check(c))["messages_sent"] == 1
+
+
+def _rejected_calls(ops: FakeOps) -> list[str]:
+    """The rejected-rule alerts only (ignoring any digest/burst text in the same run)."""
+    return [text for _to, text in ops.calls if "rejected by Meta" in text]
+
+
+async def test_first_tick_seeds_silently_then_new_rejection_alerts_once(monkeypatch, clock) -> None:
+    # Finding 6: on the very first tick the rejected cursor is SEEDED past any historical
+    # rejections, so a pre-existing reject never pages the owner; only a rejection that appears
+    # afterwards alerts, and exactly once.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]  historical rejection, predates monitoring
+        "undeliverable", created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1), last_error_code="131026",
+    )
+    await run_health_check(c)
+    assert _rejected_calls(ops) == []  # seeded, not alerted
+    # a NEW rejection after the cursor was initialised
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131047",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1  # not re-alerted
+
+
+async def test_rejection_newer_than_app_clock_is_not_double_alerted(monkeypatch, clock) -> None:
+    # Finding 2: the watermark must advance to the max updated_at actually counted, not to the
+    # app's tick-start clock. A rejection whose DB updated_at is AHEAD of the app clock (skew /
+    # written mid-tick) must still alert exactly once.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    c.health.add_outbound(  # type: ignore[attr-defined]  updated_at 10 min AHEAD of the app clock
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=10),
+        last_error_code="131026",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+
+
+async def test_new_retryable_failure_does_not_alert_immediately(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    # a transport error that exhausted retries: terminal 'failed' but NOT a Meta rejection
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "failed", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="transport_error",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert _rejected_calls(ops) == []
+
+
+async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]  queued at 10h, delivered within 24h
+        "sent", created_at=clock.t - timedelta(hours=10),
+        updated_at=clock.t - timedelta(hours=9),
+    )
+    out = await run_health_check(c)
+    assert out["messages_sent"] == 0 and ops.calls == []
+
+
+async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch, clock) -> None:
+    # Findings 1 + C (at-least-once): the cursor advances only AFTER a successful send, so a send
+    # that fails/crashes re-alerts on the next tick - and re-alerts ONLY the message that failed,
+    # never the already-committed ones.
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    good = FakeOps()
+    _install(monkeypatch, good)
+    await run_health_check(c)  # seed with no rows
+    # M1 rejected and alerted successfully -> cursor committed past M1
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131026",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(good)) == 1 and "1 message(s)" in _rejected_calls(good)[-1]
+    # M2 rejected, but this tick's send fails -> cursor NOT advanced
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131047",
+    )
+    clock.t += timedelta(minutes=5)
+    bad = FakeOps(raises=True)
+    _install(monkeypatch, bad)
+    await run_health_check(c)
+    # next tick with a working sender: only M2 re-alerts (count 1), M1 is NOT re-included
+    clock.t += timedelta(minutes=5)
+    retry = FakeOps()
+    _install(monkeypatch, retry)
+    await run_health_check(c)
+    calls = _rejected_calls(retry)
+    assert len(calls) == 1 and "1 message(s)" in calls[0]
+
+
+async def test_async_delivery_failed_rejection_alerts_immediately_and_once(monkeypatch, clock):
+    # Finding 4: Meta accepted the message, then the delivery-status webhook stamped it
+    # delivery_status='failed' with a non-retryable code while state stays 'template_sent'. It must
+    # still alert immediately, once per message, via the same cursor.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "template_sent", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        delivery_status="failed", last_error_code="131026",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1  # once per message
+
+
+async def test_digest_reports_never_sent_expired_count(monkeypatch, clock) -> None:
+    # Finding 5: never_sent_expired messages are summarised in the DAILY digest (not an immediate
+    # alert) and the digest fires when that count alone is > 0.
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "failed", created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1), last_error_code="never_sent_expired",
+    )
+    assert (await run_health_check(c))["messages_sent"] == 1
+    assert "never sent in the last 24 hours" in ops.calls[-1][1]

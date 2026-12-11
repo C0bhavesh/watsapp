@@ -89,14 +89,15 @@ _INLINE_HTTP_TIMEOUT_RATIO = 0.8
 # WhatsApp / re-engagement outside the window) — terminal, do NOT retry. These are the provider's
 # error `code` field, surfaced by whatsapp_sender._safe_error as "code=<n>" in SendResult.error
 # (the HTTP status for all of them is 400, so it cannot distinguish them; the Meta code can).
-_UNDELIVERABLE_CODES = {131026, 131047, 131049}
+# Public: the health-check's rejected-message alert reuses this exact classification.
+UNDELIVERABLE_META_CODES = {131026, 131047, 131049}
 # Meta media-fetch failures for a template's header IMAGE URL (131052 = unsupported/unfetchable
 # media, 131053 = media download failed) — e.g. the merchant deleted/replaced the product image
 # between order-time and a >=1h-later reminder replay (reminders.py replays payload_json verbatim).
 # These fail the WHOLE send even though the MESSAGE body itself is fine — so they are NOT terminal:
 # we retry the SAME row immediately WITHOUT the image (image-less send) rather than burn a normal
 # attempt, honouring Q19a ("a Shopify/image hiccup must never block the confirmation message").
-# Detected via the same top-level `code=` path _UNDELIVERABLE_CODES uses (_meta_error_code).
+# Detected via the same top-level `code=` path UNDELIVERABLE_META_CODES uses (_meta_error_code).
 _MEDIA_ERROR_CODES = {131052, 131053}
 # Anchored to the TOP-LEVEL `code=` field only: _safe_error renders it as the FIRST part or after
 # a "; " separator, so requiring `^` or "; " before `code=` stops a substring match inside e.g.
@@ -350,7 +351,7 @@ async def send_one_outbound(
         return OUTCOME_SENT
 
     code = _meta_error_code(result.error)
-    if code in _UNDELIVERABLE_CODES:
+    if code in UNDELIVERABLE_META_CODES:
         await c.ingest.mark_outbound_undeliverable(row.id, str(code))
         return OUTCOME_UNDELIVERABLE
     state = await c.ingest.bump_outbound_attempt(row.id, str(result.status_code))

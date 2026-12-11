@@ -3,16 +3,19 @@ from datetime import UTC, datetime, timedelta
 from app.core.health_rules import (
     RULE_JOB,
     RULE_OUTBOUND,
+    RULE_OUTBOUND_BURST,
     RULE_TURN,
     RULE_WEBHOOK_DB,
     alert_text,
     clear_text,
     evaluate_rules,
+    rejected_result,
 )
 from app.store.health import InMemoryHealthStore
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 GOLIVE = NOW - timedelta(days=1)
+LONG_GOLIVE = NOW - timedelta(days=30)
 
 
 async def _events(store: InMemoryHealthStore, kind: str, n: int, minutes_ago: int) -> None:
@@ -88,17 +91,56 @@ async def test_job_never_succeeded_golive_edge_exactly_thirty_minutes_does_not_f
     assert past[RULE_JOB].firing is True
 
 
-async def test_outbound_fires_on_stuck_or_failure_spike() -> None:
+async def test_outbound_digest_fires_only_when_stuck_over_24h() -> None:
     s = InMemoryHealthStore()
     s.job_last_success = NOW
-    assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND].firing is False
-    s.stuck_outbound = 1
-    assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND].firing is True
-    s.stuck_outbound = 0
+    s.add_outbound("queued", created_at=NOW - timedelta(hours=10))  # slow, not yet 24h -> no alert
+    assert _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND].firing is False
+    s.add_outbound("processing", created_at=NOW - timedelta(hours=25))  # stuck > 24h
+    r = _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND]
+    assert r.firing is True
+    assert "1 message(s) stuck over 24 hours" in r.summary
+
+
+async def test_outbound_digest_fires_on_any_failure_in_24h_and_reports_three_counts() -> None:
+    s = InMemoryHealthStore()
+    s.job_last_success = NOW
+    s.outbound_failures = 1  # a single ordinary failure, nowhere near the burst threshold
+    r = _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND]
+    assert r.firing is True
+    assert "0 message(s) stuck over 24 hours" in r.summary
+    assert "1 failed" in r.summary
+    assert "0 never sent in the last 24 hours" in r.summary
+
+
+async def test_outbound_digest_fires_on_never_sent_expired_alone() -> None:
+    s = InMemoryHealthStore()
+    s.job_last_success = NOW
+    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
+                   last_error_code="never_sent_expired")
+    r = _by_key(await evaluate_rules(s, NOW, LONG_GOLIVE))[RULE_OUTBOUND]
+    assert r.firing is True  # never-sent counts even though it is excluded from the failure count
+    assert "0 message(s) stuck over 24 hours" in r.summary
+    assert "0 failed" in r.summary
+    assert "1 never sent in the last 24 hours" in r.summary
+
+
+async def test_burst_rule_fires_at_five_failures_in_30_minutes() -> None:
+    s = InMemoryHealthStore()
+    s.job_last_success = NOW
     s.outbound_failures = 4
-    assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND].firing is False
+    assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND_BURST].firing is False
     s.outbound_failures = 5
-    assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND].firing is True
+    r = _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_OUTBOUND_BURST]
+    assert r.firing is True
+    assert "5 failed in the last 30 minutes" in r.summary
+
+
+def test_rejected_result_fires_only_when_count_positive() -> None:
+    assert rejected_result(0).firing is False
+    fired = rejected_result(2)
+    assert fired.firing is True
+    assert "2 message(s) rejected by Meta" in fired.summary
 
 
 async def test_turn_degraded_counts_three_kinds_in_fifteen_minutes() -> None:

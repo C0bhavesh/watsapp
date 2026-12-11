@@ -288,8 +288,13 @@ async def _run_turn(
                     inbound_created_at(sibling.timestamp, now),
                 )
             )
-    if event.media is not None and event.media.kind == "video" and _will_send(controls, phone):
-        await _record_video(c, conversation_id, phone or event.wa_id, event.media, now)
+    # Every video in this delivery gets a receipt row, not only the leader's: a burst can group a
+    # photo with a video sibling, and Phase 2 downloads each recorded one (record is idempotent on
+    # wa_media_id, so a redelivery adds nothing).
+    if _will_send(controls, phone):
+        for item in (event, *siblings):
+            if item.media is not None and item.media.kind == "video":
+                await _record_video(c, conversation_id, phone or item.wa_id, item.media, now)
     paused_until = await c.conversations.get_paused_until(conversation_id)
     if paused_until is not None and now < paused_until:
         # Marked answered at once, so it is never answered after the pause ends -- together with

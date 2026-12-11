@@ -545,3 +545,36 @@ async def test_failing_intake_lookup_falls_back_to_the_normal_flow(
     monkeypatch.setattr(h.c.intakes, "get_collecting", boom)
     await conv.run_turn(h.c, event("hello", "wamid.x1"))
     assert h.sent == ["reply1"]
+
+
+# --- Task 12 fix round 1: a video arriving as a sibling in the same delivery is recorded too --
+
+
+async def test_a_video_sibling_in_the_same_delivery_is_recorded(h: Harness) -> None:
+    photo = media_event("photo", "wamid.p1")
+    video = media_event("video", "wamid.v1")
+    await conv.run_turn(h.c, photo, siblings=[video])
+    rows = await h.c.media.list_for_conversation(await h.conversation_id())
+    assert [(m.kind, m.wa_media_id) for m in rows] == [("video", "MEDIA.wamid.v1")]
+
+
+async def test_redelivered_video_sibling_writes_no_extra_receipt(h: Harness) -> None:
+    photo = media_event("photo", "wamid.p1")
+    video = media_event("video", "wamid.v1")
+    await conv.run_turn(h.c, photo, siblings=[video])
+    await conv.run_turn(h.c, photo, siblings=[video])  # Meta redelivers the same group
+    rows = await h.c.media.list_for_conversation(await h.conversation_id())
+    assert [(m.kind, m.wa_media_id) for m in rows] == [("video", "MEDIA.wamid.v1")]
+
+
+async def test_video_sibling_with_a_failing_media_store_still_completes(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> int | None:
+        raise RuntimeError("relation complaint_media does not exist")
+
+    monkeypatch.setattr(h.c.media, "record", boom)
+    photo = media_event("photo", "wamid.p1")
+    video = media_event("video", "wamid.v1")
+    await conv.run_turn(h.c, photo, siblings=[video])
+    assert h.sent == ["reply1"]

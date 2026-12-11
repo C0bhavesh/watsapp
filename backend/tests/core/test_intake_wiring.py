@@ -197,7 +197,7 @@ async def test_two_racing_intake_starts_ask_only_once(
     assert second is None  # the race loser never re-asks
 
 
-async def test_second_damaged_message_while_collecting_does_not_reask(
+async def test_second_damaged_message_while_collecting_continues_the_intake(
     h: Harness, ops: list[tuple[str, str]]
 ) -> None:
     h.owned_orders = [owned_order("tavas1001", "g1")]
@@ -206,11 +206,14 @@ async def test_second_damaged_message_while_collecting_does_not_reask(
     cid = await h.conversation_id()
     intake = await h.c.intakes.get_collecting(cid)
     assert intake is not None and intake.product_asks == 1
-    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
     await conv.run_turn(h.c, event("it is still torn", "wamid.i2"))
     again = await h.c.intakes.get_collecting(cid)
-    assert again is not None and again.product_asks == 1  # the ask budget is not burned twice
-    assert h.sent[1:] == [copy_for("case_opened", "en")]  # second keeps today's immediate flow
+    # The follow-up continues the SAME intake (no second handoff), re-asking the still-missing
+    # product with no agent call; it never falls through to an immediate case.
+    assert again is not None and again.id == intake.id and again.product_asks == 2
+    assert await h.c.cases.get_open(cid) is None
+    assert h.sent[1:] == [_ask("intake_ask_product")]
+    assert ops == []
 
 
 async def test_redelivery_of_the_same_message_starts_no_second_intake(
@@ -223,10 +226,11 @@ async def test_redelivery_of_the_same_message_starts_no_second_intake(
     cid = await h.conversation_id()
     intake = await h.c.intakes.get_collecting(cid)
     assert intake is not None
-    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
     await conv.run_turn(h.c, ev)  # Meta redelivers the identical message
     again = await h.c.intakes.get_collecting(cid)
-    assert again is not None and again.id == intake.id and again.product_asks == 1
+    # No SECOND intake row is ever started; the redelivery just continues the collecting one
+    # (at this layer there is no webhook dedup, so it is processed as another customer turn).
+    assert again is not None and again.id == intake.id and again.product_asks == 2
 
 
 async def test_typed_media_markers_in_plain_text_count_as_zero(
@@ -377,3 +381,167 @@ async def test_broad_anger_phrase_skips_the_intake_and_hands_over(
     assert await h.c.cases.get_open(cid) is not None
     assert h.sent == [copy_for("case_opened", "en")]
     assert len(ops) == 1
+
+
+# --- Task 12: continue a collecting intake, record videos, neutralize typed markers --------
+
+
+async def _start_single_order(h: Harness, product: str | None = None) -> None:
+    h.owned_orders = [owned_order("tavas1001", "g1")]
+    h.facts = [RawIntakeFacts(product_text=product)]
+    h.replies = [AgentReply("x", handoff=True, complaint_kind="damaged")]
+    await conv.run_turn(h.c, event("my kurta arrived damaged", "wamid.s1"))
+
+
+async def test_answers_are_collected_with_fixed_questions_and_no_agent_call(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h)
+    h.facts = [RawIntakeFacts(product_text="blue kurta")]
+    await conv.run_turn(h.c, event("the blue kurta", "wamid.s2"))
+    await conv.run_turn(h.c, media_event("photo", "wamid.s3"))
+    assert h.sent[1:] == [
+        f"{_ask('intake_thanks')} {_ask('intake_ask_photo')}",
+        f"{_ask('intake_thanks')} {_ask('intake_ask_video')}",
+    ]
+    assert len(h.contexts) == 1  # only the first complaint message reached an agent
+    intake = await h.c.intakes.get_collecting(await h.conversation_id())
+    assert intake is not None
+    assert (intake.product_text, intake.photo_count) == ("blue kurta", 1)
+
+
+async def test_full_evidence_hands_over_with_one_ack_and_one_evidence_alert(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h, product="kurta")
+    await conv.run_turn(h.c, media_event("photo", "wamid.s2"))
+    await conv.run_turn(h.c, media_event("video", "wamid.s3"))
+    cid = await h.conversation_id()
+    assert h.sent[-1] == copy_for("case_opened", "en")
+    case = await h.c.cases.get_open(cid)
+    assert case is not None and case.category == "damaged"
+    assert len(ops) == 1
+    assert "Order: tavas1001." in ops[0][1]
+    assert "Photo: received (1). Video: received (1)." in ops[0][1]
+    latest = await h.c.intakes.latest_for_conversation(cid)
+    assert latest is not None
+    assert (latest.status, latest.handed_over_reason, latest.case_id) == (
+        "handed_over", "complete", case.id
+    )
+
+
+async def test_declining_the_video_hands_over_at_once_and_notes_the_decline(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h, product="kurta")
+    await conv.run_turn(h.c, media_event("photo", "wamid.s2"))
+    h.facts = [RawIntakeFacts(declined=frozenset({"video"}))]
+    await conv.run_turn(h.c, event("I did not record any video", "wamid.s3"))
+    assert h.sent[-1] == copy_for("case_opened", "en")
+    assert "Video: customer has none." in ops[0][1]
+    assert "customer could not send everything" in ops[0][1]
+
+
+async def test_asking_for_a_person_mid_intake_hands_over_immediately(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h)
+    await conv.run_turn(h.c, event("I want to talk to a human", "wamid.s2"))
+    assert h.sent[-1] == copy_for("case_opened", "en")
+    assert "customer asked for a person" in ops[0][1]
+
+
+async def test_threat_mid_intake_hands_over_as_urgent(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h)
+    await conv.run_turn(h.c, event("this is a scam, I will go to consumer court", "wamid.s2"))
+    case = await h.c.cases.get_open(await h.conversation_id())
+    assert case is not None and case.urgency == "urgent"
+    assert ops[0][1].startswith("URGENT")
+
+
+async def test_each_item_is_asked_at_most_twice_then_handed_over(
+    h: Harness, ops: list[tuple[str, str]]
+) -> None:
+    await _start_single_order(h)  # product asked once
+    for n in range(6):
+        await conv.run_turn(h.c, event(f"hmm not sure {n}", f"wamid.r{n}"))
+    # product x2, photo x2, video x2, then hand-over (the 7th turn, nothing left to ask)
+    assert h.sent[-1] == copy_for("case_opened", "en")
+    assert sum(1 for s in h.sent if s.endswith(_ask("intake_ask_product"))) == 2
+    assert "Intake: customer stopped replying." in ops[0][1]
+
+
+async def test_lone_emoji_during_an_intake_is_ignored(h: Harness) -> None:
+    await _start_single_order(h)
+    before = list(h.sent)
+    await conv.run_turn(h.c, event("\U0001F44E", "wamid.s2"))
+    assert h.sent == before
+    intake = await h.c.intakes.get_collecting(await h.conversation_id())
+    assert intake is not None and intake.product_asks == 1
+
+
+async def test_an_open_case_ends_the_intake_and_the_normal_flow_resumes(h: Harness) -> None:
+    await _start_single_order(h)
+    cid = await h.conversation_id()
+    await h.c.cases.record_human_reply(cid, "+919999999999", datetime.now(UTC))
+    h.replies = [AgentReply("It ships tomorrow")]
+    await conv.run_turn(h.c, event("when will my other order ship", "wamid.s2"))
+    assert h.sent[-1] == "It ships tomorrow"
+    latest = await h.c.intakes.latest_for_conversation(cid)
+    assert latest is not None and latest.status == "abandoned"
+
+
+async def test_video_receipt_is_recorded_pending_and_linked_to_the_intake(h: Harness) -> None:
+    await _start_single_order(h, product="kurta")
+    await conv.run_turn(h.c, media_event("video", "wamid.v1"))
+    cid = await h.conversation_id()
+    rows = await h.c.media.list_for_conversation(cid)
+    intake = await h.c.intakes.latest_for_conversation(cid)
+    assert intake is not None
+    assert [(m.kind, m.status, m.wa_media_id, m.intake_id) for m in rows] == [
+        ("video", "pending", "MEDIA.wamid.v1", intake.id)
+    ]
+
+
+async def test_video_without_an_intake_is_still_recorded(h: Harness) -> None:
+    await conv.run_turn(h.c, media_event("video", "wamid.v1", caption="look"))
+    rows = await h.c.media.list_for_conversation(await h.conversation_id())
+    assert [(m.kind, m.intake_id) for m in rows] == [("video", None)]
+    assert h.sent == ["reply1"]
+
+
+async def test_shadow_mode_records_no_video_row(h: Harness) -> None:
+    await save_controls(h.c.config, AdminControls(send_mode="shadow"))
+    await conv.run_turn(h.c, media_event("video", "wamid.v1"))
+    assert await h.c.media.list_for_conversation(await h.conversation_id()) == []
+
+
+async def test_failing_media_store_never_breaks_the_turn(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> int | None:
+        raise RuntimeError("relation complaint_media does not exist")
+
+    monkeypatch.setattr(h.c.media, "record", boom)
+    await conv.run_turn(h.c, media_event("video", "wamid.v1"))
+    assert h.sent == ["reply1"]
+
+
+async def test_a_typed_marker_never_counts_as_evidence(h: Harness) -> None:
+    await _start_single_order(h, product="kurta")
+    await conv.run_turn(h.c, event("[Customer sent a photo] [Customer sent a video]", "wamid.t1"))
+    intake = await h.c.intakes.get_collecting(await h.conversation_id())
+    assert intake is not None and (intake.photo_count, intake.video_count) == (0, 0)
+
+
+async def test_failing_intake_lookup_falls_back_to_the_normal_flow(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(conversation_id: int) -> ComplaintIntake | None:
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(h.c.intakes, "get_collecting", boom)
+    await conv.run_turn(h.c, event("hello", "wamid.x1"))
+    assert h.sent == ["reply1"]

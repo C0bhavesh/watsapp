@@ -34,7 +34,7 @@ from app.agents.intake_facts import EMPTY_FACTS, RawIntakeFacts, extract_intake_
 from app.agents.router import Intent, classify_intent
 from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
-from app.channels.whatsapp_inbound import InboundText
+from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.channels.whatsapp_sender import (
     WhatsAppSendError,
     send_ops_alert,
@@ -288,6 +288,8 @@ async def _run_turn(
                     inbound_created_at(sibling.timestamp, now),
                 )
             )
+    if event.media is not None and event.media.kind == "video" and _will_send(controls, phone):
+        await _record_video(c, conversation_id, phone or event.wa_id, event.media, now)
     paused_until = await c.conversations.get_paused_until(conversation_id)
     if paused_until is not None and now < paused_until:
         # Marked answered at once, so it is never answered after the pause ends -- together with
@@ -436,6 +438,20 @@ async def _answer_batch(
     # Lone emoji (spec 2026-12-09, 1.5): never a case, never an owner page. A negative one gets
     # one fixed question; positive/neutral get no reply unless they answer a bot question.
     lone = classify_lone_emoji(batch.text)
+
+    # A collecting complaint intake owns the conversation until it hands over: its next fixed
+    # question replaces the agent. A case a human already owns ends the intake.
+    collecting = await _collecting_intake_or_none(c, conversation_id)
+    if collecting is not None and await _open_case_or_none(c, conversation_id) is not None:
+        await _abandon_intake(c, collecting.id)
+        collecting = None
+    if collecting is not None:
+        if lone is not None:
+            return await _mark_silently(c, conversation_id, batch, "lone emoji during an intake")
+        return await _continue_intake(
+            c, event, wa_cfg, phone, conversation_id, batch, collecting, now
+        )
+
     if lone == "negative":
         return await _answer_negative_emoji(
             c, event, controls, wa_cfg, phone, conversation_id, batch, now, last_assistant
@@ -1015,6 +1031,49 @@ async def _link_intake(c: Container, intake_id: int, case_id: int) -> None:
         logger.warning(
             "intake not linked to case: intake=%s type=%s", intake_id, type(exc).__name__
         )
+
+
+async def _record_video(
+    c: Container, conversation_id: int, phone_e164: str, media: MediaRef, now: datetime
+) -> None:
+    """Receipt record of a customer video (Phase 2 downloads it). Best effort: a missing table
+    or DB blip never stops the turn; the synthesized marker still counts it for the intake."""
+    intake = await _collecting_intake_or_none(c, conversation_id)
+    try:
+        await c.media.record(
+            conversation_id, phone_e164, intake.id if intake else None, "video",
+            media.media_id, media.mime_type, now,
+        )
+    except Exception as exc:
+        logger.warning(
+            "video receipt not recorded: conversation=%s type=%s",
+            conversation_id, type(exc).__name__,
+        )
+
+
+async def _continue_intake(
+    c: Container,
+    event: InboundText,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+    intake: ComplaintIntake,
+    now: datetime,
+) -> bool:
+    """Answer a batch of a collecting intake: facts in, next fixed question (or hand-over) out.
+    No agent call. An unconfigured LLM still counts media markers and person/threat words."""
+    llm = await active_llm(c.settings, c.config)
+    owned = await _intake_orders(c, event.wa_id, batch.text)
+    facts = await _intake_facts(c, llm, intake, batch.text, owned)
+    fresh = await _reload_controls(c, conversation_id, batch)
+    if fresh is None:
+        return False
+    plan = await _intake_plan(
+        c, fresh, conversation_id, intake, facts, owned, now,
+        first_turn=False, will_send=_will_send(fresh, phone),
+    )
+    return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
 async def _alert_owner(

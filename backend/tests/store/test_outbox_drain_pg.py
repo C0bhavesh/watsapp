@@ -113,11 +113,11 @@ async def test_claim_skips_non_queued_states(pool: LazyPool) -> None:
         assert ids[terminal] not in claimed_ids
 
 
-async def test_stale_processing_row_reclaimed_recent_is_not(pool: LazyPool) -> None:
-    # The stranded-row guard: a 'processing' row abandoned by a killed invocation (updated_at
-    # older than the 10-minute threshold) IS reclaimed by a later claim, while a 'processing'
-    # row with a recent updated_at (still plausibly in-flight) is NOT — so a genuinely-in-flight
-    # send is never double-sent, but a permanently-stranded one is recovered.
+async def test_stale_processing_row_failed_terminal_recent_is_untouched(pool: LazyPool) -> None:
+    # Owner decision (2026-12-11): a 'processing' row abandoned by a killed invocation (updated_at
+    # older than the 10-minute threshold) is TERMINAL 'failed'/'stale_processing' -- NOT reclaimed,
+    # since its outcome is unknown (Meta may already have accepted it) and a resend could duplicate.
+    # A 'processing' row with a recent updated_at (still plausibly in-flight) is left untouched.
     store = PostgresIngestStore(pool)
     stale_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     recent_gid = f"gid://shopify/Order/{uuid.uuid4()}"
@@ -142,10 +142,15 @@ async def test_stale_processing_row_reclaimed_recent_is_not(pool: LazyPool) -> N
 
     claimed_ids = {c.id for c in await store.claim_queued_outbound(limit=500)}
 
-    assert stale_id in claimed_ids  # abandoned in-flight row recovered
+    assert stale_id not in claimed_ids  # abandoned in-flight row NOT reclaimed
     assert recent_id not in claimed_ids  # genuinely in-flight row left alone
-    # The reclaim re-stamps updated_at, so the recovered row is 'processing' again (fresh).
-    assert await _state(pool, stale_id) == "processing"
+    assert await _state(pool, stale_id) == "failed"  # marked terminal
+    async with pool.acquire() as conn:
+        code = await conn.fetchval(
+            "SELECT last_error_code FROM outbound_messages WHERE id = $1", stale_id
+        )
+    assert code == "stale_processing"
+    assert await _state(pool, recent_id) == "processing"  # untouched, not failed
 
 
 async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(pool: LazyPool) -> None:

@@ -55,13 +55,14 @@ def _safe_error(resp: httpx.Response, access_token: str) -> str:
 class WhatsAppSendError(Exception):
     """Raised on a transport failure (network/timeout) -- not a >=400 HTTP response.
 
-    ``connect_phase`` is True ONLY when the failure happened while establishing the connection
-    (``httpx.ConnectError`` / ``httpx.ConnectTimeout``) -- i.e. the request was NEVER written, so
-    nothing reached Meta and a resend is safe. Every other transport failure (read/write/pool
-    timeout, remote protocol error, ...) is AMBIGUOUS: the request may already have been written and
-    Meta may have accepted the message, so it must NOT be resent. Defaults to False (ambiguous) so
-    an unclassified error fails safe -- never resent. The original httpx exception is kept as
-    ``__cause__`` for the timeout-vs-other classification both send paths share.
+    ``connect_phase`` is True ONLY when the failure happened before the request was written, so
+    nothing reached Meta and a resend is safe: ``httpx.ConnectError`` / ``httpx.ConnectTimeout`` (no
+    connection established) or ``httpx.PoolTimeout`` (no connection ever acquired from the pool).
+    Every other transport failure (read/write timeout, remote/local protocol error, ...) is
+    AMBIGUOUS: the request may already have been written and Meta may have accepted the message, so
+    it must NOT be resent. Defaults to False (ambiguous) so an unclassified error fails safe --
+    never resent. The original httpx exception is kept as ``__cause__`` for the timeout-vs-other
+    classification both send paths share.
     """
 
     def __init__(self, message: str, *, connect_phase: bool = False) -> None:
@@ -93,10 +94,14 @@ async def _post_message(
             _messages_url(cfg), json=payload, headers=headers, timeout=timeout
         )
     except httpx.HTTPError as exc:
-        # Connect-phase failures (DNS / refused / connect timeout) mean the request was never
-        # written, so nothing reached Meta -> a resend is safe. Everything else (read/write/pool
-        # timeout, remote protocol error, ...) is ambiguous: the request may already be in flight.
-        connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+        # Connect-phase failures mean the request was never written, so nothing reached Meta -> a
+        # resend is safe: a DNS/refused error (ConnectError), a connect timeout (ConnectTimeout), or
+        # a pool timeout (PoolTimeout — no connection was ever acquired from the pool). Everything
+        # else (read/write timeout, remote/local protocol error, ...) is ambiguous: the request may
+        # already be in flight, so it is NOT connect_phase and the cron drain makes it terminal.
+        connect_phase = isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        )
         raise WhatsAppSendError(str(exc), connect_phase=connect_phase) from exc
     if resp.status_code >= 400:
         return SendResult(

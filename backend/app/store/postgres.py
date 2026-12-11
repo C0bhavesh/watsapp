@@ -20,6 +20,8 @@ from app.shopify.models import (
 from app.store.base import (
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
+    STALE_PROCESSING_CODE,
+    STALE_PROCESSING_MINUTES,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -1353,23 +1355,27 @@ class PostgresIngestStore:
         # with a row-locking SELECT must run inside an explicit transaction on the connection
         # (same pattern as ingest_order_created above).
         #
-        # The predicate also RECLAIMS stale in-flight rows: a row a killed invocation flipped to
-        # 'processing' but never finished sending (Vercel timeout / instance reclaim) would
-        # otherwise be stranded there forever — nothing else re-queues a 'processing' row. Any
-        # 'processing' row whose updated_at is older than 10 minutes is treated as abandoned and
-        # re-claimed. That threshold is two orders of magnitude above send_template's 20s timeout,
-        # so a genuinely in-flight row (claimed moments ago, fresh updated_at) can NEVER collide
-        # with this reclaim; only rows truly abandoned by a dead invocation are recovered.
+        # Stale in-flight rows are NO LONGER reclaimed (owner decision 2026-12-11). A row a killed
+        # invocation flipped to 'processing' but never finished sending (Vercel timeout / instance
+        # reclaim) — or one the cron drain's per-run time budget skipped — has an UNKNOWN outcome
+        # (Meta may already have accepted it), so re-queuing it could duplicate an accepted send.
+        # Any 'processing' row whose updated_at is older than STALE_PROCESSING_MINUTES is instead
+        # expired to TERMINAL 'failed'/'stale_processing' and never resent. That threshold is two
+        # orders of magnitude above send_template's 20s timeout, so a genuinely in-flight row
+        # (claimed moments ago, fresh updated_at) is never mistaken for abandoned.
         #
         # Age ceiling backstop (NEVER_SENT_MAX_AGE_MINUTES): FIRST expire any queued/processing row
         # older than the ceiling (by created_at) to 'failed'/'never_sent_expired' WITHOUT sending,
-        # then claim — so a message that sat un-sent for over an hour can never be resurfaced and
-        # delivered stale/duplicate by a later drain. The claim WHERE also carries the same
-        # created_at guard (defence-in-depth: it holds even if the expiry UPDATE is ever removed).
-        # The interval minutes come from a trusted int constant, not user input.
+        # so a message that sat un-sent for over an hour can never be resurfaced and delivered
+        # stale/duplicate by a later drain. The claim WHERE also carries the same created_at guard
+        # (defence-in-depth: it holds even if the expiry UPDATE is ever removed). All interval
+        # minutes come from trusted int constants, not user input.
         max_age = f"interval '{NEVER_SENT_MAX_AGE_MINUTES} minutes'"
+        stale = f"interval '{STALE_PROCESSING_MINUTES} minutes'"
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                # (1) Age ceiling expiry (by created_at) — runs first, so an ancient 'processing'
+                # row becomes 'never_sent_expired' and is not double-counted by step (2).
                 await conn.execute(
                     "UPDATE outbound_messages"
                     " SET state = 'failed', last_error_code = $1, updated_at = now()"
@@ -1377,11 +1383,19 @@ class PostgresIngestStore:
                     f"   AND created_at < now() - {max_age}",
                     NEVER_SENT_EXPIRED_CODE,
                 )
+                # (2) Stale-processing expiry (by updated_at) — a stuck/abandoned send is TERMINAL,
+                # never reclaimed/resent.
+                await conn.execute(
+                    "UPDATE outbound_messages"
+                    " SET state = 'failed', last_error_code = $1, updated_at = now()"
+                    f"   WHERE state = 'processing' AND updated_at < now() - {stale}",
+                    STALE_PROCESSING_CODE,
+                )
+                # (3) Claim ONLY genuinely 'queued' rows (no stale-'processing' reclaim arm).
                 rows = await conn.fetch(
                     "WITH claimed AS ("
                     " SELECT id FROM outbound_messages"
-                    " WHERE (state = 'queued'"
-                    " OR (state = 'processing' AND updated_at < now() - interval '10 minutes'))"
+                    " WHERE state = 'queued'"
                     f"   AND created_at >= now() - {max_age}"
                     " ORDER BY created_at"
                     " LIMIT $1"

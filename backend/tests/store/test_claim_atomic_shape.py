@@ -10,7 +10,7 @@ matches the real schema" learning — mock-backed tests validate request shape, 
 
 from typing import Any
 
-from app.store.base import NEVER_SENT_EXPIRED_CODE, OutboundClaim
+from app.store.base import NEVER_SENT_EXPIRED_CODE, STALE_PROCESSING_CODE, OutboundClaim
 from app.store.postgres import PostgresIngestStore
 
 
@@ -74,10 +74,13 @@ async def test_claim_sql_is_atomic_transactional_and_skip_locked() -> None:
 
     claims = await store.claim_queued_outbound(limit=25)
 
-    # Age ceiling backstop: FIRST an expiry UPDATE flips any queued/processing row older than the
-    # 60-minute ceiling (by created_at) to 'failed'/'never_sent_expired' WITHOUT sending, inside the
-    # same transaction as the claim — so a drain can never resurface and resend an ancient message.
-    assert len(conn.execute_calls) == 1
+    # TWO expiry UPDATEs run inside the claim transaction, BEFORE the claim:
+    # (1) age ceiling: any queued/processing row older than the 60-minute ceiling (by created_at)
+    #     is flipped to 'failed'/'never_sent_expired' WITHOUT sending;
+    # (2) stale-processing: a row stuck 'processing' past the 10-minute threshold (by updated_at)
+    #     is flipped TERMINAL 'failed'/'stale_processing' (owner decision 2026-12-11) -- never
+    #     reclaimed/resent, since its outcome is unknown.
+    assert len(conn.execute_calls) == 2
     expiry_sql, expiry_args, expiry_in_txn = conn.execute_calls[0]
     assert expiry_in_txn is True
     assert "SET state = 'failed'" in expiry_sql
@@ -87,19 +90,22 @@ async def test_claim_sql_is_atomic_transactional_and_skip_locked() -> None:
     ) in expiry_sql
     assert expiry_args == (NEVER_SENT_EXPIRED_CODE,)
 
+    stale_sql, stale_args, stale_in_txn = conn.execute_calls[1]
+    assert stale_in_txn is True
+    assert "SET state = 'failed'" in stale_sql
+    assert "WHERE state = 'processing' AND updated_at < now() - interval '10 minutes'" in stale_sql
+    assert stale_args == (STALE_PROCESSING_CODE,)
+
     assert len(conn.fetch_calls) == 1
     sql, args, ran_in_txn = conn.fetch_calls[0]
     assert ran_in_txn is True  # the CTE + row lock must run inside an explicit transaction
     assert "FOR UPDATE SKIP LOCKED" in sql  # concurrent claims skip already-locked rows
     assert "state = 'processing'" in sql  # atomically flips claimed rows out of 'queued'
-    # Claims queued rows AND reclaims stale in-flight ('processing') rows abandoned by a killed
-    # invocation: the 10-minute threshold is two orders of magnitude above the 20s send timeout,
-    # so a genuinely-in-flight row can never be reclaimed while a stranded one always is. The
-    # created_at >= 60-minute guard rides on the same predicate (defence-in-depth alongside the
-    # expiry UPDATE above) so an ancient row is never claimed even if the expiry step is removed.
+    # Claims ONLY genuinely 'queued' rows now (no stale-'processing' reclaim arm -- those are made
+    # terminal 'failed'/'stale_processing' by expiry (2) above, never re-sent). The created_at >=
+    # 60-minute guard rides on the same predicate (defence-in-depth alongside expiry (1)).
     assert (
-        "WHERE (state = 'queued'"
-        " OR (state = 'processing' AND updated_at < now() - interval '10 minutes'))"
+        "WHERE state = 'queued'"
         "   AND created_at >= now() - interval '60 minutes'"
     ) in sql
     assert "RETURNING id, dedupe_key, phone_e164, payload_json, attempts" in sql

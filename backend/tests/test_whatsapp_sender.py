@@ -62,20 +62,26 @@ async def test_network_error_raises_whatsapp_send_error() -> None:
 @pytest.mark.parametrize(
     ("exc", "expected_connect_phase"),
     [
+        # Connect-phase: the request was NEVER written, so nothing reached Meta -> retryable.
+        # PoolTimeout belongs here too (no connection was ever acquired from the pool).
         (httpx.ConnectError("connection refused"), True),
         (httpx.ConnectTimeout("connect timed out"), True),
+        (httpx.PoolTimeout("no connection from pool"), True),
+        # Ambiguous: the request may already be in flight / written -> terminal, never resent.
         (httpx.ReadTimeout("read timed out"), False),
         (httpx.WriteTimeout("write timed out"), False),
-        (httpx.PoolTimeout("no connection from pool"), False),
         (httpx.RemoteProtocolError("server disconnected"), False),
+        # A LocalProtocolError is NOT treated as connect-phase (stays terminal) -- we do not
+        # attempt to prove nothing was sent for it.
+        (httpx.LocalProtocolError("bad local request"), False),
     ],
 )
 async def test_post_message_sets_connect_phase_by_error_type(
     exc: httpx.HTTPError, expected_connect_phase: bool
 ) -> None:
-    # _post_message must flag ONLY connect-phase failures (ConnectError/ConnectTimeout -- the
-    # request was never written, so nothing reached Meta) as connect_phase=True (retryable). Every
-    # other transport error (read/write/pool timeout, remote protocol error) is ambiguous
+    # _post_message must flag ONLY connect-phase failures (ConnectError/ConnectTimeout/PoolTimeout
+    # -- the request was never written, nothing reached Meta) as connect_phase=True (retryable).
+    # Every other transport error (read/write timeout, remote/local protocol error) is ambiguous
     # (connect_phase=False), so the scheduled drain treats it as a terminal, never-resent send.
     # This pins the isinstance line against regression -- the outbox sweep tests only replicate the
     # mapping via a helper, they do not exercise the sender itself.

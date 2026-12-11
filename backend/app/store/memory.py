@@ -17,6 +17,7 @@ from app.shopify.models import (
 from app.store.base import (
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
+    STALE_PROCESSING_CODE,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -840,9 +841,10 @@ class InMemoryIngestStore:
         # staleness threshold — mirroring the Postgres predicate so this store does not regress
         # behind it (a stranded 'processing' row would otherwise be lost forever).
         now = datetime.now(UTC)
-        # Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than the
-        # never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
-        # sending, so a future claim run can never resurface and deliver an ancient message.
+        # (1) Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than
+        # the never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
+        # sending, so a future claim run can never resurface and deliver an ancient message. Runs
+        # first so an ancient 'processing' row becomes 'never_sent_expired', not 'stale_processing'.
         for meta in self._outbound_meta.values():
             if (
                 meta.state in ("queued", "processing")
@@ -851,6 +853,16 @@ class InMemoryIngestStore:
                 meta.state = "failed"
                 meta.last_error_code = NEVER_SENT_EXPIRED_CODE
                 meta.updated_at = now
+        # (2) Stale-processing expiry (owner decision 2026-12-11, mirrors the Postgres claim): a row
+        # stuck 'processing' past the staleness threshold (by updated_at) — abandoned mid-send by a
+        # killed invocation, or left behind by the cron drain's time budget — has an UNKNOWN
+        # outcome, so it is marked TERMINAL 'failed'/'stale_processing' and NEVER reclaimed/resent
+        # (a resend could duplicate a message Meta already accepted).
+        for meta in self._outbound_meta.values():
+            if meta.state == "processing" and now - meta.updated_at >= _PROCESSING_STALE:
+                meta.state = "failed"
+                meta.last_error_code = STALE_PROCESSING_CODE
+                meta.updated_at = now
         claims: list[OutboundClaim] = []
         for key, draft in self.outbound.items():
             meta = self._outbound_meta[key]
@@ -858,10 +870,9 @@ class InMemoryIngestStore:
             # 'failed'; this guard keeps the invariant explicit, mirroring the Postgres predicate).
             if now - meta.created_at >= _NEVER_SENT_MAX_AGE:
                 continue
-            is_stale_processing = (
-                meta.state == "processing" and now - meta.updated_at >= _PROCESSING_STALE
-            )
-            if meta.state != "queued" and not is_stale_processing:
+            # Claim ONLY genuinely 'queued' rows now — stale 'processing' rows were made terminal
+            # above, not reclaimed (no stale-reclaim arm anymore).
+            if meta.state != "queued":
                 continue
             meta.state = "processing"
             meta.updated_at = now

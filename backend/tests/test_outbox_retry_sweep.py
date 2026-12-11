@@ -16,6 +16,7 @@ Owner decisions under test (2026-12-01):
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -78,7 +79,9 @@ async def _view(c, dedupe_key: str):
 def _wrapped(exc: httpx.HTTPError) -> WhatsAppSendError:
     """Build the WhatsAppSendError exactly as whatsapp_sender._post_message would for this httpx
     transport error: connect_phase set from the exception type, original attached as __cause__."""
-    connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+    connect_phase = isinstance(
+        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    )
     err = WhatsAppSendError(str(exc), connect_phase=connect_phase)
     err.__cause__ = exc
     return err
@@ -337,6 +340,87 @@ async def test_cron_connect_timeout_stays_retryable(monkeypatch: pytest.MonkeyPa
     view = await _view(c, f"order_created:{gid}")
     assert view.state == "queued"
     assert view.attempts == 1
+
+
+async def test_cron_pool_timeout_stays_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Owner decision (2026-12-11): a PoolTimeout means NO connection was acquired from the pool, so
+    # nothing was sent -> it is connect-phase (retryable), NOT ambiguous/terminal. Bump -> queued.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/25"
+    await _seed_row(gid)
+    sender = FakeSender([_wrapped(httpx.PoolTimeout("no connection from pool"))])
+    _install_sender(monkeypatch, sender)
+
+    result = await run_outbox_drain(c)
+
+    assert result["sent"] == 0
+    assert result["failed"] == 0
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "queued"
+    assert view.attempts == 1
+
+
+# --- stale 'processing' rows: terminal, never resent (owner decision 2026-12-11) ------------
+
+async def test_sweep_fails_stale_processing_row_never_resent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A row stranded 'processing' by an invocation killed mid-send has an UNKNOWN outcome. The next
+    # sweep must mark it TERMINAL 'failed'/'stale_processing' (via claim_queued_outbound's staleness
+    # expiry), NOT re-claim and resend it.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/40"
+    outbound_id = await _seed_row(gid)
+    assert outbound_id is not None
+    (claim,) = await c.ingest.claim_queued_outbound()  # -> 'processing'
+    # Simulate the invocation dying mid-send: backdate updated_at past the staleness threshold.
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    meta.updated_at = datetime.now(UTC) - timedelta(minutes=15)
+    sender = FakeSender([])  # any send attempt would IndexError -> proves nothing was resent
+    _install_sender(monkeypatch, sender)
+
+    result = await run_outbox_drain(c)
+
+    assert result["drained"] == 0  # the stale row is NOT claimed
+    assert sender.calls == []
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "failed"
+    assert view.last_error_code == "stale_processing"
+
+
+async def test_budget_skipped_row_becomes_terminal_once_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Owner-accepted consequence: a row skipped by the time budget is left 'processing'; it is NOT
+    # retried later but, once stale, is marked TERMINAL 'failed'/'stale_processing'. This is why the
+    # time budget matters -- a skipped row is a dropped send, not a deferred one.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/41"
+    outbound_id = await _seed_row(gid)
+    assert outbound_id is not None
+    sender = FakeSender([])  # budget=0 -> never sent; any call would IndexError
+    _install_sender(monkeypatch, sender)
+
+    first = await run_outbox_drain(c, time_budget=0.0)
+    assert first["skipped"] == 1
+    assert first["sent"] == 0
+    # The skipped row is still 'processing' with a fresh updated_at; age it past the threshold.
+    meta = c.ingest._meta_by_id(outbound_id)
+    assert meta is not None
+    assert meta.state == "processing"
+    meta.updated_at = datetime.now(UTC) - timedelta(minutes=15)
+
+    second = await run_outbox_drain(c)
+
+    assert second["drained"] == 0
+    assert sender.calls == []
+    view = await _view(c, f"order_created:{gid}")
+    assert view.state == "failed"
+    assert view.last_error_code == "stale_processing"
 
 
 # --- kill switch, attempts cap, concurrency --------------------------------------------------

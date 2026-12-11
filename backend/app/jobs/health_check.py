@@ -25,7 +25,7 @@ from app.core.health_rules import (
     rejected_result,
 )
 from app.deps import Container
-from app.jobs.outbox_drain import _UNDELIVERABLE_CODES
+from app.jobs.outbox_drain import UNDELIVERABLE_META_CODES
 
 logger = logging.getLogger("app.jobs.health_check")
 
@@ -34,13 +34,10 @@ ALERT_COOLDOWN = timedelta(hours=1)
 # rules keep the original 1h cooldown.
 DIGEST_COOLDOWN = timedelta(hours=24)
 _RULE_COOLDOWN = {RULE_OUTBOUND: DIGEST_COOLDOWN, RULE_OUTBOUND_BURST: DIGEST_COOLDOWN}
-# Meta rejections alert immediately (every tick they appear); "once per message" is enforced by the
-# watermark, not by a cooldown, so the claim cooldown here is zero.
-_REJECTED_COOLDOWN = timedelta(0)
 # The non-retryable Meta reject codes, reused verbatim from outbox_drain's classification (rendered
 # to the str form stored in outbound_messages.last_error_code). never_sent_expired is not among
 # them, so it is excluded by construction.
-_REJECTED_CODES = tuple(str(code) for code in sorted(_UNDELIVERABLE_CODES))
+_REJECTED_CODES = tuple(str(code) for code in sorted(UNDELIVERABLE_META_CODES))
 EVENT_RETENTION = timedelta(days=14)
 
 
@@ -92,29 +89,28 @@ async def _process_rule(
 
 
 async def _process_rejected(
-    c: Container, cfg: WhatsAppConfig, owner: str, now: datetime, golive: datetime
+    c: Container, cfg: WhatsAppConfig, owner: str, now: datetime
 ) -> int:
     """Immediate, once-per-message alert for Meta-rejected (non-retryable) messages.
 
-    Unlike the latched rules this uses a WATERMARK: last_alerted_at is the high-water mark, so only
-    messages rejected after the previous alert are counted and each message alerts exactly once.
-    There is no 'ok'/all-clear transition — a rejection is terminal, nothing to resolve. A failed
-    send releases the claim (watermark back to golive) so the next tick retries, mirroring the
-    latched-rule retry path."""
+    Unlike the latched rules this uses a monotonic WATERMARK (the rejected rule's last_alerted_at),
+    which is always a real DB updated_at, never the app clock. ensure_rejected_cursor seeds it past
+    everything existing on the first tick (no stale alert for historical rejections);
+    advance_rejected_cursor counts rejections strictly newer than the watermark and
+    compare-and-swaps it to the newest counted row, so each message alerts exactly once and two
+    overlapping ticks cannot both alert. There is no all-clear — a rejection is terminal. On a send
+    failure the watermark is restored to its previous value (NOT cleared), so the next tick
+    re-alerts ONLY the message that failed to send, never the already-alerted ones."""
     store = c.health
-    state = await store.get_alert_state(RULE_OUTBOUND_REJECTED)
-    watermark = state.last_alerted_at or golive
-    count = await store.count_rejected_outbound(watermark, _REJECTED_CODES)
-    if count == 0:
-        return 0
-    if state.state != "firing":
-        await store.set_state(RULE_OUTBOUND_REJECTED, state.state, "firing", now)
-    # claim_alert advances the watermark (last_alerted_at = now) so these messages never re-alert.
-    if not await store.claim_alert(RULE_OUTBOUND_REJECTED, now, _REJECTED_COOLDOWN):
+    cursor = await store.ensure_rejected_cursor(RULE_OUTBOUND_REJECTED, now)
+    count, new_cursor = await store.advance_rejected_cursor(
+        RULE_OUTBOUND_REJECTED, cursor, _REJECTED_CODES
+    )
+    if count == 0 or new_cursor is None:
         return 0
     if await _deliver(c.http, cfg, owner, alert_text(rejected_result(count))):
         return 1
-    await store.release_alert(RULE_OUTBOUND_REJECTED)
+    await store.restore_rejected_cursor(RULE_OUTBOUND_REJECTED, new_cursor, cursor)
     return 0
 
 
@@ -147,7 +143,7 @@ async def run_health_check(c: Container) -> dict[str, Any]:
             logger.warning("health rule processing failed: rule=%s type=%s",
                            result.key, type(exc).__name__)
     try:
-        sent += await _process_rejected(c, cfg, owner, now, golive)
+        sent += await _process_rejected(c, cfg, owner, now)
     except Exception as exc:  # noqa: BLE001 - the rejected rule must not block the others either
         logger.warning("health rule processing failed: rule=%s type=%s",
                        RULE_OUTBOUND_REJECTED, type(exc).__name__)

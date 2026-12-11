@@ -17,9 +17,9 @@ class _FakeConn:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fetchrow(self, sql: str, *args: Any) -> dict[str, str]:
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.calls.append((sql, args))
-        return {"rule_key": "r"}
+        return {"rule_key": "r", "n": 0, "mx": None}
 
     async def fetchval(self, sql: str, *args: Any) -> int:
         self.calls.append((sql, args))
@@ -70,15 +70,33 @@ async def test_set_state_sql_never_touches_last_alerted_at() -> None:
     assert "last_alerted_at" not in sql
 
 
-async def test_count_rejected_outbound_uses_strict_watermark_and_code_array() -> None:
+async def test_advance_rejected_cursor_uses_strict_watermark_and_code_array() -> None:
     conn = _FakeConn()
     store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
     codes = ("131026", "131047", "131049")
 
-    assert await store.count_rejected_outbound(NOW, codes) == 0
+    assert await store.advance_rejected_cursor("outbound_rejected", NOW, codes) == (0, None)
 
     sql, args = conn.calls[0]
     assert "updated_at > $1" in sql  # strict watermark: an already-alerted row never re-counts
     assert "state IN ('failed', 'undeliverable')" in sql
     assert "last_error_code = ANY($2::text[])" in sql
     assert args == (NOW, list(codes))
+
+
+async def test_advance_rejected_cursor_claim_is_cas_on_old_watermark() -> None:
+    class _WonConn(_FakeConn):
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.calls.append((sql, args))
+            if "count(*)" in sql:
+                return {"n": 1, "mx": NOW}
+            return {"rule_key": "r"}  # the CAS UPDATE returned a row -> this tick won
+
+    conn = _WonConn()
+    store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    assert await store.advance_rejected_cursor("outbound_rejected", NOW, ("131026",)) == (1, NOW)
+
+    cas_sql, cas_args = conn.calls[1]
+    assert "last_alerted_at IS NOT DISTINCT FROM $3" in cas_sql
+    assert cas_args == ("outbound_rejected", NOW, NOW)

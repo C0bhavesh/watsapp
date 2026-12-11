@@ -346,36 +346,72 @@ async def test_stuck_over_24h_digests_once_and_not_again_within_24h(monkeypatch,
     assert (await run_health_check(c))["messages_sent"] == 1
 
 
-async def test_rejected_row_alerts_immediately_and_only_once(monkeypatch, clock) -> None:
+def _rejected_calls(ops: FakeOps) -> list[str]:
+    """The rejected-rule alerts only (ignoring any digest/burst text in the same run)."""
+    return [text for _to, text in ops.calls if "rejected by Meta" in text]
+
+
+async def test_first_tick_seeds_silently_then_new_rejection_alerts_once(monkeypatch, clock) -> None:
+    # Finding 6: on the very first tick the rejected cursor is SEEDED past any historical
+    # rejections, so a pre-existing reject never pages the owner; only a rejection that appears
+    # afterwards alerts, and exactly once.
     ops = FakeOps()
     _install(monkeypatch, ops)
     c = get_container()
-    await c.health.ensure_golive(clock.t - timedelta(hours=48))
-    # updated_at > 24h ago keeps the digest window from also firing -> isolates the immediate path.
-    c.health.add_outbound(  # type: ignore[attr-defined]
-        "undeliverable", created_at=clock.t - timedelta(hours=31),
-        updated_at=clock.t - timedelta(hours=30), last_error_code="131026",
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    c.health.add_outbound(  # type: ignore[attr-defined]  historical rejection, predates monitoring
+        "undeliverable", created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1), last_error_code="131026",
     )
-    assert (await run_health_check(c))["messages_sent"] == 1
-    assert "rejected by Meta" in ops.calls[-1][1]
+    await run_health_check(c)
+    assert _rejected_calls(ops) == []  # seeded, not alerted
+    # a NEW rejection after the cursor was initialised
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131047",
+    )
     clock.t += timedelta(minutes=5)
-    assert (await run_health_check(c))["messages_sent"] == 0  # same message, not re-alerted
-    assert len(ops.calls) == 1
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1  # not re-alerted
 
 
-async def test_retryable_failure_does_not_alert_immediately(monkeypatch, clock) -> None:
+async def test_rejection_newer_than_app_clock_is_not_double_alerted(monkeypatch, clock) -> None:
+    # Finding 2: the watermark must advance to the max updated_at actually counted, not to the
+    # app's tick-start clock. A rejection whose DB updated_at is AHEAD of the app clock (skew /
+    # written mid-tick) must still alert exactly once.
     ops = FakeOps()
     _install(monkeypatch, ops)
     c = get_container()
-    await c.health.ensure_golive(clock.t - timedelta(hours=48))
-    # A transport error that exhausted retries: terminal 'failed' but NOT a Meta rejection.
-    # updated_at > 24h ago so the digest does not fire either -> proves no IMMEDIATE alert.
-    c.health.add_outbound(  # type: ignore[attr-defined]
-        "failed", created_at=clock.t - timedelta(hours=31),
-        updated_at=clock.t - timedelta(hours=30), last_error_code="transport_error",
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    c.health.add_outbound(  # type: ignore[attr-defined]  updated_at 10 min AHEAD of the app clock
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=10),
+        last_error_code="131026",
     )
-    out = await run_health_check(c)
-    assert out["messages_sent"] == 0 and ops.calls == []
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(ops)) == 1
+
+
+async def test_new_retryable_failure_does_not_alert_immediately(monkeypatch, clock) -> None:
+    ops = FakeOps()
+    _install(monkeypatch, ops)
+    c = get_container()
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
+    await run_health_check(c)  # seed with no rows
+    # a transport error that exhausted retries: terminal 'failed' but NOT a Meta rejection
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "failed", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="transport_error",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert _rejected_calls(ops) == []
 
 
 async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock) -> None:
@@ -391,16 +427,35 @@ async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock
     assert out["messages_sent"] == 0 and ops.calls == []
 
 
-async def test_rejected_send_failure_releases_watermark_for_retry(monkeypatch, clock) -> None:
+async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch, clock) -> None:
+    # Finding 1: a failed send must restore the watermark to its PREVIOUS value (not NULL), so the
+    # next tick re-alerts only the message that failed to send - never the already-alerted ones.
     c = get_container()
-    await c.health.ensure_golive(clock.t - timedelta(hours=48))
-    c.health.add_outbound(  # type: ignore[attr-defined]
-        "undeliverable", created_at=clock.t - timedelta(hours=31),
-        updated_at=clock.t - timedelta(hours=30), last_error_code="131047",
-    )
-    _install(monkeypatch, FakeOps(raises=True))
-    assert (await run_health_check(c))["messages_sent"] == 0  # send failed -> claim released
+    await c.health.ensure_golive(clock.t - timedelta(days=30))
     good = FakeOps()
     _install(monkeypatch, good)
-    assert (await run_health_check(c))["messages_sent"] == 1  # retried on the next tick
-    assert "rejected by Meta" in good.calls[-1][1]
+    await run_health_check(c)  # seed with no rows
+    # M1 rejected and alerted successfully
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131026",
+    )
+    clock.t += timedelta(minutes=5)
+    await run_health_check(c)
+    assert len(_rejected_calls(good)) == 1 and "1 message(s)" in _rejected_calls(good)[-1]
+    # M2 rejected, but this tick's send fails -> watermark restored to just-after-M1
+    c.health.add_outbound(  # type: ignore[attr-defined]
+        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        last_error_code="131047",
+    )
+    clock.t += timedelta(minutes=5)
+    bad = FakeOps(raises=True)
+    _install(monkeypatch, bad)
+    await run_health_check(c)
+    # next tick with a working sender: only M2 re-alerts (count 1), M1 is NOT re-included
+    clock.t += timedelta(minutes=5)
+    retry = FakeOps()
+    _install(monkeypatch, retry)
+    await run_health_check(c)
+    calls = _rejected_calls(retry)
+    assert len(calls) == 1 and "1 message(s)" in calls[0]

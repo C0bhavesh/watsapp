@@ -46,10 +46,11 @@ async def test_claim_respects_limit() -> None:
     assert len(claims) == 2
 
 
-async def test_claim_reclaims_stale_processing_row() -> None:
-    # A row claimed by a drain invocation that was then killed mid-send is stranded in
-    # 'processing'. A later claim MUST reclaim it once it is older than the staleness threshold,
-    # else the message is lost forever (nothing else re-queues a 'processing' row).
+async def test_claim_fails_stale_processing_row_not_reclaim() -> None:
+    # Owner decision (2026-12-11): a row stranded in 'processing' by an invocation killed mid-send
+    # has an UNKNOWN outcome (Meta may already have accepted it), so once it is older than the
+    # staleness threshold a claim run marks it TERMINAL 'failed'/'stale_processing' -- it is NEVER
+    # re-queued and never resent (the previous reclaim-to-queued could duplicate an accepted send).
     store = InMemoryIngestStore()
     await _seed(store, 1)
     key = "order_created:gid://shopify/Order/1"
@@ -57,20 +58,29 @@ async def test_claim_reclaims_stale_processing_row() -> None:
     assert claim.dedupe_key == key
     meta = store._outbound_meta[key]
     assert meta.state == "processing"
-    # Backdate its updated_at well past the reclaim threshold (simulating a dead invocation).
+    # Backdate its updated_at well past the staleness threshold (simulating a dead invocation).
     meta.updated_at = datetime.now(UTC) - timedelta(minutes=15)
+
     reclaimed = await store.claim_queued_outbound()
-    assert [c.dedupe_key for c in reclaimed] == [key]
+
+    assert reclaimed == []  # NOT reclaimed
+    assert meta.state == "failed"
+    assert meta.last_error_code == "stale_processing"
 
 
-async def test_claim_does_not_reclaim_recent_processing_row() -> None:
-    # A genuinely-in-flight row (just claimed moments ago, recent updated_at) must NOT be
-    # reclaimed by a concurrent/subsequent claim — that would double-send.
+async def test_claim_does_not_touch_recent_processing_row() -> None:
+    # A genuinely-in-flight row (just claimed moments ago, recent updated_at) must NOT be claimed
+    # (that would double-send) and must NOT be failed either (it may still complete) -- it stays
+    # 'processing' until it either finishes or crosses the staleness threshold.
     store = InMemoryIngestStore()
     await _seed(store, 1)
     claim = (await store.claim_queued_outbound())[0]
-    assert store._outbound_meta[claim.dedupe_key].state == "processing"
+    meta = store._outbound_meta[claim.dedupe_key]
+    assert meta.state == "processing"
+
     assert await store.claim_queued_outbound() == []
+    assert meta.state == "processing"  # untouched, not failed
+    assert meta.last_error_code is None
 
 
 async def test_ingest_returns_the_new_outbound_row_id() -> None:

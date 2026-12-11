@@ -5,10 +5,15 @@ below): the ``orders/create`` webhook queues a row and then sends THAT row inlin
 single-row ``await`` before the ack — because the external scheduler that used to drive the drain
 stopped working. ``run_outbox_drain`` remains as a manual/backstop tool: it is invoked via
 ``GET /internal/jobs/outbox_drain`` (a manual/admin ``POST`` with ``X-Cron-Secret`` also works) and
-picks up anything the inline path could not complete (a shadow/off row left queued, a timed-out or
-retryable send bumped back to ``queued``, or a row stranded ``processing`` by a killed inline
-invocation). It is currently WITHOUT a working scheduler, so treat it as a manual backstop, not an
-automatic safety net. Each run atomically claims queued ``outbound_messages`` rows
+picks up anything the inline path could not complete (a shadow/off row left queued, or a retryable
+connect-phase send bumped back to ``queued``). A row stranded ``processing`` by a killed invocation
+is NOT re-sent: the claim expires it to TERMINAL ``failed``/``stale_processing`` (outcome unknown).
+The ``outbox-retry-sweep`` pg_cron job (every 5 minutes, same ``X-Cron-Secret`` pattern
+as the other sweeps) now drives it on a schedule, bounded by a per-run time budget
+(``_DRAIN_TIME_BUDGET_SECONDS``) and a per-call send timeout (``_DRAIN_SEND_TIMEOUT_SECONDS``); its
+~61s worst-case run (see those constants) fits inside the function's ``maxDuration`` only once the
+owner sets ``maxDuration`` >= 70s. It is still invocable manually as a backstop.
+Each run atomically claims queued ``outbound_messages`` rows
 (``queued -> processing``) and sends each ``cod_confirmation`` template with the deterministic
 ``order:confirm:{gid}`` / ``order:cancel:{gid}`` quick-reply button payloads — byte-for-byte the
 same per-row state machine (``send_one_outbound``) the inline path uses.
@@ -64,8 +69,29 @@ _DEDUPE_PREFIXES = (
 # timeout on this legacy-`builds` config may be as low as the ~10-15s default (maxDuration unset).
 # 5/min = 7200/day, well above the v1 target of 100-500 orders/day; a leftover row is simply
 # picked up by the next 1-minute tick, and any row stranded 'processing' by a killed invocation is
-# reclaimed by claim_queued_outbound's staleness predicate.
+# expired to terminal 'failed'/'stale_processing' by claim_queued_outbound's staleness predicate.
 _CLAIM_LIMIT = 5
+
+# Per-run WALL-CLOCK budget for the scheduled drain (the ``outbox-retry-sweep`` pg_cron job). The
+# deadline gates STARTING each row: once it is spent the loop stops and any still-claimed rows are
+# RELEASED back to 'queued' (release_skipped_outbound) for the next tick to re-claim -- never sent,
+# so a deferral, never stranded, never double-sent. Because the check is per-row, the WORST-CASE
+# wall-clock of a run EXCEEDS this budget: the last row can start at ~44.9s, then run up to the
+# per-call timeout (8s) AND do one image-less media retry of up to another 8s -> ~61s. So the owner
+# must set the Vercel function maxDuration >= 70s and the pg_cron net.http_post timeout_milliseconds
+# to 70000 (owner deploy config), comfortably above that ~61s worst case.
+_DRAIN_TIME_BUDGET_SECONDS = 45.0
+
+# Per-call (httpx) send timeout on the SCHEDULED cron-drain path. Unlike the historical "no <5s ack
+# constraint -> use send_template's 20s default" rationale, a scheduled invocation DOES have a
+# platform maxDuration ceiling, so a single hung/slow Meta connection must not be able to consume
+# the whole per-run budget (the budget check only runs BETWEEN rows). It also bounds the ~61s
+# worst-case above. Note a read/write timeout here is an AMBIGUOUS send (the request may have
+# reached Meta), so it is made TERMINAL, NOT requeued (see the WhatsAppSendError handling in
+# send_one_outbound); only a connect-phase failure (ConnectError/ConnectTimeout/PoolTimeout --
+# nothing written) is retried next tick. Mirrors the inline path's "overall budget + strictly-
+# smaller per-op timeout".
+_DRAIN_SEND_TIMEOUT_SECONDS = 8.0
 
 # Short, path-specific OVERALL BUDGET for the INLINE order-confirmation send (send_inline_outbound),
 # which runs synchronously inside the Shopify orders/create webhook request BEFORE the ack. It is
@@ -253,8 +279,11 @@ async def send_one_outbound(
     Meta-accepted send always reaches ``mark_outbound_sent``. When set, a hung send raises
     ``TimeoutError`` and a transport error re-raises ``WhatsAppSendError``, both propagating to
     ``send_inline_outbound`` which records the row TERMINAL 'failed' (never requeued — Meta may
-    already have accepted). When None (cron path) there is no wait_for and a transport error is
-    bumped for a future retry, exactly as before.
+    already have accepted). When None (cron path) there is no wait_for and the transport error is
+    split: a connect-phase failure (ConnectError/ConnectTimeout/PoolTimeout — nothing was written,
+    so nothing reached Meta) is bumped back to ``queued`` for a future retry, while an ambiguous
+    failure (read/write timeout, remote protocol error — the request may already be in flight) is
+    written TERMINAL 'failed' and never resent.
 
     Nothing here mutates a Shopify order; the outbox only SENDS.
     """
@@ -330,18 +359,34 @@ async def send_one_outbound(
                 "retrying image-less", row.id,
             )
             result = await _send(None)
-    except WhatsAppSendError:
-        # Inline path: a transport error / httpx timeout is an AMBIGUOUS-acceptance case (Meta may
-        # have received the request but we never read its response), so it must NOT be requeued.
-        # Re-raise so send_inline_outbound records the row TERMINAL 'failed' instead of bumping.
+    except WhatsAppSendError as exc:
+        # Inline path: any transport error is an AMBIGUOUS-acceptance case (Meta may have received
+        # the request but we never read its response), so it must NOT be requeued. Re-raise so
+        # send_inline_outbound records the row TERMINAL 'failed' instead of bumping (unchanged).
         if overall_timeout is not None:
             raise
-        # Cron path: retryable. Bump and move on — never abort the drain. The exception text (an
-        # httpx network error) carries no secret, but is not logged to keep the drain output clean;
-        # the row id is enough to trace.
-        logger.warning("outbox drain: transport error sending row %s (retry queued)", row.id)
-        await c.ingest.bump_outbound_attempt(row.id, "transport_error")
-        return OUTCOME_RETRY
+        # Cron path: split connect-phase from ambiguous. A connect-phase failure (ConnectError /
+        # ConnectTimeout / PoolTimeout) never wrote the request, so nothing reached Meta -> retry is
+        # safe: bump and move on, never abort the drain. The exception text carries no secret but is
+        # not logged; the row id is enough to trace.
+        if exc.connect_phase:
+            logger.warning(
+                "outbox drain: connect-phase transport error sending row %s (retry queued)", row.id
+            )
+            await c.ingest.bump_outbound_attempt(row.id, "transport_error")
+            return OUTCOME_RETRY
+        # Ambiguous transport failure (read/write timeout, remote protocol error, ...): the
+        # request may already be in flight and Meta may have accepted it, so this row must NEVER be
+        # resent. Write it TERMINAL 'failed' via the SAME guard + _inline_failure_code the inline
+        # path uses, so both send paths agree ('inline_timeout' for a timeout, else 'inline_error').
+        # fail_outbound_if_processing is a no-op on any non-'processing' row.
+        failure_code = _inline_failure_code(exc)
+        await c.ingest.fail_outbound_if_processing(row.id, failure_code)
+        logger.warning(
+            "outbox drain: ambiguous transport error sending row %s -> %s (terminal, not resent)",
+            row.id, failure_code,
+        )
+        return OUTCOME_FAILED
 
     if result.ok:
         # The terminal success write runs OUTSIDE the wait_for (which bounded only the HTTP send)
@@ -358,7 +403,27 @@ async def send_one_outbound(
     return OUTCOME_FAILED if state == "failed" else OUTCOME_RETRY
 
 
-async def run_outbox_drain(c: Container) -> dict[str, object]:
+async def run_outbox_drain(
+    c: Container,
+    *,
+    time_budget: float = _DRAIN_TIME_BUDGET_SECONDS,
+    send_timeout: float = _DRAIN_SEND_TIMEOUT_SECONDS,
+) -> dict[str, object]:
+    """Send a bounded batch of queued outbound rows; the scheduled ``outbox-retry-sweep`` entry.
+
+    Picks up ONLY rows that are safe to (re)send: a never-attempted row (reminders, a row left
+    queued because ``send_mode`` was ``off`` at ingest) and a row whose last attempt was a definite
+    retryable failure (Meta 5xx / 429 / network error) that ``bump_outbound_attempt`` moved back to
+    ``queued``. It can NEVER re-send a terminal row: an outcome-unknown inline send is written
+    terminal ``failed``/``inline_timeout`` and an undeliverable Meta code is written
+    ``undeliverable`` -- neither is ``queued``, so ``claim_queued_outbound`` never returns it. The
+    send-error classification is the ONE in ``send_one_outbound`` (reused, not duplicated).
+
+    ``time_budget`` gates starting each row and ``send_timeout`` bounds each Meta call; the
+    resulting ~61s worst-case run (see the two module constants) fits inside the function's
+    maxDuration only once the owner sets maxDuration >= 70s. Both are overridable for tests; the
+    cron entry uses the defaults.
+    """
     controls = await load_controls(c.config)
     if controls.send_mode == "off":
         return {"drained": 0, "sent": 0, "suppressed": 0, "reason": "send_mode off"}
@@ -368,8 +433,18 @@ async def run_outbox_drain(c: Container) -> dict[str, object]:
 
     rows = await c.ingest.claim_queued_outbound(limit=_CLAIM_LIMIT)
     sent = suppressed = failed = undeliverable = 0
+    skipped_ids: list[int] = []
+    deadline = asyncio.get_running_loop().time() + time_budget
     for row in rows:
-        outcome = await send_one_outbound(c, cfg, controls, row)
+        # Per-run time budget backstop: once the wall-clock budget is spent, stop sending. Each
+        # remaining claimed row was NEVER sent (its outcome is KNOWN), so it is RELEASED back to
+        # 'queued' at end-of-run (see release_skipped_outbound below) for the next tick to re-claim
+        # -- a deferral, never a drop and never a double-send. The bounded send_timeout keeps a
+        # single hung Meta connection from blowing the budget between these checks.
+        if asyncio.get_running_loop().time() >= deadline:
+            skipped_ids.append(row.id)
+            continue
+        outcome = await send_one_outbound(c, cfg, controls, row, timeout=send_timeout)
         if outcome == OUTCOME_SENT:
             sent += 1
         elif outcome == OUTCOME_SUPPRESSED:
@@ -380,13 +455,24 @@ async def run_outbox_drain(c: Container) -> dict[str, object]:
             failed += 1
         # OUTCOME_RETRY: bumped but still queued -> not a terminal count, exactly as before.
 
-    return {
+    if skipped_ids:
+        # Release the budget-skipped (claimed-but-never-sent) rows back to 'queued' so the next
+        # tick re-claims them. Guarded on state = 'processing' in the store, so a row the send path
+        # already moved terminal is never touched.
+        await c.ingest.release_skipped_outbound(skipped_ids)
+
+    result: dict[str, object] = {
         "drained": len(rows),
         "sent": sent,
         "suppressed": suppressed,
         "failed": failed,
         "undeliverable": undeliverable,
     }
+    if skipped_ids:
+        # Only surfaced when the budget actually curtailed the run, so the steady-state result dict
+        # (and every existing exact-match assertion on it) is unchanged.
+        result["skipped"] = len(skipped_ids)
+    return result
 
 
 def _inline_failure_code(exc: BaseException) -> str:

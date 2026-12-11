@@ -17,6 +17,7 @@ from app.shopify.models import (
 from app.store.base import (
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
+    STALE_PROCESSING_CODE,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -63,9 +64,11 @@ def _fulfillment_update_wins(existing: Fulfillment, incoming: Fulfillment) -> bo
         return False
     return incoming_ts >= stored
 
-# A 'processing' row older than this is treated as abandoned by a dead invocation and re-claimed
-# (mirrors the Postgres claim's `interval '10 minutes'`). There is no real concurrency in the
-# in-memory store, but the staleness semantics must not regress behind Postgres's.
+# A 'processing' row older than this is treated as abandoned by a dead invocation and expired to
+# TERMINAL 'failed'/'stale_processing' (NOT re-claimed — an abandoned row's send outcome is unknown,
+# so it must never be resent; mirrors the Postgres claim's `interval '10 minutes'`). There is no
+# real concurrency in the in-memory store, but the staleness semantics must not regress behind
+# Postgres's.
 _PROCESSING_STALE = timedelta(minutes=10)
 
 # Age ceiling (by created_at) past which a queued/processing row is expired to 'failed' instead of
@@ -836,13 +839,15 @@ class InMemoryIngestStore:
         # the Postgres CTE claim's state transition so tests against either store agree (there is
         # no real concurrency to guard here, but the STATE must move so a claimed row is never
         # re-claimed by a later call and bump can move it back to 'queued' for a retry).
-        # Also reclaim a 'processing' row abandoned by a dead invocation once it is older than the
-        # staleness threshold — mirroring the Postgres predicate so this store does not regress
-        # behind it (a stranded 'processing' row would otherwise be lost forever).
+        # Also expire a 'processing' row abandoned by a dead invocation (older than the staleness
+        # threshold) to TERMINAL 'failed'/'stale_processing' — NOT reclaimed: its send outcome is
+        # unknown, so a resend could duplicate a message Meta already accepted. Mirrors the Postgres
+        # predicate so this store does not regress behind it.
         now = datetime.now(UTC)
-        # Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than the
-        # never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
-        # sending, so a future claim run can never resurface and deliver an ancient message.
+        # (1) Age ceiling backstop (mirrors the Postgres claim): a queued/processing row older than
+        # the never-sent ceiling (by created_at) is EXPIRED to 'failed'/'never_sent_expired' without
+        # sending, so a future claim run can never resurface and deliver an ancient message. Runs
+        # first so an ancient 'processing' row becomes 'never_sent_expired', not 'stale_processing'.
         for meta in self._outbound_meta.values():
             if (
                 meta.state in ("queued", "processing")
@@ -851,6 +856,16 @@ class InMemoryIngestStore:
                 meta.state = "failed"
                 meta.last_error_code = NEVER_SENT_EXPIRED_CODE
                 meta.updated_at = now
+        # (2) Stale-processing expiry (owner decision 2026-12-11, mirrors the Postgres claim): a row
+        # stuck 'processing' past the staleness threshold (by updated_at) — abandoned mid-send by a
+        # killed invocation, or left behind by the cron drain's time budget — has an UNKNOWN
+        # outcome, so it is marked TERMINAL 'failed'/'stale_processing' and NEVER reclaimed/resent
+        # (a resend could duplicate a message Meta already accepted).
+        for meta in self._outbound_meta.values():
+            if meta.state == "processing" and now - meta.updated_at >= _PROCESSING_STALE:
+                meta.state = "failed"
+                meta.last_error_code = STALE_PROCESSING_CODE
+                meta.updated_at = now
         claims: list[OutboundClaim] = []
         for key, draft in self.outbound.items():
             meta = self._outbound_meta[key]
@@ -858,10 +873,9 @@ class InMemoryIngestStore:
             # 'failed'; this guard keeps the invariant explicit, mirroring the Postgres predicate).
             if now - meta.created_at >= _NEVER_SENT_MAX_AGE:
                 continue
-            is_stale_processing = (
-                meta.state == "processing" and now - meta.updated_at >= _PROCESSING_STALE
-            )
-            if meta.state != "queued" and not is_stale_processing:
+            # Claim ONLY genuinely 'queued' rows now — stale 'processing' rows were made terminal
+            # above, not reclaimed (no stale-reclaim arm anymore).
+            if meta.state != "queued":
                 continue
             meta.state = "processing"
             meta.updated_at = now
@@ -884,8 +898,8 @@ class InMemoryIngestStore:
         # 'queued' -> 'processing' exactly like claim_queued_outbound so a concurrent/backstop
         # run_outbox_drain can never also claim and double-send it. Returns None if the row is
         # missing or not 'queued' (already claimed/sent/suppressed) -> the caller sends nothing.
-        # Unlike claim_queued_outbound this does NOT reclaim a stale 'processing' row: the inline
-        # path only ever targets a just-queued row, and stale reclaim stays the drain's job.
+        # Unlike claim_queued_outbound this does NOT run the stale-processing expiry: the inline
+        # path only ever targets a just-queued row, and stale expiry stays the drain claim's job.
         key = self._outbound_by_id.get(id)
         if key is None:
             return None
@@ -976,8 +990,9 @@ class InMemoryIngestStore:
             meta.state = "failed"
             return "failed"
         # A retryable failure moves the row 'processing' -> 'queued' so a later cron run can
-        # re-claim it; it must NOT stay 'processing' (nothing re-claims a processing row). This
-        # mirrors the Postgres bump's explicit ELSE 'queued'.
+        # re-claim it; it must NOT be left 'processing' (a lingering 'processing' row is never
+        # re-sent — the claim's stale expiry turns it TERMINAL). This mirrors the Postgres bump's
+        # explicit ELSE 'queued'.
         meta.state = "queued"
         return "queued"
 
@@ -990,6 +1005,17 @@ class InMemoryIngestStore:
             meta.state = "failed"
             meta.last_error_code = code
             meta.updated_at = datetime.now(UTC)
+
+    async def release_skipped_outbound(self, ids: list[int]) -> None:
+        # Put rows the cron drain CLAIMED but SKIPPED (per-run time budget expired before their
+        # turn) back to 'queued' so the next run re-claims them -- each was never sent, so this is a
+        # deferral, not a drop. Guarded on state == 'processing' so it never touches an attempted
+        # row. Mirrors the Postgres `WHERE id = ANY(...) AND state = 'processing'` guard.
+        for id in ids:
+            meta = self._meta_by_id(id)
+            if meta is not None and meta.state == "processing":
+                meta.state = "queued"
+                meta.updated_at = datetime.now(UTC)
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None:
         self._mapping_status[order_gid] = status

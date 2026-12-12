@@ -8,7 +8,9 @@ from app.channels.whatsapp_inbound import InboundText
 from app.core import conversation as conv
 from app.deps import get_container, reset_container
 
-EVENT = InboundText(message_id="m1", wa_id="919000000000", text="hi", timestamp="1")
+EVENT = InboundText(
+    message_id="m1", wa_id="919000000000", text="where is my order", timestamp="1"
+)
 
 
 @pytest.fixture(autouse=True)

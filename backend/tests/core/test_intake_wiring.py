@@ -543,7 +543,7 @@ async def test_failing_intake_lookup_falls_back_to_the_normal_flow(
         raise RuntimeError("db blip")
 
     monkeypatch.setattr(h.c.intakes, "get_collecting", boom)
-    await conv.run_turn(h.c, event("hello", "wamid.x1"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.x1"))
     assert h.sent == ["reply1"]
 
 

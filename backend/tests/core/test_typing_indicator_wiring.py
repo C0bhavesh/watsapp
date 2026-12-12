@@ -71,7 +71,8 @@ def _record_typing(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _event(message_id: str) -> InboundText:
     return InboundText(
-        message_id=message_id, wa_id="919999999999", text="hi", timestamp="1699999999"
+        message_id=message_id, wa_id="919999999999", text="where is my order",
+        timestamp="1699999999",
     )
 
 

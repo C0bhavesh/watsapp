@@ -1202,7 +1202,7 @@ async def test_post_text_event_allowlist_mode_sends_to_allowed_number(
                 "id": "wamid.allow1",
                 "timestamp": "1",
                 "type": "text",
-                "text": {"body": "hello"},
+                "text": {"body": "where is my order"},
             }
         )
     ).encode()
@@ -1276,7 +1276,7 @@ async def test_post_text_event_send_failure_logs_warning(
                 "id": "wamid.sendfail",
                 "timestamp": "1",
                 "type": "text",
-                "text": {"body": "hello"},
+                "text": {"body": "where is my order"},
             }
         )
     ).encode()
@@ -1327,7 +1327,7 @@ async def test_post_text_event_empty_agent_reply_falls_back_to_safe_copy(
                 "id": "wamid.empty1",
                 "timestamp": "1",
                 "type": "text",
-                "text": {"body": "hello"},
+                "text": {"body": "where is my order"},
             }
         )
     ).encode()

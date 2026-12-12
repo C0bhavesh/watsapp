@@ -26,11 +26,24 @@ PHASE5_KEYS = (
 )
 
 CASE_KEYS = ("case_opened", "case_still_open")
+INTAKE_KEYS = (
+    "intake_sorry",
+    "intake_ask_order",
+    "intake_ask_product",
+    "intake_ask_photo",
+    "intake_ask_video",
+    "intake_thanks",
+    "emoji_sorry",
+)
+INTAKE_QUESTION_KEYS = (
+    "intake_ask_order", "intake_ask_product", "intake_ask_photo", "intake_ask_video",
+    "emoji_sorry",
+)
 
 # Reply-button titles Meta caps at 20 chars (send_buttons rejects longer).
 BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title")
 
-ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS
+ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS + INTAKE_KEYS
 
 
 def test_case_opened_promises_48_hours_in_every_language() -> None:
@@ -81,3 +94,23 @@ def test_no_emojis_in_any_copy() -> None:
         for language in SUPPORTED_LANGUAGES:
             text = copy_for(key, language)
             assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+@pytest.mark.parametrize("key", INTAKE_QUESTION_KEYS)
+def test_intake_questions_end_with_a_question_mark_near_the_end(key: str) -> None:
+    # ack_detector only treats "ok" as an answer when "?" is in the last 120 chars of the bot's
+    # message, so every intake question must keep its "?" inside that tail.
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for(key, language).format(orders="tavas1001, tavas1002")
+        assert "?" in text[-120:], (key, language)
+
+
+def test_intake_ask_order_lists_the_orders_in_every_language() -> None:
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for("intake_ask_order", language)
+        assert "{orders}" in text, language
+        assert "tavas1001" in text.format(orders="tavas1001")
+
+
+def test_emoji_sorry_english_wording_is_exact() -> None:
+    assert copy_for("emoji_sorry", "en") == "Sorry to hear that. What went wrong?"

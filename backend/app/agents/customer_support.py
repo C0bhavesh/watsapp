@@ -4,6 +4,7 @@ from app.agents.base import (
     extract_json_blob,
     extract_reply_text,
     model_asked_for_handoff,
+    model_complaint_kind,
     personality_for,
 )
 from app.channels.copy import copy_for
@@ -40,8 +41,15 @@ You get ONE attempt. If you cannot genuinely resolve what the customer needs -- 
 ask to speak to a person, in any language -- do not try to persuade them to stay with you:
 set "handoff" to true and a teammate will take over this same chat.
 
+If you set "handoff" to true because the customer reports a damaged or defective item they
+received, also set "complaint_kind" to "damaged"; if they received the wrong item, set it to
+"wrong_item"; otherwise set it to null.
+If the customer is angry or abusive, or asks to speak to a person, set
+"complaint_kind" to null even when they also mention a damaged or wrong item.
+
 Respond with STRICT JSON only, no other text:
-{{"reply": "<your reply to the customer>", "handoff": <true or false>}}
+{{"reply": "<your reply to the customer>", "handoff": <true or false>, \
+"complaint_kind": <"damaged", "wrong_item" or null>}}
 """
 
 
@@ -88,6 +96,8 @@ async def run(context: AgentContext) -> AgentReply:
         return AgentReply(text=f"{fallback} {HANDOFF_MESSAGE}", handoff=True)
 
     reply = extract_reply_text(result.text, fallback)
-    if reply == fallback or model_asked_for_handoff(extract_json_blob(result.text)):
-        return AgentReply(text=f"{reply} {HANDOFF_MESSAGE}", handoff=True)
+    data = extract_json_blob(result.text)
+    kind = model_complaint_kind(data)
+    if reply == fallback or model_asked_for_handoff(data):
+        return AgentReply(text=f"{reply} {HANDOFF_MESSAGE}", handoff=True, complaint_kind=kind)
     return AgentReply(text=reply)

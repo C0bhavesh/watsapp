@@ -2224,14 +2224,17 @@ async def test_post_text_event_threads_history_into_router_classification(
 async def test_post_image_event_calls_handle_inbound_image_then_run_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.channels.whatsapp_inbound import InboundText
+    from app.channels.whatsapp_inbound import InboundText, MediaRef
 
     async def fake_handle_inbound_image(c, cfg, event, budget_seconds):
         assert event.media_id == "MEDIA1"
+        # Mirror the real handle_inbound_image: a synthesized media event carries a MediaRef, so
+        # conversation._stored_text trusts its (already-neutralized) marker instead of defanging it.
         return InboundText(
             message_id=event.message_id, wa_id=event.wa_id,
             text="what's the price? [Photo — appears to show: a black hoodie]",
             timestamp=event.timestamp,
+            media=MediaRef("photo", event.media_id, event.mime_type),
         )
 
     monkeypatch.setattr("app.channels.whatsapp.handle_inbound_image", fake_handle_inbound_image)
@@ -2457,3 +2460,28 @@ async def test_button_dispatch_failure_records_one_event_per_request_and_acks_20
     assert resp.status_code == 200
     assert resp.json()["processed"] == 2
     assert _recorded_details() == ["whatsapp_button_dispatch"]
+
+
+async def test_post_video_event_runs_a_turn_with_the_receipt_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.media_markers import VIDEO_MARKER
+
+    seen: list[object] = []
+
+    async def spy_run_turn(c, event, budget_seconds=None):
+        seen.append(event)
+
+    monkeypatch.setattr("app.channels.whatsapp.run_turn", spy_run_turn)
+    body = json.dumps(
+        envelope({
+            "from": "919999999999", "id": "wamid.vid1", "timestamp": "1", "type": "video",
+            "video": {"id": "MEDIA7", "mime_type": "video/mp4"},
+        })
+    ).encode()
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+    assert resp.status_code == 200
+    assert resp.json()["results"][0]["event_type"] == "InboundVideo"
+    assert len(seen) == 1
+    assert seen[0].text == VIDEO_MARKER
+    assert seen[0].media.media_id == "MEDIA7"

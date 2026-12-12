@@ -16,6 +16,8 @@ from app.store.base import (
     ConversationStore,
     ExchangeStore,
     IngestStore,
+    IntakeStore,
+    MediaStore,
     MessageStore,
 )
 from app.store.health import HealthStore, InMemoryHealthStore, PostgresHealthStore
@@ -25,6 +27,8 @@ from app.store.memory import (
     InMemoryConversationStore,
     InMemoryExchangeStore,
     InMemoryIngestStore,
+    InMemoryIntakeStore,
+    InMemoryMediaStore,
     InMemoryMessageStore,
 )
 from app.store.pg_factory import LazyPool
@@ -34,6 +38,8 @@ from app.store.postgres import (
     PostgresConversationStore,
     PostgresExchangeStore,
     PostgresIngestStore,
+    PostgresIntakeStore,
+    PostgresMediaStore,
     PostgresMessageStore,
 )
 
@@ -57,6 +63,8 @@ class Container:
     pool: LazyPool | None = None
     health: HealthStore = field(default_factory=InMemoryHealthStore)
     cases: CaseStore = field(default_factory=InMemoryCaseStore)
+    intakes: IntakeStore = field(default_factory=InMemoryIntakeStore)
+    media: MediaStore = field(default_factory=InMemoryMediaStore)
 
 
 _container: Container | None = None
@@ -77,6 +85,8 @@ def get_container() -> Container:
             exchanges: ExchangeStore = PostgresExchangeStore(pool)
             health: HealthStore = PostgresHealthStore(pool)
             cases: CaseStore = PostgresCaseStore(pool)
+            intakes: IntakeStore = PostgresIntakeStore(pool)
+            media: MediaStore = PostgresMediaStore(pool)
         else:
             config_repo = InMemoryConfigRepo()
             ingest = InMemoryIngestStore()
@@ -84,7 +94,13 @@ def get_container() -> Container:
             conversations = InMemoryConversationStore()
             exchanges = InMemoryExchangeStore()
             health = InMemoryHealthStore()
-            cases = InMemoryCaseStore()
+            # Concrete locals so InMemoryMediaStore gets the sibling in-memory stores it types
+            # (the Protocol-typed branch variables below would not satisfy its constructor).
+            mem_cases = InMemoryCaseStore()
+            mem_intakes = InMemoryIntakeStore()
+            cases = mem_cases
+            intakes = mem_intakes
+            media = InMemoryMediaStore(intakes=mem_intakes, cases=mem_cases)
         config = ConfigService(config_repo, vault)
         http = httpx.AsyncClient(follow_redirects=False)  # never replay the token to a redirect
         tokens = TokenManager(http, config, settings)
@@ -92,7 +108,7 @@ def get_container() -> Container:
         _container = Container(
             settings, vault, config_repo, config, http, tokens, shopify, ingest, messages,
             conversations, exchanges, pool=pool, health=health,
-            cases=cases,
+            cases=cases, intakes=intakes, media=media,
         )
     return _container
 

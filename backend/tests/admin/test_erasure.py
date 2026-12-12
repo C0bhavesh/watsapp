@@ -161,3 +161,35 @@ def test_erasure_is_rate_limited(client: TestClient) -> None:
     for _ in range(10):
         assert client.post("/admin/erasure", json={"phone": "+910000000000"}).status_code == 200
     assert client.post("/admin/erasure", json={"phone": "+910000000000"}).status_code == 429
+
+
+def test_erasure_deletes_complaint_intakes_and_media(client: TestClient) -> None:
+    from datetime import UTC, datetime
+
+    login(client)
+    c = get_container()
+    now = datetime.now(UTC)
+
+    async def _seed() -> None:
+        await c.intakes.start(1, PHONE, "damaged", False, None, None, now)
+        await c.media.record(1, PHONE, None, "video", "MEDIA-erase", "video/mp4", now)
+        await c.media.record(2, OTHER, None, "video", "MEDIA-keep", "video/mp4", now)
+
+    asyncio.run(_seed())
+    r = client.post("/admin/erasure", json={"phone": PHONE})
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["complaint_media"] == 1
+    assert r.json()["deleted"]["complaint_intakes"] == 1
+    assert len(asyncio.run(c.media.list_for_conversation(2))) == 1
+
+
+def test_erasure_survives_a_failing_complaint_store(client: TestClient, monkeypatch) -> None:
+    login(client)
+
+    async def boom(phone: str) -> int:
+        raise RuntimeError("relation complaint_media does not exist")
+
+    monkeypatch.setattr(get_container().media, "delete_by_phone", boom)
+    r = client.post("/admin/erasure", json={"phone": PHONE})
+    assert r.status_code == 200
+    assert r.json()["deleted"]["complaint_media"] == 0

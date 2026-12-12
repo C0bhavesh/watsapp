@@ -9,10 +9,12 @@ import pytest
 
 from app.admin.controls import AdminControls, save_controls
 from app.agents.base import AgentContext, AgentReply
+from app.agents.intake_facts import RawIntakeFacts
 from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
 from app.core import turn_batching as tb
 from app.deps import get_container, reset_container
+from app.shopify.models import AuthorizedOrder
 from tests.core.harness import Harness
 
 
@@ -71,5 +73,14 @@ async def h(master_key: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[H
     monkeypatch.setattr(conv, "send_text", fake_send_text)
     monkeypatch.setattr(conv, "send_ops_alert", fake_send_ops_alert)
     monkeypatch.setattr(conv, "send_typing_indicator", fake_typing)
+
+    async def fake_facts(*a: object, **k: object) -> RawIntakeFacts:
+        return harness.facts.pop(0) if harness.facts else RawIntakeFacts()
+
+    async def fake_orders(c: object, wa_id: str, text: str) -> list[AuthorizedOrder]:
+        return list(harness.owned_orders)
+
+    monkeypatch.setattr(conv, "extract_intake_facts", fake_facts)
+    monkeypatch.setattr(conv, "_intake_orders", fake_orders)
     yield harness
     reset_container()

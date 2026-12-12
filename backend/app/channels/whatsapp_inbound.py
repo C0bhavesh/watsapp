@@ -1,5 +1,14 @@
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+
+
+@dataclass(frozen=True)
+class MediaRef:
+    """The media behind a synthesized InboundText (set only by the image/video intake)."""
+
+    kind: Literal["photo", "video"]
+    media_id: str
+    mime_type: str
 
 
 @dataclass(frozen=True)
@@ -8,6 +17,7 @@ class InboundText:
     wa_id: str
     text: str
     timestamp: str
+    media: MediaRef | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,16 @@ class InboundImage:
 
 
 @dataclass(frozen=True)
+class InboundVideo:
+    message_id: str
+    wa_id: str
+    media_id: str
+    mime_type: str
+    caption: str | None
+    timestamp: str
+
+
+@dataclass(frozen=True)
 class InboundStatus:
     wamid: str
     status: str
@@ -51,7 +71,7 @@ class InboundStatus:
     error_title: str | None = None
 
 
-InboundEvent = InboundText | InboundInteractive | InboundButton | InboundImage
+InboundEvent = InboundText | InboundInteractive | InboundButton | InboundImage | InboundVideo
 
 
 def extract_event(payload: dict[str, Any]) -> InboundEvent | None:
@@ -195,6 +215,24 @@ def _parse_message(msg: Any) -> InboundEvent | None:
             return None
         caption = image_obj.get("caption")
         return InboundImage(
+            message_id=message_id,
+            wa_id=wa_id,
+            media_id=media_id,
+            mime_type=mime_type,
+            caption=caption if isinstance(caption, str) else None,
+            timestamp=timestamp_str,
+        )
+
+    if msg_type == "video":
+        video_obj = msg.get("video")
+        if not isinstance(video_obj, dict):
+            return None
+        media_id = video_obj.get("id")
+        mime_type = video_obj.get("mime_type")
+        if not isinstance(media_id, str) or not isinstance(mime_type, str):
+            return None
+        caption = video_obj.get("caption")
+        return InboundVideo(
             message_id=message_id,
             wa_id=wa_id,
             media_id=media_id,

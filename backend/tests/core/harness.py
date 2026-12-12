@@ -7,9 +7,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from app.agents.base import AgentContext, AgentReply
-from app.channels.whatsapp_inbound import InboundText
+from app.agents.intake_facts import RawIntakeFacts
+from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.core import conversation as conv
+from app.core.media_markers import PHOTO_MARKER, VIDEO_MARKER
 from app.deps import Container
+from app.shopify.models import AuthorizedOrder, Order
 
 PHONE = "+919999999999"
 SENT_TS = str(int(time.time()) - 60)
@@ -18,6 +21,25 @@ SENT_TS = str(int(time.time()) - 60)
 def event(text: str, message_id: str) -> InboundText:
     return InboundText(
         message_id=message_id, wa_id="919999999999", text=text, timestamp=SENT_TS
+    )
+
+
+def owned_order(name: str, gid: str) -> AuthorizedOrder:
+    order = Order(
+        gid=gid, name=name, email=None, phone=PHONE, shipping_phone=None, billing_phone=None,
+        financial_status="PENDING", fulfillment_status=None, cancelled_at=None, tags=(),
+        payment_gateway_names=("cash_on_delivery",), total=None, customer_locale=None,
+    )
+    return AuthorizedOrder(order=order, verified_phone=PHONE)
+
+
+def media_event(kind: str, message_id: str, caption: str | None = None) -> InboundText:
+    marker = VIDEO_MARKER if kind == "video" else PHOTO_MARKER
+    mime = "video/mp4" if kind == "video" else "image/jpeg"
+    return InboundText(
+        message_id=message_id, wa_id="919999999999",
+        text=f"{caption}\n\n{marker}" if caption else marker, timestamp=SENT_TS,
+        media=MediaRef("video" if kind == "video" else "photo", f"MEDIA.{message_id}", mime),
     )
 
 
@@ -47,6 +69,10 @@ class Harness:
     on_agent: Callable[[int], Awaitable[None]] | None = None
     late: list[asyncio.Task[None]] = field(default_factory=list)
     time: _YieldingTime = field(default_factory=_YieldingTime)
+    # Queued facts-extractor results (conftest stubs conv.extract_intake_facts); empty -> no facts.
+    facts: list[RawIntakeFacts] = field(default_factory=list)
+    # Orders the sender owns (conftest stubs conv._intake_orders).
+    owned_orders: list[AuthorizedOrder] = field(default_factory=list)
 
     async def conversation_id(self) -> int:
         return await self.c.conversations.get_or_create(PHONE)

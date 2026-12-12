@@ -6,6 +6,13 @@ from typing import Any
 from app.core.case_models import CaseCategory, CaseUrgency, NotifyKind, SupportCase
 from app.core.delivery_status import should_apply_delivery_status
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
+from app.core.intake_models import (
+    ComplaintIntake,
+    ComplaintKind,
+    ComplaintMedia,
+    HandOverReason,
+    MediaKind,
+)
 from app.shopify.models import (
     TERMINAL_SHIPMENT_STATES,
     Customer,
@@ -1598,4 +1605,138 @@ class InMemoryCaseStore:
         ids = [c.id for c in self._cases.values() if c.phone_e164 == phone_e164]
         for case_id in ids:
             del self._cases[case_id]
+        return len(ids)
+
+
+class InMemoryIntakeStore:
+    def __init__(self) -> None:
+        self._rows: dict[int, ComplaintIntake] = {}
+        self._next_id = 1
+
+    async def start(
+        self, conversation_id: int, phone_e164: str, kind: ComplaintKind, order_needed: bool,
+        order_gid: str | None, order_name: str | None, now: datetime,
+    ) -> tuple[ComplaintIntake, bool]:
+        existing = await self.get_collecting(conversation_id)
+        if existing is not None:
+            return existing, False
+        intake = ComplaintIntake(
+            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164, kind=kind,
+            order_needed=order_needed, order_gid=order_gid, order_name=order_name,
+            product_text=None, photo_count=0, video_count=0, order_asks=0, product_asks=0,
+            photo_asks=0, video_asks=0, started_at=now, last_customer_msg_at=now,
+            status="collecting", handed_over_reason=None, case_id=None, declined=(),
+        )
+        self._rows[intake.id] = intake
+        self._next_id += 1
+        return intake, True
+
+    async def get(self, intake_id: int) -> ComplaintIntake | None:
+        return self._rows.get(intake_id)
+
+    async def get_collecting(self, conversation_id: int) -> ComplaintIntake | None:
+        for intake in self._rows.values():
+            if intake.conversation_id == conversation_id and intake.status == "collecting":
+                return intake
+        return None
+
+    async def save_progress(self, intake: ComplaintIntake) -> bool:
+        current = self._rows.get(intake.id)
+        if current is None or current.status != "collecting":
+            return False
+        self._rows[intake.id] = replace(
+            current, order_gid=intake.order_gid, order_name=intake.order_name,
+            product_text=intake.product_text, photo_count=intake.photo_count,
+            video_count=intake.video_count, order_asks=intake.order_asks,
+            product_asks=intake.product_asks, photo_asks=intake.photo_asks,
+            video_asks=intake.video_asks, last_customer_msg_at=intake.last_customer_msg_at,
+            declined=intake.declined,
+        )
+        return True
+
+    async def mark_handed_over(self, intake_id: int, reason: HandOverReason) -> bool:
+        current = self._rows.get(intake_id)
+        if current is None or current.status != "collecting":
+            return False
+        self._rows[intake_id] = replace(current, status="handed_over", handed_over_reason=reason)
+        return True
+
+    async def reopen(self, intake_id: int) -> None:
+        current = self._rows.get(intake_id)
+        if current is None or current.status != "handed_over" or current.case_id is not None:
+            return
+        if await self.get_collecting(current.conversation_id) is not None:
+            return
+        self._rows[intake_id] = replace(current, status="collecting", handed_over_reason=None)
+
+    async def abandon(self, intake_id: int) -> None:
+        current = self._rows.get(intake_id)
+        if current is not None and current.status == "collecting":
+            self._rows[intake_id] = replace(current, status="abandoned")
+
+    async def link_case(self, intake_id: int, case_id: int) -> None:
+        current = self._rows.get(intake_id)
+        if current is not None:
+            self._rows[intake_id] = replace(current, case_id=case_id)
+
+    async def list_stalled(self, last_msg_before: datetime) -> list[ComplaintIntake]:
+        # LIMIT 50 mirrors PostgresIntakeStore.list_stalled so both stores sweep the same batch.
+        return sorted(
+            (i for i in self._rows.values()
+             if i.status == "collecting" and i.last_customer_msg_at <= last_msg_before),
+            key=lambda i: i.id,
+        )[:50]
+
+    async def latest_for_conversation(self, conversation_id: int) -> ComplaintIntake | None:
+        rows = [i for i in self._rows.values() if i.conversation_id == conversation_id]
+        return max(rows, key=lambda i: i.id) if rows else None
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        ids = [i.id for i in self._rows.values() if i.phone_e164 == phone_e164]
+        for intake_id in ids:
+            del self._rows[intake_id]
+        return len(ids)
+
+
+class InMemoryMediaStore:
+    """``intakes``/``cases`` are the sibling in-memory stores, used only by the Phase 2
+    retention query (which needs the intake -> case link)."""
+
+    def __init__(
+        self, intakes: InMemoryIntakeStore | None = None, cases: InMemoryCaseStore | None = None
+    ) -> None:
+        self._rows: dict[int, ComplaintMedia] = {}
+        self._next_id = 1
+        self._intakes = intakes
+        self._cases = cases
+
+    async def record(
+        self, conversation_id: int, phone_e164: str, intake_id: int | None, kind: MediaKind,
+        wa_media_id: str, mime: str, now: datetime,
+    ) -> int | None:
+        if any(m.wa_media_id == wa_media_id for m in self._rows.values()):
+            return None
+        media = ComplaintMedia(
+            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164,
+            intake_id=intake_id, kind=kind, wa_media_id=wa_media_id, mime=mime,
+            size_bytes=None, storage_path=None, status="pending", attempts=0,
+            claimed_until=None, created_at=now,
+        )
+        self._rows[media.id] = media
+        self._next_id += 1
+        return media.id
+
+    async def get(self, media_id: int) -> ComplaintMedia | None:
+        return self._rows.get(media_id)
+
+    async def list_for_conversation(self, conversation_id: int) -> list[ComplaintMedia]:
+        return sorted(
+            (m for m in self._rows.values() if m.conversation_id == conversation_id),
+            key=lambda m: (m.created_at, m.id),
+        )
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        ids = [m.id for m in self._rows.values() if m.phone_e164 == phone_e164]
+        for media_id in ids:
+            del self._rows[media_id]
         return len(ids)

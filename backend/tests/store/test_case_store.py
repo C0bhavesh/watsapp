@@ -53,9 +53,9 @@ async def _memory_harness() -> AsyncIterator[Harness]:
 
 async def _postgres_harness() -> AsyncIterator[Harness]:
     pool = LazyPool(DSN)
-    # Only the support_cases block of schema.sql: its siblings already exist in the scratch DB.
-    # The block is sliced from the "-- Support cases" marker: that marker must stay unique and
-    # the support_cases block must stay LAST in schema.sql, or this slice picks up the wrong SQL.
+    # Everything from the "-- Support cases" marker to the end of schema.sql (support_cases, then
+    # the complaint intake tables, which reference it). All statements are IF NOT EXISTS, so
+    # re-running is safe.
     sql = _SCHEMA.read_text()
     async with pool.acquire() as conn:
         await conn.execute(sql[sql.index("-- Support cases"):])

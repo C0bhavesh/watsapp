@@ -88,6 +88,52 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "બને તેટલી જલ્દી અહીં જ જવાબ આપીશું."
         ),
     },
+    # --- Complaint intake (2026-12-09): fixed questions, never LLM-written. Each question keeps
+    # its "?" near the end so a bare "ok" reply still reaches the intake (ack_detector tail rule).
+    # {orders} is interpolated via str.format() in core/intake_flow.intake_reply.
+    "intake_sorry": {
+        "en": "We are sorry to hear about this.",
+        "hi": "यह जानकर हमें खेद है।",
+        "hinglish": "Yeh jaankar hume khed hai.",
+        "gu": "આ જાણીને અમને દુઃખ થયું.",
+    },
+    "intake_ask_order": {
+        "en": "Your recent orders are {orders}. Which order is this about?",
+        "hi": "आपके हाल के ऑर्डर ये हैं: {orders}। यह किस ऑर्डर के बारे में है?",
+        "hinglish": "Aapke recent orders yeh hain: {orders}. Yeh kis order ke baare mein hai?",
+        "gu": "તમારા તાજેતરના ઓર્ડર આ છે: {orders}. આ કયા ઓર્ડર વિશે છે?",
+    },
+    "intake_ask_product": {
+        "en": "Which product has the problem? You can tell us its name or colour.",
+        "hi": "किस प्रोडक्ट में समस्या है? आप उसका नाम या रंग बता सकते हैं।",
+        "hinglish": "Kis product mein problem hai? Aap uska naam ya colour bata sakte hain.",
+        "gu": "કઈ પ્રોડક્ટમાં સમસ્યા છે? તમે તેનું નામ અથવા રંગ જણાવી શકો છો.",
+    },
+    "intake_ask_photo": {
+        "en": "Could you please send a clear photo of the product showing the problem?",
+        "hi": "क्या आप कृपया प्रोडक्ट की एक साफ़ फ़ोटो भेज सकते हैं जिसमें समस्या दिखे?",
+        "hinglish": "Kya aap please product ki ek clear photo bhej sakte hain jisme problem dikhe?",
+        "gu": "શું તમે કૃપા કરીને પ્રોડક્ટનો એક સ્પષ્ટ ફોટો મોકલી શકો જેમાં સમસ્યા દેખાય?",
+    },
+    "intake_ask_video": {
+        "en": "If you recorded an unboxing video, could you please send it here?",
+        "hi": "अगर आपने अनबॉक्सिंग वीडियो बनाया था, तो क्या आप उसे यहां भेज सकते हैं?",
+        "hinglish": "Agar aapne unboxing video banaya tha, to kya aap use yahan bhej sakte hain?",
+        "gu": "જો તમે અનબોક્સિંગ વીડિયો બનાવ્યો હોય, તો શું તમે તે અહીં મોકલી શકો?",
+    },
+    "intake_thanks": {
+        "en": "Thank you, we have noted that.",
+        "hi": "धन्यवाद, हमने यह नोट कर लिया है।",
+        "hinglish": "Dhanyawad, humne yeh note kar liya hai.",
+        "gu": "આભાર, અમે આ નોંધી લીધું છે.",
+    },
+    # Lone negative emoji (2026-12-09): one short question, no LLM call, no case, no alert.
+    "emoji_sorry": {
+        "en": "Sorry to hear that. What went wrong?",
+        "hi": "यह सुनकर दुख हुआ। क्या गड़बड़ हुई?",
+        "hinglish": "Yeh sunkar bura laga. Kya problem hui?",
+        "gu": "આ સાંભળીને દુઃખ થયું. શું તકલીફ થઈ?",
+    },
     # --- Phase 5: deterministic confirm/cancel button-tap replies ---
     "confirm_success": {
         "en": "Thank you, your order is confirmed. We will ship it soon.",

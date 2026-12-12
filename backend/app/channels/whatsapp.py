@@ -15,10 +15,12 @@ from app.channels.whatsapp_inbound import (
     InboundImage,
     InboundInteractive,
     InboundText,
+    InboundVideo,
     extract_events,
     extract_statuses,
 )
 from app.channels.whatsapp_signature import verify_meta_hmac
+from app.channels.whatsapp_video_intake import video_receipt_event
 from app.config.crypto import VaultError
 from app.core.apply_status import apply_delivery_status
 from app.core.conversation import MAX_SIBLINGS, TURN_TIMEOUT_SECONDS, run_turn
@@ -249,6 +251,16 @@ async def _handle_webhook(request: Request) -> Response:
                             )
                         else:
                             await run_turn(c, synthesized, budget_seconds=remaining)
+            elif isinstance(event, InboundVideo):
+                # No download here (up to 16 MB): the turn gets a receipt marker and the
+                # conversation engine records a pending media row for the media_fetch job.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        "request budget spent; skipping video turn for %s", event.message_id
+                    )
+                else:
+                    await run_turn(c, video_receipt_event(event), budget_seconds=remaining)
             elif isinstance(event, (InboundButton, InboundInteractive)):
                 # Deterministic confirm/cancel dispatch (order:confirm/cancel -> tagsAdd/
                 # orderCancel). NO LLM. A tap is processed even for a paused/handed-off

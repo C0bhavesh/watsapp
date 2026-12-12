@@ -183,3 +183,20 @@ def test_broad_detector_is_unchanged_for_strict_only_benign_messages(text: str) 
 )
 def test_strong_threat_language_ignores_soft_and_benign_messages(text: str) -> None:
     assert is_strong_threat_language(text) is False
+
+
+from app.core.case_triage import asks_for_person  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("I want to talk to a human", True),
+        ("please connect me to customer care", True),
+        ("can I speak to someone", True),
+        ("my kurta arrived torn", False),
+        ("the colour is wrong", False),
+    ],
+)
+def test_asks_for_person(text: str, expected: bool) -> None:
+    assert asks_for_person(text) is expected

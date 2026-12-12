@@ -81,7 +81,7 @@ async def test_normal_case_gets_4h_reminder_once(monkeypatch) -> None:
     c = get_container()
     out = await run_case_reminders(c)
     again = await run_case_reminders(c)
-    assert out == {"sent": 1, "auto_closed": 0, "alerting": "enabled"}
+    assert out == {"sent": 1, "auto_closed": 0, "alerting": "enabled", "intakes_handed_over": 0}
     assert len(ops.calls) == 1 and "(4h)" in ops.calls[0][1] and ops.calls[0][0] == OWNER
     assert (await _get(case.id)).reminder_4h_at is not None
     assert again["sent"] == 0 and len(ops.calls) == 1
@@ -133,7 +133,7 @@ async def test_abandoned_case_is_auto_closed_without_message(monkeypatch) -> Non
     case = await _case(waited=timedelta(hours=40), last_customer=timedelta(days=8))
     out = await run_case_reminders(get_container())
     stored = await _get(case.id)
-    assert out == {"sent": 0, "auto_closed": 1, "alerting": "enabled"}
+    assert out == {"sent": 0, "auto_closed": 1, "alerting": "enabled", "intakes_handed_over": 0}
     assert stored.status == "resolved" and stored.resolved_by == "auto" and ops.calls == []
 
 
@@ -145,7 +145,7 @@ async def test_no_owner_number_disables_alerting_but_still_auto_closes(monkeypat
     await _case(1, waited=timedelta(hours=5))
     old = await _case(2, waited=timedelta(hours=40), last_customer=timedelta(days=9))
     out = await run_case_reminders(c)
-    assert out == {"sent": 0, "auto_closed": 1, "alerting": "disabled"}
+    assert out == {"sent": 0, "auto_closed": 1, "alerting": "disabled", "intakes_handed_over": 0}
     assert ops.calls == [] and (await _get(old.id)).resolved_by == "auto"
 
 
@@ -209,7 +209,7 @@ async def test_cron_endpoint_round_trip(monkeypatch) -> None:
     assert resp.status_code == 200
     assert resp.json() == {
         "job": "case_reminders",
-        "result": {"sent": 1, "auto_closed": 0, "alerting": "enabled"},
+        "result": {"sent": 1, "auto_closed": 0, "alerting": "enabled", "intakes_handed_over": 0},
     }
 
 

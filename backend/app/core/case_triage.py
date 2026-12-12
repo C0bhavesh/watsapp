@@ -117,3 +117,9 @@ def categorize_case(text: str) -> CaseCategory:
     if _has(t, _PERSON):
         return "person_requested"
     return "other"
+
+
+def asks_for_person(text: str) -> bool:
+    """An explicit request for a person: such a complaint is an immediate handoff, never a
+    collect-first intake (spec 2026-12-09)."""
+    return _has(_norm(text), _PERSON)

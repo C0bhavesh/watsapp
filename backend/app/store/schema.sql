@@ -433,3 +433,71 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_support_cases_one_open
 CREATE INDEX IF NOT EXISTS idx_support_cases_open_waiting
     ON support_cases (awaiting_human_since) WHERE status = 'open';
 ALTER TABLE support_cases ENABLE ROW LEVEL SECURITY;
+
+-- Complaint intake (2026-12-09): evidence collected before a damaged/wrong-item complaint is
+-- handed to a human. One COLLECTING intake per conversation (partial unique index). Both tables
+-- cascade from conversations so DPDP erasure/retention (which delete conversations) remove them;
+-- case_id / intake_id are SET NULL so deleting support_cases first never aborts on the FK.
+-- declined_items is the checklist items the customer said they cannot provide (never re-asked).
+-- RLS on, no policies: reached only by the service role, like every sibling table.
+-- NOTE: an OWNER-RUN migration (add_complaint_intake_tables) -- nothing in the app runs it.
+CREATE TABLE IF NOT EXISTS complaint_intakes (
+    id                   bigserial PRIMARY KEY,
+    conversation_id      bigint NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+    phone_e164           text NOT NULL,
+    kind                 text NOT NULL,
+    order_needed         boolean NOT NULL DEFAULT false,
+    order_gid            text,
+    order_name           text,
+    product_text         text,
+    photo_count          integer NOT NULL DEFAULT 0,
+    video_count          integer NOT NULL DEFAULT 0,
+    order_asks           integer NOT NULL DEFAULT 0,
+    product_asks         integer NOT NULL DEFAULT 0,
+    photo_asks           integer NOT NULL DEFAULT 0,
+    video_asks           integer NOT NULL DEFAULT 0,
+    started_at           timestamptz NOT NULL,
+    last_customer_msg_at timestamptz NOT NULL,
+    status               text NOT NULL DEFAULT 'collecting',
+    handed_over_reason   text,
+    case_id              bigint REFERENCES support_cases (id) ON DELETE SET NULL,
+    declined_items       text[] NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_complaint_intakes_one_collecting
+    ON complaint_intakes (conversation_id) WHERE status = 'collecting';
+CREATE INDEX IF NOT EXISTS idx_complaint_intakes_collecting_last_msg
+    ON complaint_intakes (last_customer_msg_at) WHERE status = 'collecting';
+-- Supports latest_for_conversation (WHERE conversation_id = $1 ORDER BY id DESC LIMIT 1) and the
+-- conversations ON DELETE CASCADE, so neither sequentially scans complaint_intakes. Additive +
+-- idempotent (CREATE INDEX IF NOT EXISTS), applied the same way every other index here is.
+CREATE INDEX IF NOT EXISTS idx_complaint_intakes_conversation ON complaint_intakes (conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_complaint_intakes_case ON complaint_intakes (case_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_intakes_phone ON complaint_intakes (phone_e164);
+ALTER TABLE complaint_intakes ENABLE ROW LEVEL SECURITY;
+
+-- Customer media recorded for complaints (videos in v1). status: pending -> stored | failed.
+-- attempts/claimed_until drive the media_fetch job (Phase 2); storage_path is the object key in
+-- the private Storage bucket (never contains a phone number).
+CREATE TABLE IF NOT EXISTS complaint_media (
+    id              bigserial PRIMARY KEY,
+    conversation_id bigint NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+    phone_e164      text NOT NULL,
+    intake_id       bigint REFERENCES complaint_intakes (id) ON DELETE SET NULL,
+    kind            text NOT NULL,
+    wa_media_id     text NOT NULL,
+    mime            text NOT NULL,
+    size_bytes      bigint,
+    storage_path    text,
+    status          text NOT NULL DEFAULT 'pending',
+    attempts        integer NOT NULL DEFAULT 0,
+    claimed_until   timestamptz,
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_complaint_media_wa_media_id ON complaint_media (wa_media_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_media_conversation
+    ON complaint_media (conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_complaint_media_pending
+    ON complaint_media (id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_complaint_media_intake ON complaint_media (intake_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_media_phone ON complaint_media (phone_e164);
+ALTER TABLE complaint_media ENABLE ROW LEVEL SECURITY;

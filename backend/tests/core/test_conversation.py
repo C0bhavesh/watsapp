@@ -570,7 +570,7 @@ async def test_agent_reply_exchange_intent_survives_exchange_store_failure(
     )
 
     # Must NOT raise: the store blew up but the turn completes with an empty-list fallback.
-    reply, _handoff = await _agent_reply(c, event, [], "+919999999999", False, llm, AdminControls())
+    reply = (await _agent_reply(c, event, [], "+919999999999", False, llm, AdminControls())).text
 
     assert reply == "ok"
     assert captured["exchange_requests"] == []

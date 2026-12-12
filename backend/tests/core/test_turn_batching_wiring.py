@@ -294,7 +294,7 @@ async def test_follow_up_round_sends_no_extra_typing(h: Harness) -> None:
 
 async def test_shadow_mode_sends_no_typing(h: Harness) -> None:
     await save_controls(h.c.config, AdminControls(send_mode="shadow"))
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.typing == [] and h.sent == []
 
 
@@ -302,7 +302,7 @@ async def test_allowlist_mode_types_only_for_allowlisted_numbers(h: Harness) -> 
     await save_controls(
         h.c.config, AdminControls(send_mode="allowlist", allowlist_phones=["+910000000000"])
     )
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.typing == [] and h.sent == []
 
 
@@ -313,9 +313,9 @@ async def test_kill_switch_flipped_during_round_one_llm_call_sends_nothing(
         await save_controls(h.c.config, AdminControls(send_mode="off"))
 
     h.on_agent = switch_off
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.sent == []
-    assert await h.unanswered() == ["hello"]
+    assert await h.unanswered() == ["where is my order"]
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
     assert [m.role for m in thread] == ["user"]
     now = datetime.now(UTC)
@@ -344,11 +344,13 @@ async def test_shadow_switched_during_round_one_persists_and_marks_but_sends_not
         await save_controls(h.c.config, AdminControls(send_mode="shadow"))
 
     h.on_agent = to_shadow
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.sent == []
     assert await h.unanswered() == []
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
-    assert [(m.role, m.content) for m in thread] == [("user", "hello"), ("assistant", "reply1")]
+    assert [(m.role, m.content) for m in thread] == [
+        ("user", "where is my order"), ("assistant", "reply1"),
+    ]
 
 
 async def test_allowlist_without_this_number_switched_during_round_one_sends_nothing(
@@ -361,7 +363,7 @@ async def test_allowlist_without_this_number_switched_during_round_one_sends_not
         )
 
     h.on_agent = to_allowlist
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.sent == []
     assert await h.unanswered() == []
     assert len(await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)) == 2
@@ -506,7 +508,7 @@ async def test_round_cap_leftover_records_a_batch_leftover_event(
 async def test_a_fully_answered_turn_records_no_leftover_event(
     h: Harness, events: list[tuple[str, str]]
 ) -> None:
-    await conv.run_turn(h.c, event("hi", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert events == []
 
 
@@ -532,7 +534,7 @@ async def test_failed_send_records_send_failed_without_retry(
         return SendResult(ok=False, status_code=500, wamid=None, error="boom")
 
     monkeypatch.setattr(conv, "send_text", failing)
-    await conv.run_turn(h.c, event("hi", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert calls == ["reply1"]
     assert events == [("turn_fallback", "send_failed")]
     assert await h.unanswered() == []
@@ -545,7 +547,7 @@ async def test_mark_failure_records_batch_mark_failed(
         raise RuntimeError("db blip")
 
     monkeypatch.setattr(h.c.conversations, "mark_answered", failing_mark)
-    await conv.run_turn(h.c, event("hi", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert ("turn_fallback", "batch_mark_failed") in events
     assert ("turn_fallback", "turn_exception") not in events
 

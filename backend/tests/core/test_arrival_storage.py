@@ -100,7 +100,7 @@ async def test_inbound_is_stored_before_the_llm_runs_with_the_meta_send_time(
 
 async def test_unparseable_timestamp_falls_back_to_receipt_time(h: _Harness) -> None:
     before = datetime.now(UTC) - timedelta(seconds=5)
-    await conv.run_turn(h.c, _event("hello", timestamp=""))
+    await conv.run_turn(h.c, _event("where is my order", timestamp=""))
     conversation_id = await h.c.conversations.get_or_create(PHONE)
     first = (await h.c.conversations.recent_messages(conversation_id, 10))[0]
     assert first.created_at is not None
@@ -131,7 +131,7 @@ async def test_shadow_mode_persists_the_reply_and_marks_the_message_answered(
     h: _Harness,
 ) -> None:
     await save_controls(h.c.config, AdminControls(send_mode="shadow"))
-    await conv.run_turn(h.c, _event("hello"))
+    await conv.run_turn(h.c, _event("where is my order"))
     assert h.sent == []
     conversation_id = await h.c.conversations.get_or_create(PHONE)
     assert await h.c.conversations.unanswered_user_messages(conversation_id) == []

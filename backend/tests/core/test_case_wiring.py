@@ -159,7 +159,7 @@ async def test_fact_question_during_an_open_case_gets_a_normal_ai_reply(
 
 
 async def test_no_open_case_means_the_agent_context_says_so(h: Harness) -> None:
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.contexts[-1].open_case is False
 
 
@@ -220,7 +220,7 @@ async def test_get_open_failure_does_not_break_the_turn(
         raise RuntimeError("db blip")
 
     monkeypatch.setattr(h.c.cases, "get_open", failing_get_open)
-    await conv.run_turn(h.c, event("hello", "wamid.a"))
+    await conv.run_turn(h.c, event("where is my order", "wamid.a"))
     assert h.sent == ["reply1"]
     assert await h.unanswered() == []
 

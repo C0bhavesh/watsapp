@@ -37,6 +37,7 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.channels.whatsapp_sender import (
     WhatsAppSendError,
+    send_list,
     send_ops_alert,
     send_text,
     send_typing_indicator,
@@ -56,6 +57,14 @@ from app.core.case_triage import (
     is_threat_language,
 )
 from app.core.exchange_models import ExchangeRequest
+from app.core.greeting_menu import (
+    MenuChoice,
+    buy_reply,
+    is_greeting,
+    menu_message,
+    menu_transcript,
+    store_link_from_business,
+)
 from app.core.health import (
     KIND_SLOW_TURN,
     KIND_TURN_FALLBACK,
@@ -114,6 +123,22 @@ MAX_SIBLINGS = 10
 # Monotonic deadline of the turn in progress, set by run_turn so _run_turn (whose signature
 # tests patch) can tell how much budget is left. None outside run_turn.
 _turn_deadline: ContextVar[float | None] = ContextVar("turn_deadline", default=None)
+
+# The greeting-menu row the customer tapped (spec 2026-12-09), set by run_turn for a menu tap and
+# consumed by the FIRST batch this invocation answers, so a follow-up round never reuses it. A tap
+# that lands while another invocation leads the conversation loses the choice and is classified
+# from its row title like any text: a safe degradation.
+_menu_choice: ContextVar[MenuChoice | None] = ContextVar("menu_choice", default=None)
+
+# Tapped rows answered by an agent skip the LLM router entirely (no intent guess).
+_MENU_INTENTS: dict[MenuChoice, Intent] = {"track": "order_tracking", "return": "policy"}
+
+
+def _take_menu_choice() -> MenuChoice | None:
+    choice = _menu_choice.get()
+    if choice is not None:
+        _menu_choice.set(None)
+    return choice
 
 # A turn that completes but takes longer than this is recorded as a slow_turn health event.
 # 30 s, not 20: the 3-8 s burst debounce is part of every leader's turn, so a healthy leader
@@ -185,6 +210,7 @@ async def run_turn(
     event: InboundText,
     budget_seconds: float | None = None,
     siblings: Sequence[InboundText] = (),
+    menu_choice: MenuChoice | None = None,
 ) -> None:
     """Run one conversation turn for a fresh inbound text message and send the reply.
 
@@ -201,6 +227,9 @@ async def run_turn(
     ``siblings`` are further new texts from the SAME sender delivered in the same Meta webhook:
     they are stored right after ``event`` (arrival order) and answered in the same batch, so a
     burst delivered together gets one reply instead of one debounce + reply per message.
+
+    ``menu_choice`` is set for a greeting-menu row tap; it routes that tap deterministically
+    (never via the LLM router) and is consumed by the first batch this invocation answers.
     """
     timeout = (
         TURN_TIMEOUT_SECONDS
@@ -209,6 +238,7 @@ async def run_turn(
     )
     started = time.monotonic()
     deadline_token = _turn_deadline.set(monotonic_now() + timeout)
+    menu_token = _menu_choice.set(menu_choice)
     try:
         async with asyncio.timeout(timeout), timed("total"):
             if siblings:
@@ -227,6 +257,7 @@ async def run_turn(
             await record_event(c, KIND_SLOW_TURN, f"elapsed={elapsed:.0f}s", severity="warning")
     finally:
         _turn_deadline.reset(deadline_token)
+        _menu_choice.reset(menu_token)
 
 
 def _stored_text(event: InboundText) -> str:
@@ -404,6 +435,9 @@ class _ReplyPlan:
     # A complaint-intake step: its progress is saved after the reply is persisted; a hand-over
     # step links the opened case and pages the owner with the evidence summary.
     intake: IntakeDecision | None = None
+    # A greeting menu: _deliver sends the fixed list message instead of plain text (the
+    # transcript in reply_text is still what is persisted).
+    send_menu: bool = False
 
 
 async def _answer_batch(
@@ -492,9 +526,27 @@ async def _answer_batch(
     is_vip = order_count >= controls.vip_order_count_threshold
     handoff = False
     complaint_kind: ComplaintKind | None = None
-    if llm is None:
+    send_menu = False
+    menu_choice = _take_menu_choice()
+    language = controls.default_language
+    greeting_allowed = existing_case is None
+    if menu_choice is None and greeting_allowed and is_greeting(batch.text):
+        # The pre-filled opener or a bare greeting: ONE fixed list menu, no LLM call. The
+        # transcript (body + options) is what is persisted, so history and the admin see it.
+        reply_text = menu_transcript(language)
+        send_menu = True
+    elif menu_choice == "team":
+        # The existing immediate handoff: the case flow below opens the case, replaces this with
+        # the fixed 48-hour ack and pages the owner.
+        reply_text = customer_support.HANDOFF_MESSAGE
+        handoff = True
+    elif menu_choice == "track" and order_count == 0:
+        reply_text = copy_for("menu_track_ask_order", language)
+    elif menu_choice == "buy":
+        reply_text = buy_reply(language, await _store_link(c))
+    elif llm is None:
         await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
-        reply_text = copy_for("error_fallback", controls.default_language)
+        reply_text = copy_for("error_fallback", language)
     else:
         provider, model, api_key, extra_params = llm
         # Retry once, then the owner's backup model, BELOW the agents (they catch ProviderError
@@ -505,6 +557,7 @@ async def _answer_batch(
                 c, batch_event, history, phone, is_vip,
                 (resilient, model, api_key, extra_params), controls,
                 case_open=existing_case is not None,
+                forced_intent=_MENU_INTENTS.get(menu_choice) if menu_choice else None,
             )
             reply_text, handoff = agent.text, agent.handoff
             complaint_kind = agent.complaint_kind
@@ -559,7 +612,7 @@ async def _answer_batch(
     fresh = await _reload_controls(c, conversation_id, batch)
     if fresh is None:
         return False
-    plan = _ReplyPlan(reply_text, decision, existing_case)
+    plan = _ReplyPlan(reply_text, decision, existing_case, send_menu=send_menu)
     if (
         collect_kind is not None
         and existing_case is None
@@ -737,7 +790,14 @@ async def _deliver(
         return True
 
     async with timed("send_text"):
-        result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
+        if plan.send_menu:
+            menu = menu_message(controls.default_language)
+            result = await send_list(
+                c.http, wa_cfg, event.wa_id, menu.body, menu.button, menu.section_title,
+                menu.rows,
+            )
+        else:
+            result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
     if not result.ok:
         # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it is
         # safe to log directly.
@@ -785,6 +845,16 @@ async def _open_case_or_none(c: Container, conversation_id: int) -> SupportCase 
             conversation_id, type(exc).__name__,
         )
         return None
+
+
+async def _store_link(c: Container) -> str | None:
+    """The store website from the owner-editable business knowledge, or None. Never raises."""
+    try:
+        raw = await KnowledgeLoader(c.config_repo, SEEDS_DIR).get("business")
+    except Exception as exc:
+        logger.warning("store link lookup failed: type=%s", type(exc).__name__)
+        return None
+    return store_link_from_business(raw)
 
 
 async def _record_complaint(
@@ -1233,13 +1303,19 @@ async def _agent_reply(
     controls: AdminControls,
     *,
     case_open: bool = False,
+    forced_intent: Intent | None = None,
 ) -> AgentReply:
     """Classify, dispatch to the specialist, and return its reply (markdown stripped)."""
     provider, model, api_key, extra_params = llm
-    async with timed("classify_intent"):
-        intent = await classify_intent(
-            provider, model, api_key, event.text, history=history, extra_params=extra_params
-        )
+    if forced_intent is not None:
+        # A greeting-menu tap: the customer chose the topic, so no LLM intent guess.
+        intent: Intent = forced_intent
+    else:
+        async with timed("classify_intent"):
+            intent = await classify_intent(
+                provider, model, api_key, event.text, history=history,
+                extra_params=extra_params,
+            )
     # Classify FIRST, then resolve: resolve_by_phone re-fetches every mapped order live from
     # Shopify, and order_tracking/exchange are the only agents that read context.orders. Doing
     # it unconditionally put that latency on every "hi".

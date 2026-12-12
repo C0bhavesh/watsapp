@@ -13,6 +13,12 @@ logger = logging.getLogger("app.channels.whatsapp_sender")
 MAX_BUTTONS = 3
 MAX_BUTTON_TITLE_LEN = 20
 
+# Meta interactive LIST limits (the greeting menu has 4 options; reply buttons cap at 3).
+MAX_LIST_ROWS = 10
+MAX_LIST_ROW_TITLE_LEN = 24
+MAX_LIST_BUTTON_LEN = 20
+MAX_LIST_SECTION_TITLE_LEN = 24
+
 # Typing indicator / read receipt is best-effort UX, not a reply -- keep it short so it can
 # never eat into the turn's budget, and fire-and-forget (never block or fail the turn).
 _TYPING_TIMEOUT_SECONDS = 3.0
@@ -290,6 +296,47 @@ async def send_buttons(
                     {"type": "reply", "reply": {"id": bid, "title": title}}
                     for bid, title in buttons
                 ]
+            },
+        },
+    }
+    return await _post_message(http, cfg, payload, timeout)
+
+
+async def send_list(
+    http: httpx.AsyncClient,
+    cfg: WhatsAppConfig,
+    to: str,
+    body_text: str,
+    button_text: str,
+    section_title: str,
+    rows: Sequence[tuple[str, str]],
+    timeout: float = 20.0,
+) -> SendResult:
+    """Send ONE interactive list message (one section). ``rows`` are (row id, row title)."""
+    if not rows or len(rows) > MAX_LIST_ROWS:
+        raise ValueError(f"send_list accepts 1-{MAX_LIST_ROWS} rows, got {len(rows)}")
+    if len(button_text) > MAX_LIST_BUTTON_LEN:
+        raise ValueError(f"list button text exceeds {MAX_LIST_BUTTON_LEN} chars")
+    if len(section_title) > MAX_LIST_SECTION_TITLE_LEN:
+        raise ValueError(f"list section title exceeds {MAX_LIST_SECTION_TITLE_LEN} chars")
+    for _row_id, title in rows:
+        if len(title) > MAX_LIST_ROW_TITLE_LEN:
+            raise ValueError(f"list row title exceeds {MAX_LIST_ROW_TITLE_LEN} chars: {title!r}")
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "interactive",
+        "interactive": {
+            "type": "list",
+            "body": {"text": body_text},
+            "action": {
+                "button": button_text,
+                "sections": [
+                    {
+                        "title": section_title,
+                        "rows": [{"id": row_id, "title": title} for row_id, title in rows],
+                    }
+                ],
             },
         },
     }

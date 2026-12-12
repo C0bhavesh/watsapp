@@ -123,7 +123,7 @@ async def test_image_4_5_anita_follow_ups_inside_the_ack_window_stay_silent(
     h.replies = [
         AgentReply("Sorry, the parcel is running late. Connecting you to the team.", handoff=True)
     ]
-    await conv.run_turn(h.c, event("Hello", "wamid.a1"))
+    await conv.run_turn(h.c, event("my parcel is late", "wamid.a1"))
     cid = await h.conversation_id()
     assert h.sent == [copy_for("case_opened", "en")]
     first = await h.c.cases.get_open(cid)

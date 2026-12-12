@@ -127,3 +127,34 @@ def test_error_fallback_promises_no_handoff_in_any_language() -> None:
     for language in SUPPORTED_LANGUAGES:
         text = copy_for("error_fallback", language)
         assert not any(word in text.lower() for word in ("team", "टीम", "ટીમ")), language
+
+
+MENU_KEYS = (
+    "menu_body", "menu_button", "menu_section", "menu_row_track", "menu_row_return",
+    "menu_row_buy", "menu_row_team", "menu_track_ask_order", "menu_buy", "menu_buy_no_link",
+)
+
+
+@pytest.mark.parametrize("key", MENU_KEYS)
+def test_menu_key_has_every_language(key: str) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for(key, language)
+        assert isinstance(text, str) and text.strip(), (key, language)
+
+
+@pytest.mark.parametrize(
+    ("key", "limit"),
+    [
+        ("menu_button", 20), ("menu_section", 24), ("menu_row_track", 24),
+        ("menu_row_return", 24), ("menu_row_buy", 24), ("menu_row_team", 24),
+    ],
+)
+def test_menu_titles_fit_meta_list_limits(key: str, limit: int) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        assert len(copy_for(key, language)) <= limit, (key, language)
+
+
+def test_menu_buy_carries_the_store_link_slot_in_every_language() -> None:
+    for language in SUPPORTED_LANGUAGES:
+        assert "{store_link}" in copy_for("menu_buy", language)
+        assert "{" not in copy_for("menu_buy_no_link", language)

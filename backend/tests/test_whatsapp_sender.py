@@ -10,6 +10,7 @@ from app.channels.whatsapp_sender import (
     SendResult,
     WhatsAppSendError,
     send_buttons,
+    send_list,
     send_ops_alert,
     send_template,
     send_text,
@@ -385,3 +386,55 @@ async def test_send_ops_alert_collapses_spaces_before_capping_at_300() -> None:
     text = seen["body"]["template"]["components"][0]["parameters"][0]["text"]
     assert len(text) == 300
     assert text == "a " + "b" * 298
+
+
+ROWS = [("menu:track", "Track my order"), ("menu:team", "Talk to the team")]
+
+
+async def test_send_list_posts_an_interactive_list() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.read())
+        assert body == {
+            "messaging_product": "whatsapp", "to": "919999999999", "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "body": {"text": "How can we help?"},
+                "action": {
+                    "button": "Choose an option",
+                    "sections": [{
+                        "title": "Menu",
+                        "rows": [
+                            {"id": "menu:track", "title": "Track my order"},
+                            {"id": "menu:team", "title": "Talk to the team"},
+                        ],
+                    }],
+                },
+            },
+        }
+        return httpx.Response(200, json={"messages": [{"id": "wamid.list"}]})
+
+    result = await send_list(
+        client_with(handler), CFG, "919999999999", "How can we help?", "Choose an option",
+        "Menu", ROWS,
+    )
+    assert result == SendResult(ok=True, status_code=200, wamid="wamid.list", error=None)
+
+
+@pytest.mark.parametrize(
+    ("button", "section", "rows"),
+    [
+        ("x" * 21, "Menu", ROWS),
+        ("Choose", "x" * 25, ROWS),
+        ("Choose", "Menu", [("menu:a", "x" * 25)]),
+        ("Choose", "Menu", []),
+        ("Choose", "Menu", [(f"menu:{i}", "row") for i in range(11)]),
+    ],
+)
+async def test_send_list_rejects_meta_limit_breaches(
+    button: str, section: str, rows: list[tuple[str, str]]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("must not post")
+
+    with pytest.raises(ValueError):
+        await send_list(client_with(handler), CFG, "919999999999", "body", button, section, rows)

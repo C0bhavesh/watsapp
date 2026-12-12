@@ -112,6 +112,11 @@ Confirm/Cancel button for them to tap -- you never cancel anything yourself.
 When a Cash on Delivery order is still marked Pending, explain that as normal -- the amount is
 simply collected on delivery, not something to worry about -- rather than sounding alarmed.
 
+If the customer asks how much they have to pay (including how much to pay on delivery for a
+Cash on Delivery order), answer from the "Order total" line of THEIR order. If that order has no
+"Order total" line, say the store has not enabled sharing amounts over WhatsApp and that the
+exact amount is on their order confirmation; never estimate or compute an amount yourself.
+
 Format order-detail replies warmly and clearly, for example:
 
 Hey there! 👋
@@ -303,6 +308,25 @@ def _delivery_estimate_line(order: Order) -> str | None:
     )
 
 
+_SETTLED_PAYMENT_STATES = frozenset({"PAID", "PARTIALLY_PAID", "REFUNDED", "PARTIALLY_REFUNDED"})
+
+
+def _amount_line(order: Order) -> str | None:
+    """The order total (and, for an unpaid COD order, the amount to pay on delivery).
+
+    Gated by the caller on the ``amount`` reveal field; the currency comes from the order's own
+    Money value, never assumed. The pay-on-delivery note is added only for a COD order whose
+    financial status is not already settled (paid/partially paid/refunded).
+    """
+    if order.total is None:
+        return None
+    line = f"  - Order total: {_format_money(order.total)}"
+    status = (order.financial_status or "").upper()
+    if order.is_cod() and status not in _SETTLED_PAYMENT_STATES:
+        line += " (Cash on Delivery: this is the amount to pay on delivery)"
+    return line
+
+
 def _order_line(
     order: AuthorizedOrder,
     reveal_fields: Sequence[str],
@@ -315,16 +339,20 @@ def _order_line(
     fulfillment/cancellation picture, cancel-eligibility included (it is derived from fulfillment
     and cancellation state, so it discloses nothing beyond them); ``items`` adds each line item's
     product name, variant, and price; ``tracking`` adds each shipped fulfillment's courier,
-    tracking number, and link (Q10). ``email`` has never been rendered into this prompt, so there
+    tracking number, and link (Q10); ``amount`` adds the order total (for an unpaid COD order it is
+    the amount to pay on delivery). ``email`` has never been rendered into this prompt, so there
     is nothing to gate for it. Withheld fields are omitted from the prompt entirely rather than
     merely "not to be mentioned" -- what the model never sees, it can never leak. Tracking is
     rendered only within the status-approved block: a tracking link inherently reveals the order
-    shipped, so if status is withheld tracking is withheld too (the more conservative gate).
+    shipped, so if status is withheld tracking is withheld too (the more conservative gate). The
+    amount is gated only by ``amount`` -- it is still shown when status is withheld.
     """
     live = live or {}
     label = f"order {order.order.name}" if "order_number" in reveal_fields else "an order"
+    amount_line = _amount_line(order.order) if "amount" in reveal_fields else None
     if "status" not in reveal_fields:
-        return f"- {label} (the store has not approved sharing its status over WhatsApp)"
+        withheld = f"- {label} (the store has not approved sharing its status over WhatsApp)"
+        return withheld if amount_line is None else f"{withheld}\n{amount_line}"
     cod_note = " (Cash on Delivery)" if order.order.is_cod() else ""
     lines = [
         f"- {label}: payment status {order.order.financial_status or 'unknown'}{cod_note}, "
@@ -344,6 +372,8 @@ def _order_line(
             lines.append(_tracking_line(f))
             if f.gid in live:
                 lines.extend(_live_tracking_lines(live[f.gid]))
+    if amount_line is not None:
+        lines.append(amount_line)
     estimate_line = _delivery_estimate_line(order.order)
     if estimate_line is not None:
         lines.append(estimate_line)

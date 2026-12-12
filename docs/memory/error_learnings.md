@@ -11,6 +11,21 @@
 ---
 <!-- entries below -->
 
+## [2026-12-12] A feature kill-switch gates best at the PROMPT level, not downstream (size_change OFF = today exactly)
+**Mistake/Issue:** The owner's safety requirement was that while the `size_change` switch is off the exchange agent must "behave exactly as today." The naive gate — let the agent still emit `size_change` facts and just ignore them in `core/conversation.py` — breaks that: the agent would still reply "Let me check that size for you." and advertise a capability, which is NOT today's behaviour.
+**Correct:** thread a `size_change_enabled: bool` into `AgentContext` and gate the exchange agent's PROMPT on it — when off, the "not dispatched yet" order marker and the `size_change` JSON field are absent, so the model never emits facts and the prompt is byte-for-byte today's. Validate facts in `run()` only when enabled. `core/conversation.py` keeps a second (redundant, defense-in-depth) `controls.size_change == "on"` guard, and the Confirm-tap handler re-checks the switch at tap time (like the outbox drain re-checks `proactive_shipping`).
+**Pattern:** when "off" must mean "indistinguishable from before", gate at the point the behaviour is PRODUCED (the prompt), not where its output is consumed — a downstream drop still changes what the user sees.
+
+## [2026-12-12] The deterministic tap path sends via order_actions.send_text, NOT conv.send_text
+**Mistake/Issue:** An end-to-end size-change replay test patched only `conv.send_text` (the shared `h` harness's recorder) and asserted the Confirm-tap's "Done" reply landed in `h.sent` — it never did, because `dispatch_button`/`_handle_size_confirm` send through `app.core.order_actions.send_text` (imported into that module), a different name object. The tap reply silently went to the real (un-patched) sender and was swallowed by `_safe_send_text`.
+**Correct:** an e2e test that spans both the conversation offer AND the deterministic tap must patch BOTH `conv.send_text`/`conv.send_buttons` (offer) and `order_actions.send_text`/`order_actions.send_buttons` (tap). They are separate module-level references.
+**Pattern:** monkeypatch the name in the module that CALLS it; a function re-imported into several modules needs each call site patched. A send that vanishes in a test is usually an un-patched second import, not a logic bug.
+
+## [2026-12-12] A capability-guidance prompt that quotes its own marker phrase defeats a substring assertion
+**Mistake/Issue:** The exchange-agent size-change guidance paragraph literally says 'never set "size_change" for an order not marked "not dispatched yet"'. A test asserting the per-order "not dispatched yet" marker is present for an unshipped order but ABSENT for a shipped one failed on the absent case: the phrase is in the always-present guidance, not only the order line.
+**Correct:** assert a marker substring that appears ONLY on the order line (e.g. "size change before dispatch is possible"), not a phrase the instructions also use.
+**Pattern:** when checking that a per-item annotation is present/absent in an LLM prompt, pick a substring unique to the annotation — never one the surrounding fixed instructions also contain.
+
 ## [2026-12-12] normalize_size: the X-run count KEEPS one X (XXL = 2XL, not 2L)
 **Mistake/Issue:** Writing `normalize_size` for size aliases, the first pass collapsed `x{2,}(l|s)` to `f"{count}{letter}"`, so "XXL" became "2L" and "XXXS" became "3S" — wrong. The convention is that the number of X's is spelled out as a numeric prefix but ONE X is retained: XXL→2XL, XXXL→3XL, XXS→2XS. The catalog stores "2XL" (with the X), so dropping it breaks the match entirely.
 **Correct:** `f"{len(xs)}X{letter.upper()}"` — "xxl" → len 2 + "X" + "L" = "2XL"; "xxxs" → "3XS". The already-numeric form ("2xl") matches a separate `(\d+)(xl|xs)` branch that uppercases the whole `xl`/`xs` (keeps its X too). Table-driven tests catch this instantly.

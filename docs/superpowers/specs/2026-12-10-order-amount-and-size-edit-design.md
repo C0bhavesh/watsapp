@@ -61,3 +61,11 @@ Price-difference sizes, prepaid refunds or extra payment, quantity changes, a di
 - How to compare "same price" robustly (money amount and currency) and how to read variant stock (inventory quantity and tracking policy).
 - How to identify the "size" option on a product (option name variants such as Size / साइज़).
 - Whether the order mirror holds enough to answer eligibility, or a live fetch is required (the spec requires a live fetch before the button and before commit).
+
+## Deviations as built (Part B Tasks 11-17, 2026-12-12)
+- **No stock check** — the catalog does not track stock in Shopify; the only availability gate is `availableForSale` (owner decision 2026-12-12). `out_of_stock` was dropped from the reasons.
+- **Identify by unique Shopify gids** — the Confirm button payload carries 4 gids (order, line, old variant, new variant), no size; the tap derives the requested size from the target variant and re-runs `decide_size_change`, aborting unless the line still holds the old variant gid and the resolved target still equals the payload's new variant gid.
+- **Target match** — the target keeps every option except Size (colour fixed, casefold+strip compare); XXL/2XL etc. normalised via `normalize_size`. The offer text folds the colour into `{product}` ("Kurta (Black)").
+- **SAFETY switch `AdminControls.size_change` (off by default)** — not in the original plan. While off the exchange agent behaves exactly as before (no offer/button/edit/audit row) and the Confirm tap refuses to mutate. Re-checked at tap time. The owner ticks it only after the Task 18 live drill.
+- **Offer-step case vs tap-time failure copy** — a case opened by the OFFER step shows the generic `case_opened` ack (the conversation's handoff ack replaces the flow text, one message); a failure at the TAP shows the specific `size_change_*` copy (the tap handler sends it itself).
+- **Not run against real Shopify** — `edit_order_variant` is exercised only against mocked transports/fakes; the Task 18 owner drill is the first live mutation.

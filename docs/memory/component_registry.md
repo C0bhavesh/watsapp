@@ -989,10 +989,43 @@
 - **Used in:** deps.Container, scripts/smoke_shopify, core (Phase 2+), agents.product_search / agents.recommendations (Phase 4, via the `ProductSource` Protocol).
 - **Notes:** URL uses `settings.shopify_api_version` (2026-07). HTTP 401 → force_refresh + retry once → `ShopifyAuthError`. THROTTLED → `ShopifyThrottled`; errors+null data → `ShopifyGraphQLError`; partial data+errors → returns data. Mutations accept ONLY `AuthorizedOrder` (ADR-004); userErrors raise `ShopifyGraphQLError`. Direct order-by-phone is NOT supported by Shopify — customer→orders fallback used, returns `[]` on access-denied (read_customers scope may be absent). **`search_products(query, limit=5) -> list[Product]` (Phase 4 Task 5):** active, in-stock-eligible product search — queries `status:active` always AND-ed onto the caller's query so a draft/archived product can never surface to a customer; `Product(gid, title, handle, price: Money|None, available, product_type, tags)` (`app/shopify/models.py`). **`_is_safe_product_query(query) -> bool` (module function, security fix added during Task 5's review, not in the original brief):** rejects quotes, colons (field-prefix operators like `status:`/`title:`), `*` wildcards, standalone `AND`/`OR`/`NOT` boolean operators, and unbalanced parentheses before the string is interpolated into the Shopify search-query DSL — an unfiltered LLM-derived query string could otherwise inject Shopify search operators (e.g. `status:draft` to bypass the active-only constraint, or `OR`-inject to widen results); an unsafe/empty query short-circuits to `[]` rather than reaching Shopify at all. **`get_product_image_url(product_gid, variant_gid=None) -> str | None` (Q19 2026-08-15, widened 2026-08-20):** originally fetched only `product(id){featuredImage{url}}`; bug fix 2026-08-20 widened it to resolve the ordered VARIANT's own `image{url}` FIRST (in the SAME GraphQL call as the product query, via a combined `productVariant`+`product` query when `variant_gid` is supplied — no extra round trip), falling back to the product's shared `featuredImage` when the variant has none (Shopify returns a null variant image for a colour sharing the product's default photo — normal, not an error). With `variant_gid=None` (legacy/malformed payload with no `variant_id`) it falls back to the exact original product-only query, byte-identical behaviour. Fully isolated + best-effort (mirrors `get_order_fulfillments`) — any `ShopifyError` / image-less product+variant → `None`; only a public `https` `*.shopify.com` URL is returned (`_is_shopify_image_url`, applies to whichever field wins), so a Shopify hiccup never blocks the confirmation send. **Root cause of the bug this fixed:** the header image previously always came from the product's shared `featuredImage`, so every colour variant of a multi-colour product got the same (often wrong) photo while the template body correctly showed the ordered colour (a genuinely per-line-item field) — see `error_learnings.md` 2026-08-20.
 
+## transit_delay — pure delayed-in-transit rule (chat quality Phase 4, 2026-12-12)
+- **File:** app/core/transit_delay.py
+- **Purpose:** I/O-free rule for "the courier has recorded NO movement for N days", measured from
+  ad2ship's last scan date. No framework/provider/DB imports.
+- **Public API:** `IN_TRANSIT_STATES = frozenset({"in_transit", "picked_up"})`;
+  `ist_today(now: datetime) -> date` (converts to IST = UTC+5:30, then `.date()`);
+  `is_delayed_in_transit(status: str, last_scan_on: date | None, today: date, days: int) -> bool`
+  (False unless status is in-transit AND a scan date exists AND `(today - last_scan_on).days >= days`).
+- **Used in:** `jobs/proactive_shipping.py` (the delayed branch of the sweep). Tests:
+  `backend/tests/core/test_transit_delay.py`.
+- **Notes:** no scan date ⇒ no evidence ⇒ no message (production transit p50 3.4 / p90 6.3 days, so
+  the ship date alone would flag healthy shipments). REVIEW 2026-12-12.
+
+## TransitCandidate / find_transit_candidates (chat quality Phase 4, 2026-12-12)
+- **File:** app/store/base.py (model + Protocol), app/store/memory.py, app/store/postgres.py
+- **Purpose:** enumerate shipped, not-yet-delivered fulfillments the proactive-shipping sweep should
+  re-check on ad2ship. No schema change — every column (`fulfillments.created_at`/`tracking_number`/
+  `shipment_status`/`tracking_checked_at` timestamptz, `orders.cancelled_at`) already exists.
+- **Public API:** `@dataclass(frozen=True) TransitCandidate(fulfillment_gid, order_gid,
+  tracking_number, shipped_at: datetime)`; `TRANSIT_SWEEP_EXCLUDED_STATES = ("delivered","failure",
+  "rto","undelivered","cancelled","out_for_delivery","attempted_delivery")`;
+  `DELAYED_DEDUPE_PREFIX = "fulfillment_delayed_in_transit:"`; `IngestStore.find_transit_candidates(
+  *, shipped_after, shipped_before, checked_before, limit) -> list[TransitCandidate]` — created in
+  `[shipped_after, shipped_before]`, has a tracking number, order not cancelled, `shipment_status`
+  NULL or not excluded, never-checked or checked before `checked_before`, no
+  `pending_delivery_confirmations` row, no `fulfillment_delayed_in_transit:` outbound row; ordered
+  never-checked first (NULLS FIRST), then oldest check, then oldest shipment; capped at `limit`.
+- **Used in:** `jobs/proactive_shipping.py`. Tests: `backend/tests/store/test_transit_candidates.py`
+  (memory always; Postgres contract SKIPS without `TEST_DATABASE_URL`).
+- **Notes:** the OFD exclusion is by STORED `shipment_status` (the sweep writes `out_for_delivery`
+  after messaging), the delayed exclusion is by the outbound-row NOT EXISTS; both guarantee one
+  message per fulfillment per kind. REVIEW 2026-12-12.
+
 ## ad2ship tracking-page parser (RTO-aware delivery status, Task 1)
 - **File:** backend/app/shopify/ad2ship.py
 - **Purpose:** fetch + parse ad2ship's public `/track-order/<awb>` HTML page (stdlib `re` only — NO HTML-parser dependency) to tell a genuine customer delivery apart from an RTO. Consumed by the later delivery sweep job + order-tracking agent (Tasks 2+).
-- **Public API:** `@dataclass(frozen=True) Ad2shipTracking(status, status_label, current_city, current_hub, last_scan, last_scan_remark, last_scan_at, expected_date)` with `.is_delivered_to_customer()` (status == "delivered"), `.is_rto()` (status.startswith("rto")), `.is_terminal()` (delivered / rto* / cancelled); `async fetch_tracking(http: httpx.AsyncClient, awb: str, *, timeout: float = 4.0) -> Ad2shipTracking | None`.
+- **Public API:** `@dataclass(frozen=True) Ad2shipTracking(status, status_label, current_city, current_hub, last_scan, last_scan_remark, last_scan_at, expected_date, last_scan_on: date | None = None)` with `.is_delivered_to_customer()` (status == "delivered"), `.is_rto()` (status.startswith("rto")), `.is_terminal()` (delivered / rto* / cancelled); `async fetch_tracking(http: httpx.AsyncClient, awb: str, *, timeout: float = 4.0) -> Ad2shipTracking | None`. Module-private `_parse_scan_date(raw: str | None) -> date | None` (strptime `"%b %d, %Y"`, else None). **`last_scan_on` (added 2026-12-12, chat quality Phase 4):** the newest history item's date (`<div class="h-date"><strong>Aug 29, 2026</strong>`), the courier's last movement; None when no parseable date. Defaulted LAST so every existing construction stays valid. Feeds the delayed-in-transit rule.
 - **Used in:** (Tasks 2+) delivery sweep job + order-tracking agent — takes `Container.http`.
 - **Notes:** `status` = the `status-badge` CSS class token, lowercased; a page with NO `status-badge` match is treated as "not a track page" → `_parse` returns `None` (covers the malformed page). `fetch_tracking` NEVER raises — returns `None` on httpx error, non-200, no-badge, or any parse exception; on failure logs ONLY `logger.warning("ad2ship fetch failed: type=%s", type(exc).__name__)` (never the awb, URL, or `str(exc)`). GET uses `User-Agent: Mozilla/5.0`, `follow_redirects=False`. Parse hooks: badge class → `status`; badge inner text → `status_label`; FIRST `history-item` block → `last_scan` (`h-status`>`strong`), `last_scan_remark` (`h-remarks`), `last_scan_at` (`h-time` span), and `h-location` inner text split on a trailing `\s*\(([^)]+)\)\s*$` → `current_hub` (before) + `current_city` (parenthesised); `expected_date` = the `.date-box` whose LABEL matches `re.I /(expected|estimated)/` — a "Delivered Date" box does NOT count (so an RTO/delivered page → `expected_date is None`). Tests: `backend/tests/test_ad2ship.py` (6, all green) against the 6 committed fixtures under `backend/tests/agents/fixtures/ad2ship/`.
 
@@ -1130,6 +1163,59 @@
 - **Public API:** `async run_delivery_confirm(c: Container) -> dict[str, Any]` → `{"swept","sent","rto","pending","abandoned","errors"}`; registered as the `delivery_confirm` job (`GET|POST /internal/jobs/delivery_confirm`, CRON_SECRET-authed). Constants `_BATCH_LIMIT = 50`, `_ABANDON_AFTER = timedelta(days=7)`. Module helpers: `async _send(c, row, order) -> bool` (enqueue+inline-send `order_delivered` via `channels.shopify_webhook._enqueue_and_send_fulfillment_notification` with dedupe key `fulfillment_delivered:{fulfillment_gid}` + `body_params=[customer_display_name(order), order.name]`; returns the durable-send bool — on `True` it FIRST `set_delivery_confirmation_state(gid,"sent")` then returns `True`, on `False` (enqueue failed, no durable row) it leaves the row pending so the caller re-swept counts it `errors`); `_log_row_failure(fulfillment_gid, exc) -> None` (PII-free: exception type + last-frame location only, mirrors `shopify_webhook._log_notify_failure`).
 - **Used in:** jobs.router (JOBS registry). Imports `TEMPLATE_NAME_DELIVERED` + `_enqueue_and_send_fulfillment_notification` from `channels.shopify_webhook`, `customer_display_name` from `channels.shopify_orders`, `fetch_tracking` from `shopify.ad2ship` (Task 1), `fulfillment_is_genuinely_delivered` from `core.delivery_outcome` (Task 3).
 - **Notes:** Per due row (`now = datetime.now(UTC)`, iterating `ingest.due_delivery_confirmations(now, 50)`), whole body wrapped in `try/except Exception` so one row's failure never aborts the batch or crashes the sweep (mirrors `reconcile_cancels`; `errors += 1` + PII-free log). Order of checks: (1) `now - row.due_at > _ABANDON_AFTER` → `state="abandoned"`, `abandoned += 1`; (2) `get_mirrored_order(row.order_gid)` None → leave pending, `errors += 1` (mirror miss/race, gid-only log); (3) find the fulfillment by `row.fulfillment_gid` in `order.fulfillments`, its `tracking_number` is the AWB. **(3a) trust our OWN stored state (final-review fix 2026-08-31):** before any fetch, if the mirrored `fulfillment.shipment_status == "rto"` → `state="rto"`, `rto += 1`, NEVER sends (Task 7's agent already wrote it from the reliable ad2ship signal — the leaky Shopify D5 fallback must never re-classify it delivered); if `== "delivered"` → `_send` and on success `sent += 1`, on a failed durable enqueue `errors += 1` (row left pending, retried next run — same as the sibling ad2ship-delivered branch), no re-fetch, no Shopify fallback consulted. Both are terminal so no re-write. Otherwise → **Primary signal = ad2ship** `fetch_tracking(c.http, awb)` (None if no AWB or on any transport/parse failure — never raises): `is_delivered_to_customer()` → `_send` + `set_fulfillment_shipment_status(gid,"delivered", tracking_city/hub, last_scan=remark or last_scan, expected_date, checked_at=now)`, `sent += 1`; `is_rto()` → `state="rto"` + `shipment_status="rto"` (same snapshot), NEVER sends, `rto += 1`. **Fallback (ad2ship None OR non-terminal) = Shopify heuristic:** if ad2ship returned a snapshot it is first passed through `normalized_shipment_status(tracking)` (the shared normalizer) and persisted via `set_fulfillment_shipment_status(gid, normalized, …)` ONLY when that returns non-`None` — the write is SKIPPED for a `None` (a raw badge equal to a terminal token without upstream confirmation, a data anomaly that must not pin the monotonic guard) — so Task 7's agent sees the freshest legitimate state; then `c.shopify.get_order_fulfillments(row.order_gid)` (already swallows `ShopifyError` → `()` internally, so an empty tuple or no gid match = "fallback inconclusive" → leave pending; there is NO ShopifyError branch to catch here) → `fulfillment_is_genuinely_delivered(shopify_f)` (leaky Shopify DELIVERED-is-latest-event rule) True → `_send` + `set_fulfillment_shipment_status(gid,"delivered", checked_at=now)`, `sent += 1`; else `pending += 1` (retried next run). **Kill switch NOT checked here** — `_enqueue_and_send_fulfillment_notification`'s downstream inline send (`send_inline_outbound`) enforces `send_mode`; when `off` the queued `fulfillment_delivered:` row stays `state="queued"` (zero Meta calls) while the confirmation row is still advanced to `sent` (parity with reconcile: the state write proceeds even when the send is suppressed, so a shipment isn't re-swept forever). **Exactly-once:** the confirmation row's `state` moves off `pending` (→ `sent`/`rto`/`abandoned`), so a later sweep's `due_delivery_confirmations` no longer returns it; plus the UNIQUE `fulfillment_delivered:{gid}` dedupe key. Proven by a twice-run test (`swept=0` the second time, exactly one outbound row).
+
+## Proactive-shipping sweep job (order_out_for_delivery / order_delayed_in_transit) — chat quality Phase 4, 2026-12-12
+- **File:** backend/app/jobs/proactive_shipping.py
+- **Purpose:** re-check shipped, not-yet-delivered fulfillments on ad2ship and send, at most once per
+  fulfillment each, `order_out_for_delivery` (courier OFD) and `order_delayed_in_transit` (in transit
+  with no courier scan for N days). Delivered/RTO are recorded and never messaged. Cuts repeated
+  "where is my order" chats.
+- **Public API:** `async run_proactive_shipping(c: Container) -> dict[str, Any]` → `{"checked",
+  "out_for_delivery","delayed","settled","unreadable","errors"}`, or `{"checked": 0, "reason":
+  "proactive_shipping off"}` when the switch is off. Registered as the `proactive_shipping` job
+  (`GET|POST /internal/jobs/proactive_shipping`, CRON_SECRET-authed). Constants `_BATCH_LIMIT = 25`,
+  `_LOOKBACK = 15d`, `_RECHECK_AFTER = 6h`. Helper `async _notify(c, cand, kind, template) -> bool`
+  (re-reads the mirrored order, drops if cancelled/no phone, enqueues+sends via
+  `channels.shopify_webhook._enqueue_and_send_fulfillment_notification(..., send_timeout=
+  SWEEP_SEND_TIMEOUT_SECONDS=4.0)`, dedupe key `{kind}:{fulfillment_gid}`,
+  `body_params=[customer_display_name(order), order.name]`).
+- **Used in:** jobs.router (JOBS registry). Imports `SWEEP_SEND_TIMEOUT_SECONDS`,
+  `TEMPLATE_NAME_OUT_FOR_DELIVERY`, `TEMPLATE_NAME_DELAYED`,
+  `_enqueue_and_send_fulfillment_notification` from `channels.shopify_webhook`;
+  `normalized_shipment_status` from `core.delivery_outcome`; `KIND_OUT_FOR_DELIVERY`/`KIND_DELAYED`
+  from `core.notify_guard`; `is_delayed_in_transit`/`ist_today` from `core.transit_delay`;
+  `fetch_tracking` from `shopify.ad2ship`; `find_transit_candidates`/`TransitCandidate` from
+  `store.base`.
+- **Notes:** OFF unless `controls.proactive_shipping == "on"` (both Meta templates must be approved
+  first — OWNER GATE Task 14/19, pending). Each row fully wrapped in `try/except Exception` →
+  `errors += 1`, never aborts the batch (mirrors delivery_confirm/reconcile). Status normalized +
+  persisted via `set_fulfillment_shipment_status(..., checked_at=now)` so OFD-stored excludes the row
+  next run; the delayed outbound row excludes it too — one message per fulfillment per kind. Sends go
+  through the outbox, so `send_mode` + the allowlist + the drain/inline stale guard all apply
+  unchanged; the LLM never reaches here (deterministic sweep). Never touches Shopify state. Tests:
+  `backend/tests/test_proactive_shipping_job.py`. REVIEW 2026-12-12.
+
+## Proactive-shipping controls + out-for-delivery webhook trigger — chat quality Phase 4, 2026-12-12
+- **Files:** backend/app/admin/controls.py, backend/app/channels/shopify_webhook.py,
+  backend/app/jobs/outbox_drain.py, backend/app/admin/router.py, backend/app/admin/static/*
+- **Purpose:** the owner switch + the webhook-side OFD trigger backing the sweep above.
+- **Public API:** `AdminControls.proactive_shipping: Literal["off","on"] = "off"` (in `_STR_KEYS`),
+  `AdminControls.delayed_transit_days: int = Field(default=3, ge=2, le=10)` (in `_INT_KEYS`); panel
+  fields `c-proactive`/`c-delayed-days` (index.html + admin.js load/save). In `shopify_webhook.py`:
+  `TEMPLATE_NAME_OUT_FOR_DELIVERY = "order_out_for_delivery"`, `TEMPLATE_NAME_DELAYED =
+  "order_delayed_in_transit"`; `async _proactive_enabled(c) -> bool` (reads the raw
+  `proactive_shipping` key so channels/ stays admin-free, any read error ⇒ off);
+  `_enqueue_and_send_fulfillment_notification` gained `send_inline: bool = True` (False ⇒ queue only,
+  the drain sends). `_notify_fulfillment_events` now also detects `shipment_status ==
+  "out_for_delivery"` and — ONLY when the order is not cancelled AND `_proactive_enabled` — queues
+  `fulfillment_out_for_delivery:{fulfillment.gid}` with `send_inline=False` (the shipped send keeps
+  the webhook's single inline-send budget; the drain's stale guard re-checks the order). The drain's
+  `_FULFILLMENT_DEDUPE_PREFIXES` now also accepts `fulfillment_out_for_delivery:` /
+  `fulfillment_delayed_in_transit:`. `admin/router.py::_TEMPLATE_MESSAGE_TEMPLATES` renders both new
+  templates (positional `{0}` name, `{1}` order) for the admin thread view.
+- **Notes:** customer copy is emoji-free, en only, UTILITY. Ships OFF (`proactive_shipping=off`
+  default + templates not yet approved), so no code path can send either template until the owner
+  switches it on. REVIEW 2026-12-12.
 
 ## Deterministic button-tap dispatch (confirm/cancel mutation core) — Phase 5
 - **File:** backend/app/core/order_actions.py

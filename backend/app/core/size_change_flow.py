@@ -135,6 +135,13 @@ async def evaluate_size_change(
             old=decision.old_size,
             new=size_of_variant(target) or facts.size,
         )
+        # encode_size_payload raises ValueError if a gid holds the reserved '|' or the id exceeds
+        # 256 chars. It is NOT caught here: it propagates out of this offer step (called inside
+        # _agent_reply) and is caught by core/conversation.py's agent-dispatch wrapper, which
+        # degrades the turn to the generic error_fallback reply -- never a crash or a half-built
+        # offer. (send_buttons also raises ValueError, but only for >3 buttons or an over-long
+        # title; this offer always passes exactly 2 fixed, short-title buttons, so that guard
+        # cannot fire on the size-change path.)
         buttons = (
             (
                 encode_size_payload(order.gid, line.gid, line.variant_gid, target.gid),

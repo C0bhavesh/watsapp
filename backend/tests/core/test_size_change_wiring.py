@@ -11,6 +11,7 @@ from app.agents.exchange import run as exchange_run
 from app.channels.copy import copy_for
 from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
+from app.core import size_change_flow as scf
 from app.core.size_change import SizeChangeFacts, encode_size_payload
 from app.shopify.models import LineItem, Money, Order, ProductVariantInfo
 from tests.agents.test_exchange import _CapturingProvider, _FakeExchangeStore
@@ -134,6 +135,23 @@ async def test_fulfilled_order_is_too_late_no_case(
     assert h.sent == [copy_for("size_change_too_late", "en")]
     cid = await h.conversation_id()
     assert await h.c.cases.get_open(cid) is None
+
+
+async def test_encode_payload_valueerror_degrades_to_the_generic_fallback(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
+) -> None:
+    # A ValueError while building the Confirm button (a gid with the reserved '|', or an over-long
+    # id) must NOT crash the turn or send a half-built offer: it propagates out of the offer step
+    # and the conversation agent-dispatch wrapper degrades to the generic error_fallback reply.
+    await _arm(h, monkeypatch, _order())
+
+    def _boom(*a: object, **k: object) -> str:
+        raise ValueError("gid holds the reserved '|' separator")
+
+    monkeypatch.setattr(scf, "encode_size_payload", _boom)
+    await conv.run_turn(h.c, event("Size m karnii haii", "wamid.verr"))
+    assert buttons == []
+    assert h.sent == [copy_for("error_fallback", "en")]
 
 
 async def test_shadow_mode_sends_nothing_but_persists_the_offer(

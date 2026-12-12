@@ -71,6 +71,26 @@
   `max()` of the raw ISO-8601 strings — string compare is correct for same-format UTC `...Z` stamps.
   Mirrors `delivery_estimate.py`'s pure-function discipline.
 
+## ResilientProvider — retry-then-backup LLM wrapper (chat quality Phase 1, 2026-12-09)
+- **File:** backend/app/providers/resilient.py
+- **Purpose:** every agent and the intent router catch `ProviderError` themselves, so a retry must live
+  inside the provider object they call. One `complete` call tries the primary model, the primary once
+  more, then the owner's backup model, all inside the CALLER's timeout (20 s agent / 10 s router).
+- **Public API:** `ResilientProvider(inner: LLMProvider, backup_model: str | None, *, sleep, clock)`
+  with `async complete(model, messages, api_key, timeout, *, extra_params=None) -> CompletionResult`,
+  `async describe_image(...)` (pass-through, no retry) and `.exhausted: int` (count of `complete` calls
+  where every attempt failed). Module: `select_backup_model(primary, configured) -> str | None` (usable
+  only if it shares the primary's LiteLLM prefix, e.g. `vertex_ai/`; blank/identical/cross-provider →
+  None), `attempt_models(primary, backup) -> tuple[str, ...]`, `RETRY_DELAY_SECONDS = 0.5`,
+  `MIN_ATTEMPT_SECONDS = 2.0`.
+- **Used in:** `core/conversation.py` (`_answer_batch` wraps the provider once per batch with
+  `controls.llm_backup_model or None`; when `.exhausted` it records `turn_fallback`/`llm_unavailable`
+  and opens no handoff case). Tests: `backend/tests/providers/`.
+- **Notes:** AUTH error stops at once (backup shares the credentials); NOT_FOUND/TIMEOUT skip the
+  same-model retry; logs carry attempt number, model id and error kind only. Backup model is the plain
+  (non-secret) `app_config` key `llm_backup_model` (`AdminControls.llm_backup_model: str`, max 128,
+  validated `provider/model` or empty; panel input `c-backup-model`). Blank = backup step skipped.
+
 ## notify_guard — pure resend + stale-notification rules (chat quality Phase 3, 2026-12-09)
 - **File:** app/core/notify_guard.py
 - **Purpose:** table-driven, I/O-free rules deciding (a) whether a timed-out fulfillment

@@ -126,6 +126,14 @@ def size_of_variant(variant: ProductVariantInfo) -> str | None:
     return entry[1] if entry is not None else None
 
 
+def other_option_values(variant: ProductVariantInfo) -> tuple[str, ...]:
+    """The variant's option values EXCEPT the size option, in original case (e.g. the colour),
+    so the offer text can name what stays fixed (a Black / L line becomes "Kurta (Black)")."""
+    entry = _size_entry(variant)
+    size_name = _clean(entry[0]) if entry is not None else None
+    return tuple(value for name, value in variant.selected_options if _clean(name) != size_name)
+
+
 def variant_in_stock(variant: ProductVariantInfo) -> bool:
     """The only availability gate: the merchant has not disabled this variant."""
     return variant.available_for_sale

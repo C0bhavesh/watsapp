@@ -109,7 +109,7 @@ async def test_run_on_provider_error_returns_safe_fallback() -> None:
     provider = _FixedProvider(raises=ProviderError("service unavailable", "TIMEOUT"))
     knowledge: dict[str, str] = {"faq": "[]", "business": "{}"}
     result = await run(_context(provider, "what is your return policy", knowledge))
-    assert "team" in result.text
+    assert "Something went wrong" in result.text
 
 
 async def test_run_fallback_uses_the_context_language() -> None:

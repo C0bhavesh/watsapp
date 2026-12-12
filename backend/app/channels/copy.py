@@ -33,22 +33,10 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "gu": "તમારી વિનંતી મુજબ તમારો ઓર્ડર કેન્સલ કરવામાં આવ્યો છે.",
     },
     "error_fallback": {
-        "en": (
-            "Something went wrong on our end. Please try again shortly, "
-            "or we will connect you to our team."
-        ),
-        "hi": (
-            "हमारी ओर से कुछ गड़बड़ी हुई है। कृपया थोड़ी देर बाद पुनः प्रयास करें, "
-            "या हम आपको हमारी टीम से जोड़ देंगे।"
-        ),
-        "hinglish": (
-            "Kuch gadbad ho gayi hai hamari taraf se. Thodi der baad try karein, "
-            "ya hum aapko team se connect kar denge."
-        ),
-        "gu": (
-            "અમારી તરફથી કંઈક ગડબડ થઈ છે. કૃપા કરીને થોડી વાર પછી ફરી પ્રયાસ કરો, "
-            "અથવા અમે તમને અમારી ટીમ સાથે જોડીશું."
-        ),
+        "en": "Something went wrong on our end. Please try again shortly.",
+        "hi": "हमारी ओर से कुछ गड़बड़ी हुई है। कृपया थोड़ी देर बाद पुनः प्रयास करें।",
+        "hinglish": "Kuch gadbad ho gayi hai hamari taraf se. Thodi der baad try karein.",
+        "gu": "અમારી તરફથી કંઈક ગડબડ થઈ છે. કૃપા કરીને થોડી વાર પછી ફરી પ્રયાસ કરો.",
     },
     "case_opened": {
         "en": (

@@ -544,7 +544,7 @@ async def test_post_text_event_without_llm_configured_sends_safe_fallback(
     assert resp.status_code == 200
     assert resp.json()["processed"] == 1
     assert sent["to"] == "919999999999"
-    assert "team" in sent["body"]
+    assert "Something went wrong" in sent["body"]
 
 
 async def test_post_text_event_fallback_uses_the_configured_default_language(
@@ -1335,7 +1335,7 @@ async def test_post_text_event_empty_agent_reply_falls_back_to_safe_copy(
 
     assert resp.status_code == 200
     assert sent["body"]
-    assert "team" in sent["body"]  # the fixed error_fallback copy, never a blank message
+    assert "Something went wrong" in sent["body"]  # the fixed error_fallback copy, never blank
 
 
 async def test_post_text_event_agent_crash_still_sends_the_fallback_copy(
@@ -1384,7 +1384,7 @@ async def test_post_text_event_agent_crash_still_sends_the_fallback_copy(
         resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
     assert resp.status_code == 200
-    assert "team" in str(sent.get("body", ""))  # the fixed error_fallback copy went out
+    assert "Something went wrong" in str(sent.get("body", ""))  # the fixed error_fallback went out
     assert "KeyError" in caplog.text
     conversation_id = await c.conversations.get_or_create("+919999999999")
     messages = await c.conversations.recent_messages(conversation_id, 10)

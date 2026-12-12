@@ -70,7 +70,8 @@ ORDER_FIELDS = (
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
     # (order_tracking) shows every item with no further cap, by design (owner's explicit
     # choice: show all, don't summarize/truncate a customer's own order).
-    "lineItems(first: 50) { edges { node { title quantity variant { title } sku "
+    "lineItems(first: 50) { edges { node { id title quantity "
+    "variant { id title product { id } } sku "
     "originalUnitPriceSet { shopMoney { amount currencyCode } } } } }"
 )
 
@@ -116,6 +117,9 @@ def _line_items_from_node(node: dict[str, Any]) -> tuple[LineItem, ...]:
                     else None
                 ),
                 sku=item_node.get("sku"),
+                gid=item_node.get("id"),
+                variant_gid=variant.get("id"),
+                product_gid=(variant.get("product") or {}).get("id"),
             )
         )
     return tuple(items)

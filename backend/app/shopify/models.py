@@ -16,6 +16,12 @@ class LineItem:
     variant_title: str | None
     price: Money | None
     sku: str | None = None
+    # Shopify unique ids, appended with None defaults so the webhook/mirror parsers and every
+    # existing LineItem(...) construction keep working. Populated only on the live GraphQL order
+    # read; the pre-dispatch size-change flow identifies the line and its variant by these gids.
+    gid: str | None = None
+    variant_gid: str | None = None
+    product_gid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -219,3 +225,21 @@ class Product:
     available: bool
     product_type: str | None
     tags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProductVariantInfo:
+    """One sellable variant of a product, read live for the pre-dispatch size change.
+
+    The Thetavas catalog does not track stock in Shopify (every variant is `tracked = false`,
+    `inventoryPolicy = DENY`, quantity 0 or negative), so there is no stock quantity to read
+    (owner decision 2026-12-12): the only availability gate is `available_for_sale` -- a
+    merchant-disabled variant is never offered. `price` is the Money amount string in the shop
+    currency (no currency field; INR); `selected_options` is each (option name, value) pair.
+    """
+
+    gid: str
+    title: str
+    price: str
+    selected_options: tuple[tuple[str, str], ...]
+    available_for_sale: bool

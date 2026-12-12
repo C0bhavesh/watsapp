@@ -1084,3 +1084,27 @@ async def test_get_product_image_url_rejects_over_length(settings, master_key) -
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
     assert await client.get_product_image_url("gid://shopify/Product/1") is None
+
+
+def test_line_items_carry_line_variant_and_product_gids() -> None:
+    from app.shopify.client import _line_items_from_node
+
+    node = {"lineItems": {"edges": [{"node": {
+        "id": "gid://shopify/LineItem/11", "title": "Kurta", "quantity": 1,
+        "variant": {"id": "gid://shopify/ProductVariant/21", "title": "M",
+                    "product": {"id": "gid://shopify/Product/31"}},
+        "sku": "K-M",
+        "originalUnitPriceSet": {"shopMoney": {"amount": "1099.00", "currencyCode": "INR"}},
+    }}]}}
+    (item,) = _line_items_from_node(node)
+    assert item.gid == "gid://shopify/LineItem/11"
+    assert item.variant_gid == "gid://shopify/ProductVariant/21"
+    assert item.product_gid == "gid://shopify/Product/31"
+
+
+def test_line_item_without_a_variant_leaves_ids_none() -> None:
+    from app.shopify.client import _line_items_from_node
+
+    node = {"lineItems": {"edges": [{"node": {"title": "Gift", "quantity": 1, "variant": None}}]}}
+    (item,) = _line_items_from_node(node)
+    assert item.gid is None and item.variant_gid is None and item.product_gid is None

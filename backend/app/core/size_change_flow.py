@@ -21,6 +21,7 @@ from app.core.size_change import (
     SizeChangeReason,
     decide_size_change,
     disposition_for,
+    encode_keep_payload,
     encode_size_payload,
     live_lines,
     other_option_values,
@@ -33,8 +34,6 @@ if TYPE_CHECKING:
     from app.store.base import IngestStore
 
 logger = logging.getLogger("app.core.size_change_flow")
-
-_KEEP_PREFIX = "order:size:keep:"
 
 
 @dataclass(frozen=True)
@@ -141,7 +140,7 @@ async def evaluate_size_change(
                 encode_size_payload(order.gid, line.gid, line.variant_gid, target.gid),
                 copy_for("size_change_confirm_title", language),
             ),
-            (f"{_KEEP_PREFIX}{order.gid}", copy_for("size_change_keep_title", language)),
+            (encode_keep_payload(order.gid), copy_for("size_change_keep_title", language)),
         )
         return SizeOutcome(text=text, buttons=buttons)
     if disposition == "too_late":

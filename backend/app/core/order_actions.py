@@ -30,6 +30,7 @@ from app.core.size_change import (
     SIZE_CHANGED_TAG,
     SizeChangeDecision,
     decide_size_change,
+    decode_keep_payload,
     decode_size_payload,
     disposition_for,
     live_lines,
@@ -59,10 +60,6 @@ _MUTATION_AUDIT_ACTION: dict[str, str] = {
     "cancel_confirm": "cancel_requested",
     "size_confirm": SIZE_CHANGE_ACTION,
 }
-
-# The Keep button id prefix for a size-change offer (no mutation, just acknowledges).
-_SIZE_KEEP_PREFIX = "order:size:keep:"
-
 
 def _shopify_error_detail(exc: ShopifyError) -> str | None:
     """A secret-free audit detail: a GraphQL error's structured messages/codes, else None.
@@ -98,9 +95,9 @@ def _parse_payload(payload: str) -> tuple[str, str] | None:
     size_payload = decode_size_payload(payload)
     if size_payload is not None:
         return ("size_confirm", size_payload.order_gid)
-    if payload.startswith(_SIZE_KEEP_PREFIX):
-        gid = payload[len(_SIZE_KEEP_PREFIX):]
-        return ("size_keep", gid) if gid.startswith("gid://") else None
+    keep_gid = decode_keep_payload(payload)
+    if keep_gid is not None:
+        return ("size_keep", keep_gid)
     for prefix, action in (
         ("order:cancel:confirm:", "cancel_confirm"),
         ("order:cancel:abort:", "cancel_abort"),
@@ -179,8 +176,7 @@ async def dispatch_button(c: Container, event: Event) -> None:
         elif action == "size_confirm":
             await _handle_size_confirm(c, cfg, event, auth, controls, lang, gid)
         elif action == "size_keep":
-            # No mutation: the customer kept the order as it is.
-            await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_kept", lang))
+            await _handle_size_keep(c, cfg, event, auth, lang)
         else:  # cancel_abort
             await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_kept", lang))
     except ShopifyError as exc:
@@ -467,6 +463,18 @@ async def _record_size_change_committed(
     except Exception:
         logger.warning("size-change tap: post-commit 'ok' audit write failed (edit stands)")
     await _add_tags_best_effort(c, auth, [SIZE_CHANGED_TAG])
+
+
+async def _handle_size_keep(
+    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder, lang: str,
+) -> None:
+    """A Keep tap: no mutation. If the order already carries the size-changed tag (the swap was
+    already applied, e.g. a Confirm landed first), say so rather than the misleading 'your order
+    stays exactly as it is'."""
+    if _has_any_tag(auth.order.tags, [SIZE_CHANGED_TAG]):
+        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        return
+    await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_kept", lang))
 
 
 async def _size_change_case(

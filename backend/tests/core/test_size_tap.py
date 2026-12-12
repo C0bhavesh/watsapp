@@ -481,6 +481,18 @@ async def test_keep_tap(master_key: str, sends, handovers) -> None:
     assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
 
 
+async def test_keep_tap_after_tag_present_says_already_changed(
+    master_key: str, sends, handovers
+) -> None:
+    # The change already landed (order carries the size-changed tag); a Keep tap must not claim
+    # "your order stays exactly as it is" -- it says the size was already changed.
+    shopify = SizeShopify(_size_order(tags=("size-changed",)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(KEEP))
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
+
+
 async def test_confirm_payload_for_a_different_order_resolves_to_not_found(
     master_key: str, sends, handovers
 ) -> None:

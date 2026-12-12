@@ -55,6 +55,9 @@ _DISPOSITIONS: dict[SizeChangeReason, Disposition] = {
 }
 
 _PAYLOAD_PREFIX = "order:size:confirm:"
+# The Keep button id prefix for a size-change offer (no mutation, just acknowledges). Defined once
+# here so the offer builder (size_change_flow) and the tap parser (order_actions) share it.
+_KEEP_PREFIX = "order:size:keep:"
 # WhatsApp interactive button reply ids are capped at 256 characters.
 _MAX_PAYLOAD_LEN = 256
 
@@ -240,3 +243,16 @@ def decode_size_payload(payload: str) -> SizePayload | None:
     if len(parts) != 4 or not all(part.startswith("gid://") for part in parts):
         return None
     return SizePayload(parts[0], parts[1], parts[2], parts[3])
+
+
+def encode_keep_payload(order_gid: str) -> str:
+    """The Keep button id for a size-change offer (no mutation, just acknowledges keeping it)."""
+    return f"{_KEEP_PREFIX}{order_gid}"
+
+
+def decode_keep_payload(payload: str) -> str | None:
+    """The order gid from a Keep button id, or None if it is not a well-formed Keep payload."""
+    if not payload.startswith(_KEEP_PREFIX):
+        return None
+    gid = payload[len(_KEEP_PREFIX):]
+    return gid if gid.startswith("gid://") else None

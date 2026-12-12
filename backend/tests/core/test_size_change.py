@@ -4,8 +4,10 @@ from app.core.size_change import (
     SIZE_CHANGE_ACTION,
     SIZE_CHANGED_TAG,
     decide_size_change,
+    decode_keep_payload,
     decode_size_payload,
     disposition_for,
+    encode_keep_payload,
     encode_size_payload,
     live_lines,
     normalize_size,
@@ -158,6 +160,16 @@ def test_dispositions() -> None:
     for r in ("already_changed", "line_unknown", "no_size_option", "size_unavailable",
               "price_differs"):
         assert disposition_for(r) == "case"
+
+
+def test_keep_payload_round_trips_and_rejects_foreign_ids() -> None:
+    gid = "gid://shopify/Order/42"
+    payload = encode_keep_payload(gid)
+    assert payload == "order:size:keep:gid://shopify/Order/42"
+    assert decode_keep_payload(payload) == gid
+    # Not a Keep payload / malformed gid -> None.
+    assert decode_keep_payload("order:size:confirm:x") is None
+    assert decode_keep_payload("order:size:keep:not-a-gid") is None
 
 
 def test_live_lines_skips_zero_quantity_lines_and_keeps_order() -> None:

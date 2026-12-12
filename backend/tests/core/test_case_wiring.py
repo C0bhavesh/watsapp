@@ -281,7 +281,7 @@ async def test_owner_alert_is_not_sent_twice_for_an_already_claimed_case(
 ) -> None:
     case = await _open_case(h)
     assert len(ops) == 1
-    await conv._alert_owner(h.c, await _wa_cfg(h), OWNER, case)
+    await conv.alert_owner(h.c, await _wa_cfg(h), OWNER, case)
     assert len(ops) == 1
 
 

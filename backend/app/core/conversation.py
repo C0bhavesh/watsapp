@@ -826,9 +826,9 @@ async def _deliver(
             if intake_step is not None and intake_step.action == "hand_over"
             else None
         )
-        await _alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case, alert_text)
+        await alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case, alert_text)
     elif fell_back:
-        await _send_owner_text(
+        await send_owner_text(
             c, wa_cfg, controls.owner_alert_number, fallback_alert_text(case_phone)
         )
     return True
@@ -1162,7 +1162,7 @@ async def _continue_intake(
     return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
-async def _alert_owner(
+async def alert_owner(
     c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase,
     text: str | None = None,
 ) -> None:
@@ -1190,7 +1190,7 @@ async def _alert_owner(
     if not claimed:
         return
     alert_text = open_alert_text(case) if text is None else text
-    if await _send_owner_text(c, wa_cfg, owner_number, alert_text):
+    if await send_owner_text(c, wa_cfg, owner_number, alert_text):
         return
     try:
         await c.cases.release_notification(case.id, "alert")
@@ -1200,7 +1200,7 @@ async def _alert_owner(
         )
 
 
-async def _send_owner_text(
+async def send_owner_text(
     c: Container, wa_cfg: WhatsAppConfig, owner_number: str, text: str
 ) -> bool:
     """Send one owner ops alert through the approved ``ops_alert_v2`` template (deliverable

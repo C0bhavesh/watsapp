@@ -153,7 +153,7 @@ async def test_deliver_with_a_quiet_decision_returns_true_without_sending(h: Har
     assert [m for m in thread if m.role == "assistant"] == []
 
 
-# --- _alert_owner text override -----------------------------------------------------------------
+# --- alert_owner text override -----------------------------------------------------------------
 
 
 async def _fresh_case(h: Harness) -> SupportCase:
@@ -164,13 +164,13 @@ async def _fresh_case(h: Harness) -> SupportCase:
 
 async def test_alert_owner_sends_the_override_text_when_given(h: Harness) -> None:
     case = await _fresh_case(h)
-    await conv._alert_owner(h.c, await _wa_cfg(h), OWNER, case, text="custom intake summary")
+    await conv.alert_owner(h.c, await _wa_cfg(h), OWNER, case, text="custom intake summary")
     assert h.ops_alerts == [(OWNER, "custom intake summary")]
 
 
 async def test_alert_owner_falls_back_to_open_alert_text_without_override(h: Harness) -> None:
     case = await _fresh_case(h)
-    await conv._alert_owner(h.c, await _wa_cfg(h), OWNER, case)
+    await conv.alert_owner(h.c, await _wa_cfg(h), OWNER, case)
     assert len(h.ops_alerts) == 1
     assert h.ops_alerts[0][0] == OWNER
     assert h.ops_alerts[0][1] == conv.open_alert_text(case)

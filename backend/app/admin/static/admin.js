@@ -317,6 +317,8 @@ async function loadControls() {
   el("c-base-url").value = c.public_base_url;
   el("c-owner-alert").value = c.owner_alert_number;
   el("c-backup-model").value = c.llm_backup_model;
+  el("c-proactive").value = c.proactive_shipping;
+  el("c-delayed-days").value = c.delayed_transit_days;
   el("c-rv-order").checked = c.reveal_fields.includes("order_number");
   el("c-rv-email").checked = c.reveal_fields.includes("email");
   el("c-rv-status").checked = c.reveal_fields.includes("status");
@@ -351,6 +353,8 @@ el("c-save").addEventListener("click", async () => {
     public_base_url: el("c-base-url").value.trim(),
     owner_alert_number: el("c-owner-alert").value.trim(),
     llm_backup_model: el("c-backup-model").value.trim(),
+    proactive_shipping: el("c-proactive").value,
+    delayed_transit_days: parseInt(el("c-delayed-days").value, 10),
   };
   try {
     await api("PUT", "/admin/controls", body);

@@ -69,7 +69,12 @@ logger = logging.getLogger("app.jobs.outbox_drain")
 # successful send advances order_mappings.status -- see the dedupe-family gate in
 # send_one_outbound. Fulfillment notifications (Task 3) share none of that state machine.
 _ORDER_CONFIRMATION_DEDUPE_PREFIXES = ("order_created:", "order_reminder:")
-_FULFILLMENT_DEDUPE_PREFIXES = ("fulfillment_shipped:", "fulfillment_delivered:")
+_FULFILLMENT_DEDUPE_PREFIXES = (
+    "fulfillment_shipped:",
+    "fulfillment_delivered:",
+    "fulfillment_out_for_delivery:",
+    "fulfillment_delayed_in_transit:",
+)
 # Admin-initiated template resends (Task 2 of the admin emoji/template-picker feature) share the
 # fulfillment family's "opaque validity check only" posture -- an admin resend must never touch
 # order_mappings.status, only the order-confirmation family does that (see the dedupe-family gate

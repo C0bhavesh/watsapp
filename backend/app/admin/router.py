@@ -710,6 +710,15 @@ _TEMPLATE_MESSAGE_TEMPLATES: dict[str, str] = {
         "Hi {customer_name}, your order {order_id} for {product_name} ({product_color}, "
         "{product_size}) — {product_amount} has been received."
     ),
+    "order_out_for_delivery": (
+        "Hi {0}, your Thetavas order {1} is out for delivery today. Please keep your phone "
+        "reachable so the courier can contact you."
+    ),
+    "order_delayed_in_transit": (
+        "Hi {0}, your Thetavas order {1} is taking a little longer than usual to reach you. It "
+        "is still on its way with the courier, and we are keeping track of it. If you have any "
+        "questions, just reply to this message."
+    ),
 }
 
 

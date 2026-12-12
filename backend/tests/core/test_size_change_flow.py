@@ -205,7 +205,7 @@ async def test_variants_read_failure_opens_a_case() -> None:
 
 async def test_prior_edit_lookup_failure_fails_closed() -> None:
     class _BoomIngest(InMemoryIngestStore):
-        async def find_order_actions_by_wa_ids(self, wa_ids, limit=100):
+        async def find_order_actions_by_order_gid(self, order_gid, action, limit=100):
             raise RuntimeError("db down")
 
     outcome, _ = await _eval(_order(), ingest=_BoomIngest())
@@ -223,7 +223,32 @@ async def test_hinglish_copy() -> None:
 async def test_prior_size_edit_helper_matches_started_and_ok_only() -> None:
     ingest = InMemoryIngestStore()
     await ingest.record_order_action(GID, "size_change_requested", WA_ID, "w1", "started", None)
-    assert await prior_size_edit(ingest, WA_ID, GID) is True
+    assert await prior_size_edit(ingest, GID) is True
     other = InMemoryIngestStore()
     await other.record_order_action(GID, "confirm", WA_ID, "w1", "ok", None)
-    assert await prior_size_edit(other, WA_ID, GID) is False
+    assert await prior_size_edit(other, GID) is False
+
+
+async def test_prior_size_edit_sees_a_row_written_by_a_different_actor() -> None:
+    # The buyer taps from one phone; the started row was written under the shipping phone (a
+    # different actor). Keyed on the order (not the tapper's wa_ids), the guard must still fire.
+    ingest = InMemoryIngestStore()
+    await ingest.record_order_action(
+        GID, "size_change_requested", "+919888888888", "w1", "started", None
+    )
+    assert await prior_size_edit(ingest, GID) is True
+
+
+async def test_prior_size_edit_ignores_an_error_row() -> None:
+    # A failed (error) attempt must NOT block a genuine retry: only started/ok count.
+    ingest = InMemoryIngestStore()
+    await ingest.record_order_action(GID, "size_change_requested", WA_ID, "w1", "error", None)
+    assert await prior_size_edit(ingest, GID) is False
+
+
+async def test_prior_size_edit_ignores_other_orders() -> None:
+    ingest = InMemoryIngestStore()
+    await ingest.record_order_action(
+        "gid://shopify/Order/999", "size_change_requested", WA_ID, "w1", "started", None
+    )
+    assert await prior_size_edit(ingest, GID) is False

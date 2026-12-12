@@ -603,6 +603,23 @@ class InMemoryIngestStore:
             for row in matches[-limit:]
         ]
 
+    async def find_order_actions_by_order_gid(
+        self, order_gid: str, action: str, limit: int = 100
+    ) -> list[OrderActionEntry]:
+        matches = [
+            row for row in self.order_actions
+            if row.get("order_gid") == order_gid and row.get("action") == action
+        ]
+        return [
+            OrderActionEntry(
+                order_gid=str(row["order_gid"]),
+                action=str(row["action"]),
+                result=str(row["result"]),
+                created_at=row.get("created_at"),
+            )
+            for row in matches[-limit:]
+        ]
+
     async def distinct_outbound_phones(
         self, limit: int = 100, *, before: str | None = None, phone_like: str | None = None
     ) -> list[tuple[str, str | None]]:

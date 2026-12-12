@@ -51,27 +51,22 @@ class _Shopify(Protocol):
     async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]: ...
 
 
-async def prior_size_edit(ingest: "IngestStore", wa_id: str, order_gid: str) -> bool:
+async def prior_size_edit(ingest: "IngestStore", order_gid: str) -> bool:
     """True when a size change was already started/committed for this order (one edit per order).
 
-    Reads ``order_actions`` under every id form it may have been written with (raw and E.164). A
-    store failure returns True -- fail closed: never offer/commit a second edit when the audit
-    trail cannot be read.
+    Keyed on the ORDER + action across EVERY actor (not the tapper's wa_ids): a second authorised
+    phone (buyer vs shipping) or a high-activity number's 100-row actor window could otherwise miss
+    the started/ok row and wrongly allow a second edit. A store failure returns True -- fail closed:
+    never offer/commit a second edit when the audit trail cannot be read.
     """
-    candidates = list({wa_id, wa_id.lstrip("+"), "+" + wa_id.lstrip("+")})
     try:
-        actions = await ingest.find_order_actions_by_wa_ids(candidates)
+        actions = await ingest.find_order_actions_by_order_gid(order_gid, SIZE_CHANGE_ACTION)
     except Exception as exc:
         logger.warning(
             "size-change prior-edit lookup failed type=%s (failing closed)", type(exc).__name__
         )
         return True
-    return any(
-        entry.order_gid == order_gid
-        and entry.action == SIZE_CHANGE_ACTION
-        and entry.result in {"started", "ok"}
-        for entry in actions
-    )
+    return any(entry.result in {"started", "ok"} for entry in actions)
 
 
 def _product_label(title: str, old_variant: ProductVariantInfo | None) -> str:
@@ -125,7 +120,7 @@ async def evaluate_size_change(
         logger.warning("size-change variants read failed type=%s", type(exc).__name__)
         return SizeOutcome(copy_for("size_change_failed", language), handoff=True)
 
-    prior = await prior_size_edit(ingest, wa_id, order.gid)
+    prior = await prior_size_edit(ingest, order.gid)
     decision = decide_size_change(order, line, facts.size, variants, prior)
     disposition = disposition_for(decision.reason)
 

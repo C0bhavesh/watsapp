@@ -343,6 +343,42 @@ async def test_find_order_actions_by_wa_ids_no_actor_never_matches() -> None:
     assert rows == []
 
 
+# --- IngestStore.find_order_actions_by_order_gid (by order + action, across actors) ---
+
+async def test_find_order_actions_by_order_gid_spans_actors_and_filters_action() -> None:
+    store = InMemoryIngestStore()
+    # Same order, same action, two DIFFERENT actors (buyer vs shipping phone).
+    await store.record_order_action(
+        "gid://shopify/Order/1", "size_change_requested", "919664290413", "m1", "started", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/1", "size_change_requested", "911111111111", "m2", "ok", None
+    )
+    # Noise that must NOT be returned: a different action on the same order, and the same action
+    # on a different order.
+    await store.record_order_action(
+        "gid://shopify/Order/1", "confirm", "919664290413", "m3", "ok", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/2", "size_change_requested", "919664290413", "m4", "started", None
+    )
+
+    rows = await store.find_order_actions_by_order_gid(
+        "gid://shopify/Order/1", "size_change_requested"
+    )
+
+    assert {r.result for r in rows} == {"started", "ok"}
+    assert all(r.order_gid == "gid://shopify/Order/1" for r in rows)
+    assert all(r.action == "size_change_requested" for r in rows)
+    assert len(rows) == 2
+
+
+async def test_find_order_actions_by_order_gid_unknown_order_is_empty() -> None:
+    store = InMemoryIngestStore()
+    rows = await store.find_order_actions_by_order_gid("gid://shopify/Order/404", "confirm")
+    assert rows == []
+
+
 # --- IngestStore.distinct_outbound_phones / distinct_order_action_wa_ids ---
 
 async def test_distinct_outbound_phones_dedupes() -> None:

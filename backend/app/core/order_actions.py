@@ -344,7 +344,7 @@ async def _handle_size_confirm(
         return
     target = next((v for v in variants if v.gid == payload.new_variant_gid), None)
     requested_size = size_of_variant(target) if target is not None else None
-    prior = await prior_size_edit(c.ingest, event.wa_id, gid)
+    prior = await prior_size_edit(c.ingest, gid)
     decision = (
         decide_size_change(order, line, requested_size, variants, prior)
         if requested_size is not None

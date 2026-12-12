@@ -252,6 +252,24 @@ async def test_find_order_actions_by_wa_ids_dual_key_pg(pool: LazyPool) -> None:
     assert any(r.order_gid == gid for r in rows)
 
 
+async def test_find_order_actions_by_order_gid_spans_actors_pg(pool: LazyPool) -> None:
+    store = PostgresIngestStore(pool)
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    actor_a = f"91{uuid.uuid4().int % 10**10:010d}"
+    actor_b = f"91{uuid.uuid4().int % 10**10:010d}"
+    await store.record_order_action(
+        gid, "size_change_requested", actor_a, "wamid.a", "started", None
+    )
+    await store.record_order_action(gid, "size_change_requested", actor_b, "wamid.b", "ok", None)
+    # Noise: a different action on this order must not come back.
+    await store.record_order_action(gid, "confirm", actor_a, "wamid.c", "ok", None)
+
+    rows = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
+
+    assert {r.result for r in rows} == {"started", "ok"}
+    assert all(r.action == "size_change_requested" and r.order_gid == gid for r in rows)
+
+
 async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
     # Two phones enqueued oldest-first; the newer one must lead (MAX(created_at) DESC), and each
     # returned pair carries a real ISO recency stamp -- not the identifier-string ordering.

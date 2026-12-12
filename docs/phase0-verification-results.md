@@ -53,3 +53,34 @@ customAttributes:      Shopflo session ids, utm_* attribution, customer_type=NEW
 | 2026-07 re-test (item d) | — | ✅ DONE (tests 2–8). |
 | Real order JSON inspected (item e) | — | ✅ DONE (shape above). |
 | Rotate the client secret once creds move into Fernet-encrypted `app_config` (it was shared in plaintext during setup) | owner | RECOMMENDED |
+
+## Order edit mutations (Admin API 2026-07), verified 2026-12-12
+
+Read-only verification for the size-change feature (`docs/superpowers/plans/2026-12-10-order-amount-and-size-edit.md`, Task 5). **The mutations were NOT exercised on a live order; see the Task 18 owner drill.** Schema looked up with the Shopify MCP `graphql_schema` tool against the connected store `thetavas` (thetavas.com, INR, IST); one read-only `graphql_query` against the product catalog.
+
+### Mutation signatures (all four match the plan)
+
+| Mutation | Arguments | Returns |
+|---|---|---|
+| `orderEditBegin` | `id: ID!` (the ORDER gid) | `calculatedOrder`, `orderEditSession`, `userErrors` |
+| `orderEditAddVariant` | `id: ID!` (calculated order or edit-session id), `variantId: ID!`, `quantity: Int!` (positive), `allowDuplicates: Boolean`, `locationId: ID` | `calculatedLineItem`, `calculatedOrder`, `orderEditSession`, `userErrors` |
+| `orderEditSetQuantity` | `id: ID!` (calculated order), `lineItemId: ID!` (the CALCULATED line item id, not the order's LineItem gid), `quantity: Int!` (not negative), `restock: Boolean` | `calculatedLineItem`, `calculatedOrder`, `orderEditSession`, `userErrors` |
+| `orderEditCommit` | `id: ID!`, `notifyCustomer: Boolean`, `staffNote: String` | `order`, `successMessages`, `userErrors` |
+
+Only unfulfilled line items can be edited. `CalculatedOrder` has `id`, `lineItems`, `addedLineItems`, `totalPriceSet`, `totalOutstandingSet`, `subtotalPriceSet`, `originalOrder`. `CalculatedLineItem` has `id`, `quantity`, `variant`, `originalUnitPriceSet`, `discountedUnitPriceSet`, `editableQuantity`, `restockable`, `title`, `variantTitle`.
+
+### Variant read shape (parses against 2026-07)
+
+`product(id) { options { name } variants(first: 100) { pageInfo { hasNextPage } nodes { id title price availableForSale inventoryQuantity inventoryPolicy inventoryItem { tracked } selectedOptions { name value } } } }`
+
+### Catalog observations (41 active products, 2026-12-12)
+
+- Option names are English only: `Color` + `Size` on almost every product; a few products have a single option `Title` with one variant (no sizes). No non-English option names found.
+- Size values seen: `S`, `M`, `L`, `XL`, `2XL`. Customers will say `XXL`; the plan needs a size alias normaliser.
+- Products have Color x Size variants (e.g. 15 variants: Black / Red / White x S, M, L, XL, 2XL). Variant matching must keep the colour fixed and change only the size.
+- **Stock is not tracked in Shopify.** Every variant sampled has `inventoryItem.tracked = false`, `inventoryPolicy = DENY`, `availableForSale = true`, and `inventoryQuantity` of 0 or negative (-3, -2, 0). A stock check from Shopify data is impossible. Owner decision 2026-12-12: no stock check; a stock-out is handled by the team afterwards.
+- Variant `price` carries no currency (shop currency INR assumed).
+
+### Plan amendments
+
+The owner decisions above are recorded as "Amendments (2026-12-12)" at the top of the plan and override the original Tasks 7-9.

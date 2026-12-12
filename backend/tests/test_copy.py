@@ -1,6 +1,7 @@
 import pytest
 
 from app.channels.copy import SUPPORTED_LANGUAGES, copy_for
+from app.channels.whatsapp_sender import MAX_BUTTON_TITLE_LEN
 
 KEYS = (
     "order_confirmed",
@@ -43,7 +44,15 @@ INTAKE_QUESTION_KEYS = (
 # Reply-button titles Meta caps at 20 chars (send_buttons rejects longer).
 BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title")
 
-ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS + INTAKE_KEYS
+# Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written.
+SIZE_KEYS = (
+    "size_change_ask", "size_change_confirm_title", "size_change_keep_title", "size_change_done",
+    "size_change_kept", "size_change_failed", "size_change_unavailable",
+    "size_change_not_possible", "size_change_too_late", "size_change_already",
+    "size_change_same", "size_change_ask_which",
+)
+
+ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS + INTAKE_KEYS + SIZE_KEYS
 
 
 def test_case_opened_promises_48_hours_in_every_language() -> None:
@@ -158,3 +167,40 @@ def test_menu_buy_carries_the_store_link_slot_in_every_language() -> None:
     for language in SUPPORTED_LANGUAGES:
         assert "{store_link}" in copy_for("menu_buy", language)
         assert "{" not in copy_for("menu_buy_no_link", language)
+
+
+@pytest.mark.parametrize("key", ("size_change_confirm_title", "size_change_keep_title"))
+def test_size_change_button_titles_fit_whatsapp(key: str) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        assert len(copy_for(key, language)) <= MAX_BUTTON_TITLE_LEN, (key, language)
+
+
+def test_size_change_placeholders_fill_in_every_language() -> None:
+    for language in SUPPORTED_LANGUAGES:
+        ask = copy_for("size_change_ask", language).format(
+            order="tavas6220", product="Kurta", old="M", new="L")
+        assert "tavas6220" in ask and "Kurta" in ask and "{" not in ask
+        done = copy_for("size_change_done", language).format(
+            order="tavas6220", product="Kurta", new="L")
+        assert "L" in done and "{" not in done
+        assert "{" not in copy_for("size_change_unavailable", language).format(new="L")
+        assert "{" not in copy_for("size_change_same", language).format(new="L")
+        assert "{" not in copy_for("size_change_ask_which", language).format(items="1. A")
+
+
+def test_size_change_failure_copy_promises_the_48_hour_reply() -> None:
+    for key in ("size_change_failed", "size_change_unavailable", "size_change_not_possible"):
+        for language in ("en", "hinglish"):
+            assert "48" in copy_for(key, language).format(new="L"), (key, language)
+
+
+def test_size_change_ask_which_ends_with_a_question_near_the_end() -> None:
+    for language in SUPPORTED_LANGUAGES:
+        assert "?" in copy_for("size_change_ask_which", language).format(items="1. A")[-120:]
+
+
+def test_size_change_copy_has_no_emoji() -> None:
+    for key in SIZE_KEYS:
+        for language in SUPPORTED_LANGUAGES:
+            text = copy_for(key, language)
+            assert all(ord(ch) < 0x1F000 for ch in text), (key, language)

@@ -23,3 +23,16 @@ class ShopifyGraphQLError(ShopifyError):
         super().__init__("; ".join(messages))
         self.messages = messages
         self.codes = codes
+
+
+class SizeEditError(ShopifyError):
+    """A size edit was refused by our own pre-commit checks; nothing was committed.
+
+    ``reason`` is one of ``line_not_found``, ``ambiguous_line``, ``total_changed``,
+    ``missing_ids`` -- a self-check failure distinct from a Shopify ``userErrors`` rejection
+    (which stays a ``ShopifyGraphQLError``).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason

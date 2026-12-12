@@ -361,6 +361,146 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "કોઈ સ્ટાઇલ, રંગ કે સાઇઝ."
         ),
     },
+    # --- Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written. Button titles
+    # are at most 20 characters (WhatsApp limit).
+    "size_change_ask": {
+        "en": (
+            "Change {product} in order {order} from size {old} to size {new}? "
+            "Your order has not shipped yet, so we can do this now."
+        ),
+        "hi": (
+            "ऑर्डर {order} में {product} का साइज़ {old} से बदलकर {new} करें? "
+            "आपका ऑर्डर अभी भेजा नहीं गया है, इसलिए हम यह अभी कर सकते हैं।"
+        ),
+        "hinglish": (
+            "Order {order} mein {product} ka size {old} se badalkar {new} karein? "
+            "Aapka order abhi ship nahi hua hai, isliye hum yeh abhi kar sakte hain."
+        ),
+        "gu": (
+            "ઓર્ડર {order} માં {product} નો સાઇઝ {old} થી બદલીને {new} કરીએ? "
+            "તમારો ઓર્ડર હજી મોકલાયો નથી, તેથી અમે આ હમણાં કરી શકીએ છીએ."
+        ),
+    },
+    "size_change_confirm_title": {
+        "en": "Confirm change", "hi": "बदलाव करें", "hinglish": "Change karein",
+        "gu": "બદલો",
+    },
+    "size_change_keep_title": {
+        "en": "Keep as it is", "hi": "जैसा है रहने दें", "hinglish": "Jaisa hai rehne do",
+        "gu": "જેમ છે તેમ રાખો",
+    },
+    "size_change_done": {
+        "en": "Done. {product} in order {order} is now size {new}. It will be dispatched as usual.",
+        "hi": "हो गया। ऑर्डर {order} में {product} अब साइज़ {new} है। इसे सामान्य रूप से भेजा जाएगा।",
+        "hinglish": (
+            "Ho gaya. Order {order} mein {product} ab size {new} hai. "
+            "Ise normal tarah se bheja jayega."
+        ),
+        "gu": "થઈ ગયું. ઓર્ડર {order} માં {product} હવે સાઇઝ {new} છે. તે સામાન્ય રીતે મોકલાશે.",
+    },
+    "size_change_kept": {
+        "en": "No problem, your order stays exactly as it is.",
+        "hi": "कोई बात नहीं, आपका ऑर्डर जैसा है वैसा ही रहेगा।",
+        "hinglish": "Koi baat nahi, aapka order jaisa hai waisa hi rahega.",
+        "gu": "કોઈ વાંધો નથી, તમારો ઓર્ડર જેમ છે તેમ જ રહેશે.",
+    },
+    "size_change_failed": {
+        "en": (
+            "We could not change the size automatically. Our team has been informed and "
+            "will reply here within 48 hours."
+        ),
+        "hi": (
+            "हम साइज़ अपने आप नहीं बदल पाए। हमारी टीम को बता दिया गया है और वह 48 घंटे के "
+            "अंदर यहीं जवाब देगी।"
+        ),
+        "hinglish": (
+            "Hum size apne aap nahi badal paye. Hamari team ko bata diya gaya hai aur woh "
+            "48 ghante ke andar yahin reply karegi."
+        ),
+        "gu": (
+            "અમે સાઇઝ આપમેળે બદલી શક્યા નથી. અમારી ટીમને જાણ કરી દેવામાં આવી છે અને તે "
+            "48 કલાકમાં અહીં જ જવાબ આપશે."
+        ),
+    },
+    "size_change_unavailable": {
+        "en": (
+            "Size {new} is not available for this item right now. We have passed this to our "
+            "team and they will reply here within 48 hours."
+        ),
+        "hi": (
+            "साइज़ {new} अभी इस आइटम के लिए उपलब्ध नहीं है। हमने यह हमारी टीम को दे दिया है और "
+            "वह 48 घंटे के अंदर यहीं जवाब देगी।"
+        ),
+        "hinglish": (
+            "Size {new} abhi is item ke liye available nahi hai. Humne yeh apni team ko de "
+            "diya hai aur woh 48 ghante ke andar yahin reply karegi."
+        ),
+        "gu": (
+            "સાઇઝ {new} અત્યારે આ આઇટમ માટે ઉપલબ્ધ નથી. અમે આ અમારી ટીમને આપી દીધું છે અને તે "
+            "48 કલાકમાં અહીં જ જવાબ આપશે."
+        ),
+    },
+    "size_change_not_possible": {
+        "en": (
+            "We cannot change this one automatically. We have passed it to our team and "
+            "they will reply here within 48 hours."
+        ),
+        "hi": (
+            "हम इसे अपने आप नहीं बदल सकते। हमने यह हमारी टीम को दे दिया है और वह 48 घंटे के "
+            "अंदर यहीं जवाब देगी।"
+        ),
+        "hinglish": (
+            "Hum ise apne aap nahi badal sakte. Humne yeh apni team ko de diya hai aur woh "
+            "48 ghante ke andar yahin reply karegi."
+        ),
+        "gu": (
+            "અમે આને આપમેળે બદલી શકતા નથી. અમે આ અમારી ટીમને આપી દીધું છે અને તે 48 કલાકમાં "
+            "અહીં જ જવાબ આપશે."
+        ),
+    },
+    "size_change_too_late": {
+        "en": (
+            "Your order has already been dispatched, so the size can no longer be changed "
+            "here. Once it is delivered you can ask for a size exchange within 48 hours of "
+            "delivery."
+        ),
+        "hi": (
+            "आपका ऑर्डर भेजा जा चुका है, इसलिए अब यहाँ साइज़ नहीं बदला जा सकता। डिलीवरी के बाद "
+            "48 घंटे के अंदर आप साइज़ एक्सचेंज माँग सकते हैं।"
+        ),
+        "hinglish": (
+            "Aapka order dispatch ho chuka hai, isliye ab yahan size nahi badla ja sakta. "
+            "Delivery ke baad 48 ghante ke andar aap size exchange maang sakte hain."
+        ),
+        "gu": (
+            "તમારો ઓર્ડર મોકલાઈ ગયો છે, તેથી હવે અહીં સાઇઝ બદલી શકાતો નથી. ડિલિવરી પછી 48 "
+            "કલાકમાં તમે સાઇઝ એક્સચેન્જ માંગી શકો છો."
+        ),
+    },
+    "size_change_already": {
+        "en": "The size on this order has already been changed once.",
+        "hi": "इस ऑर्डर का साइज़ पहले ही एक बार बदला जा चुका है।",
+        "hinglish": "Is order ka size pehle hi ek baar badla ja chuka hai.",
+        "gu": "આ ઓર્ડરનો સાઇઝ પહેલેથી એક વાર બદલાઈ ચૂક્યો છે.",
+    },
+    "size_change_same": {
+        "en": "That item is already size {new}, so nothing needs to change.",
+        "hi": "यह आइटम पहले से ही साइज़ {new} है, इसलिए कुछ बदलने की ज़रूरत नहीं है।",
+        "hinglish": "Yeh item pehle se hi size {new} hai, isliye kuch badalne ki zarurat nahi hai.",
+        "gu": "આ આઇટમ પહેલેથી જ સાઇઝ {new} છે, તેથી કંઈ બદલવાની જરૂર નથી.",
+    },
+    "size_change_ask_which": {
+        "en": (
+            "Your order has more than one item:\n{items}\n"
+            "Which item number do you want to change?"
+        ),
+        "hi": "आपके ऑर्डर में एक से ज़्यादा आइटम हैं:\n{items}\nआप किस नंबर का आइटम बदलना चाहते हैं?",
+        "hinglish": (
+            "Aapke order mein ek se zyada item hain:\n{items}\n"
+            "Aap kis number ka item badalna chahte hain?"
+        ),
+        "gu": "તમારા ઓર્ડરમાં એક કરતાં વધુ આઇટમ છે:\n{items}\nતમે કયા નંબરની આઇટમ બદલવા માંગો છો?",
+    },
 }
 
 

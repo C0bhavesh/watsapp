@@ -3,6 +3,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from app.shopify.errors import (
     ShopifyGraphQLError,
     ShopifyThrottled,
     ShopifyUnavailable,
+    SizeEditError,
 )
 from app.shopify.models import (
     AuthorizedOrder,
@@ -26,6 +28,7 @@ from app.shopify.models import (
     Money,
     Order,
     Product,
+    ProductVariantInfo,
     normalize_order_name,
 )
 from app.shopify.token_manager import TokenManager
@@ -70,7 +73,8 @@ ORDER_FIELDS = (
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
     # (order_tracking) shows every item with no further cap, by design (owner's explicit
     # choice: show all, don't summarize/truncate a customer's own order).
-    "lineItems(first: 50) { edges { node { title quantity variant { title } sku "
+    "lineItems(first: 50) { edges { node { id title quantity "
+    "variant { id title product { id } } sku "
     "originalUnitPriceSet { shopMoney { amount currencyCode } } } } }"
 )
 
@@ -98,6 +102,48 @@ FULFILLMENT_FIELDS = (
 )
 
 
+# Pre-dispatch size change: swap one variant for another on an unfulfilled order via the Admin API
+# 2026-07 order-edit flow (begin -> add -> set old quantity to 0 -> commit). Shapes verified
+# read-only on 2026-12-12 (docs/phase0-verification-results.md). The commit binds the notify flag as
+# `$notify` so a caller can prove notifyCustomer is false; `restock: true` returns the removed
+# line's stock. NOT exercised on a live order yet (Task 18 owner drill).
+_EDIT_BEGIN = (
+    "mutation($id: ID!) { orderEditBegin(id: $id) { calculatedOrder { id "
+    "lineItems(first: 50) { nodes { id quantity variant { id } } } } "
+    "userErrors { message } } }"
+)
+_EDIT_ADD = (
+    "mutation($id: ID!, $variantId: ID!, $quantity: Int!) { orderEditAddVariant("
+    "id: $id, variantId: $variantId, quantity: $quantity, allowDuplicates: true) "
+    "{ userErrors { message } } }"
+)
+_EDIT_SET_QTY = (
+    "mutation($id: ID!, $lineItemId: ID!, $quantity: Int!, $restock: Boolean!) { "
+    "orderEditSetQuantity(id: $id, lineItemId: $lineItemId, quantity: $quantity, "
+    "restock: $restock) { calculatedOrder { totalPriceSet { shopMoney { amount currencyCode } } } "
+    "userErrors { message } } }"
+)
+_EDIT_COMMIT = (
+    "mutation($id: ID!, $notify: Boolean!, $note: String) { orderEditCommit(id: $id, "
+    "notifyCustomer: $notify, staffNote: $note) { order { id } userErrors { message } } }"
+)
+
+
+def _raise_on_user_errors(node: dict[str, Any]) -> None:
+    errors = node.get("userErrors") or []
+    if errors:
+        raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+
+
+def _totals_match(money: dict[str, Any], expected: Money) -> bool:
+    if str(money.get("currencyCode", "")) != expected.currency:
+        return False
+    try:
+        return Decimal(str(money.get("amount", ""))) == Decimal(expected.amount)
+    except InvalidOperation:
+        return False
+
+
 def _line_items_from_node(node: dict[str, Any]) -> tuple[LineItem, ...]:
     edges = (node.get("lineItems") or {}).get("edges") or []
     items: list[LineItem] = []
@@ -116,6 +162,9 @@ def _line_items_from_node(node: dict[str, Any]) -> tuple[LineItem, ...]:
                     else None
                 ),
                 sku=item_node.get("sku"),
+                gid=item_node.get("id"),
+                variant_gid=variant.get("id"),
+                product_gid=(variant.get("product") or {}).get("id"),
             )
         )
     return tuple(items)
@@ -262,6 +311,19 @@ def _product_from_node(node: dict[str, Any]) -> Product:
         available=available,
         product_type=node.get("productType"),
         tags=tuple(node.get("tags") or ()),
+    )
+
+
+def _variant_from_node(node: dict[str, Any]) -> ProductVariantInfo:
+    return ProductVariantInfo(
+        gid=str(node["id"]),
+        title=str(node.get("title", "")),
+        price=str(node.get("price", "")),
+        selected_options=tuple(
+            (str(o.get("name", "")), str(o.get("value", "")))
+            for o in node.get("selectedOptions") or []
+        ),
+        available_for_sale=bool(node.get("availableForSale")),
     )
 
 
@@ -533,6 +595,28 @@ class ShopifyClient:
         edges = (data.get("products") or {}).get("edges") or []
         return [_product_from_node(e["node"]) for e in edges]
 
+    async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
+        """Live variants of one product for the pre-dispatch size change.
+
+        No stock fields are read (the catalog does not track stock in Shopify); the size-change
+        decision gates only on `availableForSale`. A missing product returns `[]`. A product with
+        more than 100 variants raises `ShopifyGraphQLError` -- a partial list could wrongly report a
+        size as missing, so the caller must fail closed rather than offer a guess.
+        """
+        data = await self._graphql(
+            "query($id: ID!) { product(id: $id) { id variants(first: 100) { "
+            "pageInfo { hasNextPage } nodes { id title price availableForSale "
+            "selectedOptions { name value } } } } }",
+            {"id": product_gid},
+        )
+        product = data.get("product")
+        if not product:
+            return []
+        variants = product.get("variants") or {}
+        if (variants.get("pageInfo") or {}).get("hasNextPage"):
+            raise ShopifyGraphQLError(["variants truncated"])
+        return [_variant_from_node(n) for n in variants.get("nodes") or []]
+
     async def add_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(
             "mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) "
@@ -558,3 +642,68 @@ class ShopifyClient:
             raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
         job = node.get("job") or {}
         return CancelRequested(job_id=job.get("id"))
+
+    async def edit_order_variant(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        old_variant_gid: str,
+        new_variant_gid: str,
+        quantity: int,
+        expected_total: Money,
+    ) -> None:
+        """Swap ``old_variant_gid`` for ``new_variant_gid`` on an unfulfilled order (same price,
+        same quantity). Takes an ``AuthorizedOrder`` (never a bare gid) per the ADR-004 mutation
+        gate. The calculated total is compared against ``expected_total`` BEFORE committing: any
+        drift raises ``SizeEditError('total_changed')`` with nothing committed. A missing or
+        ambiguous old line also aborts before any variant is added. Shopify ``userErrors`` surface
+        as ``ShopifyGraphQLError``; the uncommitted edit session is simply abandoned.
+        """
+        begin = await self._graphql(_EDIT_BEGIN, {"id": auth.order.gid})
+        begin_node = begin.get("orderEditBegin") or {}
+        _raise_on_user_errors(begin_node)
+        calc = begin_node.get("calculatedOrder") or {}
+        calc_id = calc.get("id")
+        if not calc_id:
+            raise SizeEditError("missing_ids")
+        nodes = (calc.get("lineItems") or {}).get("nodes") or []
+        matches = [
+            n for n in nodes
+            if (n.get("variant") or {}).get("id") == old_variant_gid
+            and int(n.get("quantity") or 0) >= 1
+        ]
+        if not matches:
+            raise SizeEditError("line_not_found")
+        if len(matches) > 1:
+            raise SizeEditError("ambiguous_line")
+        calc_line_id = matches[0].get("id")
+        if not calc_line_id:
+            raise SizeEditError("missing_ids")
+
+        add = await self._graphql(
+            _EDIT_ADD,
+            {"id": calc_id, "variantId": new_variant_gid, "quantity": quantity},
+        )
+        _raise_on_user_errors(add.get("orderEditAddVariant") or {})
+
+        set_qty = await self._graphql(
+            _EDIT_SET_QTY,
+            {"id": calc_id, "lineItemId": calc_line_id, "quantity": 0, "restock": True},
+        )
+        set_node = set_qty.get("orderEditSetQuantity") or {}
+        _raise_on_user_errors(set_node)
+        money = ((set_node.get("calculatedOrder") or {}).get("totalPriceSet") or {}).get(
+            "shopMoney"
+        ) or {}
+        if not _totals_match(money, expected_total):
+            raise SizeEditError("total_changed")
+
+        commit = await self._graphql(
+            _EDIT_COMMIT,
+            {
+                "id": calc_id,
+                "notify": False,
+                "note": "Size change confirmed by the customer on WhatsApp",
+            },
+        )
+        _raise_on_user_errors(commit.get("orderEditCommit") or {})

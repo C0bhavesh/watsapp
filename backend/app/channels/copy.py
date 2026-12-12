@@ -247,6 +247,120 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "તો કૃપા કરીને તમારો ઓર્ડર નંબર જણાવો, અમે તપાસ કરીશું."
         ),
     },
+    # --- Greeting menu (chat quality improvements, 2026-12-09): fixed copy, no LLM. Meta list
+    # limits: button <= 20 chars, section and row titles <= 24 (tests/test_copy.py).
+    "menu_body": {
+        "en": (
+            "Hello! Welcome to Thetavas. How can we help you today? "
+            "Tap the button below to choose an option."
+        ),
+        "hi": (
+            "नमस्ते! Thetavas में आपका स्वागत है। आज हम आपकी क्या मदद करें? "
+            "विकल्प चुनने के लिए नीचे दिया बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Namaste! Thetavas mein aapka swagat hai. Aaj hum aapki kya madad karein? "
+            "Option chunne ke liye neeche button dabayein."
+        ),
+        "gu": (
+            "નમસ્તે! Thetavas માં તમારું સ્વાગત છે. આજે અમે તમારી શું મદદ કરીએ? "
+            "વિકલ્પ પસંદ કરવા નીચેનું બટન દબાવો."
+        ),
+    },
+    "menu_button": {
+        "en": "Choose an option",
+        "hi": "विकल्प चुनें",
+        "hinglish": "Option chunein",
+        "gu": "વિકલ્પ પસંદ કરો",
+    },
+    "menu_section": {
+        "en": "How can we help?",
+        "hi": "हम कैसे मदद करें?",
+        "hinglish": "Kaise madad karein?",
+        "gu": "અમે કેવી રીતે મદદ કરીએ?",
+    },
+    "menu_row_track": {
+        "en": "Track my order",
+        "hi": "मेरा ऑर्डर ट्रैक करें",
+        "hinglish": "Order track karein",
+        "gu": "મારો ઓર્ડર ટ્રેક કરો",
+    },
+    "menu_row_return": {
+        "en": "Return or exchange",
+        "hi": "रिटर्न या एक्सचेंज",
+        "hinglish": "Return ya exchange",
+        "gu": "રિટર્ન અથવા એક્સચેન્જ",
+    },
+    "menu_row_buy": {
+        "en": "Help choosing or buying",
+        "hi": "चुनने या खरीदने में मदद",
+        "hinglish": "Choose/buy mein help",
+        "gu": "પસંદગી/ખરીદીમાં મદદ",
+    },
+    "menu_row_team": {
+        "en": "Talk to the team",
+        "hi": "टीम से बात करें",
+        "hinglish": "Team se baat karein",
+        "gu": "ટીમ સાથે વાત કરો",
+    },
+    "menu_track_ask_order": {
+        "en": (
+            "Please share your order number (it looks like tavas1234). For your privacy, we "
+            "share order details only with the WhatsApp number that placed the order."
+        ),
+        "hi": (
+            "कृपया अपना ऑर्डर नंबर भेजें (यह tavas1234 जैसा दिखता है)। आपकी गोपनीयता के लिए, "
+            "हम ऑर्डर की जानकारी केवल उसी WhatsApp नंबर पर देते हैं जिससे ऑर्डर किया गया था।"
+        ),
+        "hinglish": (
+            "Please apna order number bhejiye (yeh tavas1234 jaisa dikhta hai). Aapki privacy "
+            "ke liye, hum order ki details sirf usi WhatsApp number par dete hain jisse order "
+            "kiya gaya tha."
+        ),
+        "gu": (
+            "કૃપા કરીને તમારો ઓર્ડર નંબર મોકલો (તે tavas1234 જેવો દેખાય છે). તમારી ગોપનીયતા "
+            "માટે, અમે ઓર્ડરની માહિતી ફક્ત એ જ WhatsApp નંબર પર આપીએ છીએ જેનાથી ઓર્ડર "
+            "કરવામાં આવ્યો હતો."
+        ),
+    },
+    # {store_link} is interpolated via str.format() (core/greeting_menu.buy_reply).
+    "menu_buy": {
+        "en": (
+            "Happy to help you choose! Tell us what you are looking for, such as a style, "
+            "colour or size. You can also browse the full collection here: {store_link}"
+        ),
+        "hi": (
+            "आपकी पसंद में मदद करके हमें खुशी होगी! बताइए आप क्या ढूँढ रहे हैं, जैसे कोई "
+            "स्टाइल, रंग या साइज़। आप पूरा कलेक्शन यहाँ भी देख सकते हैं: {store_link}"
+        ),
+        "hinglish": (
+            "Aapko choose karne mein help karke khushi hogi! Bataiye aap kya dhoondh rahe "
+            "hain, jaise koi style, colour ya size. Poora collection yahan bhi dekh sakte "
+            "hain: {store_link}"
+        ),
+        "gu": (
+            "તમને પસંદ કરવામાં મદદ કરીને અમને આનંદ થશે! કહો તમે શું શોધી રહ્યા છો, જેમ કે "
+            "કોઈ સ્ટાઇલ, રંગ કે સાઇઝ. તમે આખું કલેક્શન અહીં પણ જોઈ શકો છો: {store_link}"
+        ),
+    },
+    "menu_buy_no_link": {
+        "en": (
+            "Happy to help you choose! Tell us what you are looking for, such as a style, "
+            "colour or size."
+        ),
+        "hi": (
+            "आपकी पसंद में मदद करके हमें खुशी होगी! बताइए आप क्या ढूँढ रहे हैं, जैसे कोई "
+            "स्टाइल, रंग या साइज़।"
+        ),
+        "hinglish": (
+            "Aapko choose karne mein help karke khushi hogi! Bataiye aap kya dhoondh rahe "
+            "hain, jaise koi style, colour ya size."
+        ),
+        "gu": (
+            "તમને પસંદ કરવામાં મદદ કરીને અમને આનંદ થશે! કહો તમે શું શોધી રહ્યા છો, જેમ કે "
+            "કોઈ સ્ટાઇલ, રંગ કે સાઇઝ."
+        ),
+    },
 }
 
 

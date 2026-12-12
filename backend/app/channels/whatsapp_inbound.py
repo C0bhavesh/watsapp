@@ -188,10 +188,15 @@ def _parse_message(msg: Any) -> InboundEvent | None:
         )
 
     if msg_type == "interactive":
+        # Reply-button taps ("button_reply") and list-row taps ("list_reply", the greeting menu)
+        # carry the same {id, title} shape, so both become an InboundInteractive.
         interactive = msg.get("interactive")
-        if not isinstance(interactive, dict) or interactive.get("type") != "button_reply":
+        if not isinstance(interactive, dict):
             return None
-        reply = interactive.get("button_reply")
+        reply_kind = interactive.get("type")
+        if reply_kind not in ("button_reply", "list_reply"):
+            return None
+        reply = interactive.get(reply_kind)
         if not isinstance(reply, dict):
             return None
         button_id = reply.get("id")

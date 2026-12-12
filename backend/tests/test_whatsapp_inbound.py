@@ -415,3 +415,33 @@ def test_extract_statuses_malformed_errors_array_degrades_to_none() -> None:
         assert len(statuses) == 1
         assert statuses[0].error_code is None
         assert statuses[0].error_title is None
+
+
+def test_interactive_list_reply_is_inbound_interactive() -> None:
+    event = extract_event(envelope({
+        "from": "919664290413", "id": "wamid.LIST1", "timestamp": "1700000003",
+        "type": "interactive",
+        "interactive": {
+            "type": "list_reply",
+            "list_reply": {"id": "menu:track", "title": "Track my order"},
+        },
+    }))
+    assert event == InboundInteractive(
+        message_id="wamid.LIST1", wa_id="919664290413",
+        button_id="menu:track", button_title="Track my order", timestamp="1700000003",
+    )
+
+
+@pytest.mark.parametrize("bad", [None, "x", 7, {"title": "no id"}, {"id": 5}])
+def test_malformed_list_reply_is_skipped(bad: object) -> None:
+    assert extract_event(envelope({
+        "from": "919664290413", "id": "wamid.LIST2", "timestamp": "1",
+        "type": "interactive", "interactive": {"type": "list_reply", "list_reply": bad},
+    })) is None
+
+
+def test_other_interactive_types_are_still_skipped() -> None:
+    assert extract_event(envelope({
+        "from": "919664290413", "id": "wamid.NFM1", "timestamp": "1",
+        "type": "interactive", "interactive": {"type": "nfm_reply", "nfm_reply": {"id": "x"}},
+    })) is None

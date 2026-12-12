@@ -310,7 +310,11 @@ async def _handle_size_confirm(
     automatically -- it never claims the edit happened. ``auth.order`` is the live re-fetch."""
     order = auth.order
     payload = decode_size_payload(_payload_of(event))
-    if payload is None or payload.order_gid != gid:
+    if payload is None:
+        # Defensive type-narrowing only: we reach size_confirm precisely because _parse_payload
+        # already decoded this same payload, so a re-decode cannot return None here. (The removed
+        # `payload.order_gid != gid` check was dead -- `gid` is parsed FROM this payload's order
+        # gid, so they are always equal; a foreign order is caught by resolve_by_gid, not here.)
         await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
         return
     if controls.size_change != "on":

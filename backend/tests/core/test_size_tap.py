@@ -5,7 +5,6 @@ opens a case and says it could not be done automatically; it never claims the ed
 owner size_change switch gates it a second time at tap time.
 """
 
-import asyncio
 import json
 import logging
 
@@ -149,12 +148,17 @@ async def test_tag_present_is_idempotent(master_key: str, sends, handovers) -> N
     assert shopify.edit_calls == [] and c.ingest.order_actions == []
 
 
-async def test_double_tap_edits_at_most_once(master_key: str, sends, handovers) -> None:
+async def test_double_tap_edits_exactly_once(master_key: str, sends, handovers) -> None:
+    # Sequential double tap (deterministic): the first tap edits and writes the size-changed tag
+    # (the fake reflects it onto the order), so the second tap's live re-fetch hits the tag
+    # idempotency guard and never edits again. EXACTLY one edit call and one `started` row.
     shopify = SizeShopify(_size_order())
     c = await _container_on(master_key, shopify)
-    await asyncio.gather(dispatch_button(c, _button(CONFIRM)),
-                         dispatch_button(c, _button(CONFIRM, mid="m2")))
-    assert len(shopify.edit_calls) <= 1
+    await dispatch_button(c, _button(CONFIRM))
+    await dispatch_button(c, _button(CONFIRM, mid="m2"))
+    assert len(shopify.edit_calls) == 1
+    assert len([r for r in _rows(c) if r[1] == "started"]) == 1
+    assert sends.last_text == copy_for("size_change_already", "en")
 
 
 async def test_committed_line_zeroed_without_tag_refuses(
@@ -190,6 +194,126 @@ async def test_cancelled_between_offer_and_tap(master_key: str, sends, handovers
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("already_cancelled", "en")
     assert shopify.edit_calls == []
+
+
+async def test_line_gone_refuses_as_already_changed(master_key: str, sends, handovers) -> None:
+    # The payload's line gid is no longer among the live lines (a different line gid) -> nothing to
+    # change; no variant read, no edit, no case.
+    from dataclasses import replace
+    other_line = LineItem(title="Kurta", quantity=1, variant_title="Black / M",
+                          price=Money("1099.00", "INR"), gid="gid://shopify/LineItem/99",
+                          variant_gid=OLD, product_gid=PRODUCT)
+    shopify = SizeShopify(replace(_size_order(), line_items=(other_line,)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert shopify.edit_calls == [] and shopify.variant_reads == []
+    assert c.ingest.order_actions == [] and handovers == []
+
+
+async def test_line_variant_changed_refuses_as_already_changed(
+    master_key: str, sends, handovers
+) -> None:
+    # The line still exists but no longer holds the OLD variant (already swapped) -> refuse.
+    from dataclasses import replace
+    swapped = LineItem(title="Kurta", quantity=1, variant_title="Black / L",
+                       price=Money("1099.00", "INR"), gid=LINE_GID,
+                       variant_gid=NEW, product_gid=PRODUCT)
+    shopify = SizeShopify(replace(_size_order(), line_items=(swapped,)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert shopify.edit_calls == [] and shopify.variant_reads == []
+
+
+async def test_line_without_product_gid_opens_a_case(master_key: str, sends, handovers) -> None:
+    from dataclasses import replace
+    no_product = LineItem(title="Kurta", quantity=1, variant_title="Black / M",
+                          price=Money("1099.00", "INR"), gid=LINE_GID,
+                          variant_gid=OLD, product_gid=None)
+    shopify = SizeShopify(replace(_size_order(), line_items=(no_product,)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == [] and shopify.variant_reads == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "no_size_option" in detail
+
+
+async def test_variants_read_failure_at_the_tap_opens_a_case(
+    master_key: str, sends, handovers
+) -> None:
+    class _VariantsBoom(SizeShopify):
+        async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
+            self.variant_reads.append(product_gid)
+            raise ShopifyUnavailable("variants down")
+
+    shopify = _VariantsBoom(_size_order())
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "read_failed" in detail
+
+
+async def test_new_variant_missing_from_variants_opens_a_case(
+    master_key: str, sends, handovers
+) -> None:
+    # The target (NEW) variant gid is gone from the live variants -> size_unavailable, case opened.
+    shopify = SizeShopify(_size_order(), variants=[_variant(OLD, "M")])
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "size_unavailable" in detail
+
+
+async def test_prior_started_row_without_tag_opens_a_case(
+    master_key: str, sends, handovers
+) -> None:
+    # A started/ok audit row exists for this order but the size-changed tag is absent (tag write
+    # had failed): the tag guard can't catch it, so the prior-edit guard routes it to a case.
+    shopify = SizeShopify(_size_order())
+    c = await _container_on(master_key, shopify)
+    await c.ingest.record_order_action(
+        GID, "size_change_requested", "+919888888888", "earlier", "started", None
+    )
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "already_changed" in detail
+
+
+async def test_same_size_is_idempotent(master_key: str, sends, handovers) -> None:
+    # The target variant resolves to the SAME size the line already has -> nothing to change.
+    shopify = SizeShopify(_size_order(), variants=[_variant(OLD, "M"), _variant(NEW, "M")])
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
+
+
+async def test_decision_target_differs_from_payload_variant_opens_a_case(
+    master_key: str, sends, handovers
+) -> None:
+    # A second in-stock variant of the requested size, same options, sorts ahead of the payload's
+    # NEW variant, so the deterministic rule's chosen target gid != payload.new_variant_gid. The
+    # tap must refuse to edit a variant the customer was never offered.
+    other_l = "gid://shopify/ProductVariant/9"
+    shopify = SizeShopify(
+        _size_order(), variants=[_variant(OLD, "M"), _variant(other_l, "L"), _variant(NEW, "L")])
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == []
+    assert _rows(c)[-1][:2] == ("size_change_requested", "error")
 
 
 async def test_stock_gone_opens_a_case(master_key: str, sends, handovers) -> None:
@@ -357,12 +481,15 @@ async def test_keep_tap(master_key: str, sends, handovers) -> None:
     assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
 
 
-async def test_payload_order_gid_mismatch_refuses(master_key: str, sends, handovers) -> None:
-    # A confirm payload whose order gid differs from the tap's resolved gid: no mutation.
+async def test_confirm_payload_for_a_different_order_resolves_to_not_found(
+    master_key: str, sends, handovers
+) -> None:
+    # A confirm payload naming an order the sender does not own. The resolved gid IS the payload's
+    # own order gid (there is no separate gid to mismatch -- that branch is dead and removed), so
+    # resolve_by_gid returns None for the unknown order and the tap refuses with not_found.
     other = encode_size_payload("gid://shopify/Order/999", LINE_GID, OLD, NEW)
     shopify = SizeShopify(_size_order())
     c = await _container_on(master_key, shopify)
-    # resolve_by_gid uses the payload's own order gid, which Shopify won't return -> not_found.
     await dispatch_button(c, _button(other))
     assert sends.last_text == copy_for("not_found", "en")
     assert shopify.edit_calls == []
@@ -374,6 +501,9 @@ async def test_switch_off_refuses_to_mutate(master_key: str, sends, handovers) -
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("size_change_failed", "en")
     assert handovers == [OWNER] and shopify.edit_calls == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "disabled" in detail
 
 
 async def test_shadow_mode_no_edit_no_reply(master_key: str, sends, handovers) -> None:

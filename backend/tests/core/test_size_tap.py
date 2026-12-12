@@ -97,7 +97,7 @@ class SizeShopify(FakeShopify):
 def handovers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     recorded: list[str] = []
 
-    async def _hand_over(c, cfg, controls, wa_id, language) -> bool:  # type: ignore[no-untyped-def]
+    async def _hand_over(c, cfg, controls, wa_id, language, *, owner_alert_text=None) -> bool:  # type: ignore[no-untyped-def]
         recorded.append(wa_id)
         return True
 
@@ -256,6 +256,88 @@ async def test_tag_failure_after_a_successful_edit_still_confirms(
     assert sends.last_text == copy_for("size_change_done", "en").format(
         order="tavas1", product="Kurta", new="L")
     assert _rows(c)[-1][:2] == ("size_change_requested", "ok")
+    assert handovers == []
+
+
+async def test_transport_error_during_commit_alerts_owner_to_verify(
+    master_key: str, sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A transport error (timeout) has an UNKNOWN outcome -- the owner must be told to verify the
+    # order in Shopify admin rather than assume it did or did not apply.
+    owner_texts: list[str | None] = []
+
+    async def _hand_over(c, cfg, controls, wa_id, language, *, owner_alert_text=None) -> bool:  # type: ignore[no-untyped-def]
+        owner_texts.append(owner_alert_text)
+        return True
+
+    monkeypatch.setattr(order_actions, "hand_over_to_team", _hand_over)
+    shopify = SizeShopify(_size_order(), edit_raises=ShopifyUnavailable("timeout"))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert len(owner_texts) == 1 and owner_texts[0] is not None
+    assert "Shopify admin" in owner_texts[0] and "UNKNOWN" in owner_texts[0]
+    assert "tavas1" in owner_texts[0]
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    # Fail closed: the started row stays so a retry is blocked; nothing re-fetches/retries.
+    assert _rows(c) == [("size_change_requested", "started", None),
+                        ("size_change_requested", "error", None)]
+    assert shopify.get_calls == [GID]
+
+
+async def test_graphql_error_during_commit_uses_standard_owner_alert(
+    master_key: str, sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A GraphQL userError means the edit definitely did NOT commit -> standard owner alert (None
+    # override), not the unknown-outcome text.
+    owner_texts: list[str | None] = []
+
+    async def _hand_over(c, cfg, controls, wa_id, language, *, owner_alert_text=None) -> bool:  # type: ignore[no-untyped-def]
+        owner_texts.append(owner_alert_text)
+        return True
+
+    monkeypatch.setattr(order_actions, "hand_over_to_team", _hand_over)
+    shopify = SizeShopify(_size_order(), edit_raises=ShopifyGraphQLError(["Cannot edit"], ("X",)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert owner_texts == [None]
+    assert sends.last_text == copy_for("size_change_failed", "en")
+
+
+async def test_unexpected_error_after_started_opens_a_case(
+    master_key: str, sends, handovers
+) -> None:
+    # A non-Shopify exception from the edit (a bug, not a known failure) must be audited and open a
+    # case -- not fall through to dispatch_button's silent catch-all. The started row remains.
+    shopify = SizeShopify(_size_order(), edit_raises=RuntimeError("unexpected boom"))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER]
+    rows = _rows(c)
+    assert rows[0] == ("size_change_requested", "started", None)
+    assert rows[-1][:2] == ("size_change_requested", "error")
+    assert rows[-1][2] is not None and "unexpected_error" in rows[-1][2]
+
+
+async def test_ok_audit_failure_after_commit_still_confirms(
+    master_key: str, sends, handovers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Post-commit bookkeeping is best-effort: if the `ok` audit write fails AFTER a committed edit,
+    # the customer still gets size_change_done (never a failure message after a committed edit).
+    shopify = SizeShopify(_size_order())
+    c = await _container_on(master_key, shopify)
+    original = c.ingest.record_order_action
+
+    async def _raise_on_ok(order_gid, action, actor, src, result, errs):  # type: ignore[no-untyped-def]
+        if result == "ok":
+            raise RuntimeError("audit db down")
+        await original(order_gid, action, actor, src, result, errs)
+
+    monkeypatch.setattr(c.ingest, "record_order_action", _raise_on_ok)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_done", "en").format(
+        order="tavas1", product="Kurta", new="L")
+    assert shopify.edit_calls and shopify.add_tags_calls == [(GID, ["size-changed"])]
     assert handovers == []
 
 

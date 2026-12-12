@@ -21,6 +21,7 @@ from app.channels.shopify_orders import choose_language
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundButton, InboundInteractive
 from app.channels.whatsapp_sender import WhatsAppSendError, send_buttons, send_text
+from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
 from app.core.order_resolver import resolve_by_gid
 from app.core.send_policy import send_decision
@@ -373,10 +374,13 @@ async def _handle_size_confirm(
         await _size_change_case(c, cfg, event, controls, gid, lang, reason, requested_size)
         return
 
-    # Eligible. Record `started` BEFORE the mutation so a racing second tap / crash fails closed.
-    await c.ingest.record_order_action(
-        gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "started", None
-    )
+    # Eligible. Claim the single allowed edit for this order (records `started`) BEFORE the
+    # mutation so a racing second tap / crash fails closed. Through one function so the deferred
+    # atomic DB claim (security Medium #1) is a one-function swap.
+    if not await _claim_size_edit(c, event, gid):
+        # A started/ok row appeared since the eligibility read -> treat as an idempotent re-tap.
+        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        return
     try:
         await c.shopify.edit_order_variant(
             auth, old_variant_gid=line.variant_gid, new_variant_gid=decision.target.gid,
@@ -392,19 +396,33 @@ async def _handle_size_confirm(
         await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
         return
     except ShopifyError as exc:
-        logger.warning("size-change tap: edit failed type=%s", type(exc).__name__)
+        # A GraphQL userError means the edit definitely did NOT commit; a TRANSPORT error (timeout
+        # etc.) has an UNKNOWN outcome -- it may or may not have committed. Either way fail closed
+        # (the `started` row blocks a retry) and never re-fetch or retry; only the owner alert text
+        # differs: for the unknown case, page the owner to VERIFY the order in Shopify admin.
+        transport = not isinstance(exc, ShopifyGraphQLError)
+        logger.warning(
+            "size-change tap: edit failed type=%s transport=%s", type(exc).__name__, transport
+        )
         await c.ingest.record_order_action(
             gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "error",
             _shopify_error_detail(exc),
         )
-        await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
+        owner_text = size_change_unknown_outcome_alert_text(order.name) if transport else None
+        await hand_over_to_team(c, cfg, controls, event.wa_id, lang, owner_alert_text=owner_text)
         await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
         return
-    await c.ingest.record_order_action(
-        gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "ok", None
-    )
-    # The edit is already committed: a tag failure only warns, it never undoes the confirmation.
-    await _add_tags_best_effort(c, auth, [SIZE_CHANGED_TAG])
+    except Exception:
+        # An UNEXPECTED non-Shopify error after `started` (a bug, not a known Shopify failure).
+        # Caught HERE rather than in dispatch_button's catch-all so it is audited and a case opens;
+        # the `started` row remains, so a retry stays blocked (fail closed).
+        logger.exception("size-change tap: unexpected error during edit")
+        await _size_change_case(c, cfg, event, controls, gid, lang, "unexpected_error", None)
+        return
+    # The edit is COMMITTED. From here the bookkeeping is best-effort: a failure must never turn a
+    # committed edit into a customer-facing failure -- record `ok` + tag, swallowing any error, and
+    # always confirm with size_change_done.
+    await _record_size_change_committed(c, auth, event, gid)
     new_size = size_of_variant(decision.target) or requested_size or ""
     await _safe_send_text(
         c, cfg, event.wa_id,
@@ -412,6 +430,39 @@ async def _handle_size_confirm(
             order=order.name, product=line.title, new=new_size
         ),
     )
+
+
+async def _claim_size_edit(c: Container, event: Event, gid: str) -> bool:
+    """Claim the one size edit allowed per order by writing its ``started`` audit row.
+
+    Today this is a check-then-record: re-read ``prior_size_edit`` and, only if no started/ok
+    row exists yet, write ``started`` and return True (claim won); otherwise return False. This is
+    the narrow seam for the deferred atomic DB claim (security Medium #1, awaiting owner approval):
+    a RESIDUAL RACE remains -- two near-simultaneous taps can both pass the read and both write
+    ``started`` -- so swapping in a single-statement atomic store claim is a one-function change.
+    Fails closed on a store read error (``prior_size_edit`` returns True -> no claim).
+    """
+    if await prior_size_edit(c.ingest, gid):
+        return False
+    await c.ingest.record_order_action(
+        gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "started", None
+    )
+    return True
+
+
+async def _record_size_change_committed(
+    c: Container, auth: AuthorizedOrder, event: Event, gid: str
+) -> None:
+    """Best-effort bookkeeping AFTER a successful ``orderEditCommit``: record the ``ok`` audit row
+    and add the size-changed tag. The edit already stands, so any failure here only warns and must
+    never undo the confirmation -- the customer still gets ``size_change_done``."""
+    try:
+        await c.ingest.record_order_action(
+            gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "ok", None
+        )
+    except Exception:
+        logger.warning("size-change tap: post-commit 'ok' audit write failed (edit stands)")
+    await _add_tags_best_effort(c, auth, [SIZE_CHANGED_TAG])
 
 
 async def _size_change_case(

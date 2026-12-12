@@ -59,6 +59,18 @@ def fallback_alert_text(phone: str) -> str:
     )
 
 
+def size_change_unknown_outcome_alert_text(order_name: str) -> str:
+    """Owner alert when a size edit on ``order_name`` hit a TRANSPORT error (timeout etc.): the
+    edit may or may not have committed, so the outcome is UNKNOWN. The owner must verify in Shopify
+    admin rather than assume it did or did not apply; the bot never re-fetches or retries."""
+    return (
+        f"A size change on order {order_name} lost its connection mid-edit, so the outcome is "
+        f"UNKNOWN - it may or may not have applied. Please check this order in Shopify admin "
+        f"before replying to the customer, who was told the team will reply within "
+        f"{PROMISE_HOURS} hours."
+    )
+
+
 def due_notifications(case: SupportCase, now: datetime) -> list[NotifyKind]:
     """Reminder kinds that are due and not yet sent, in order. Empty once a human replied."""
     if case.status != "open" or case.awaiting_human_since is None:

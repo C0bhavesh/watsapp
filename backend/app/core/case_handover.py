@@ -25,12 +25,15 @@ logger = logging.getLogger("app.core.case_handover")
 
 async def hand_over_to_team(
     c: Container, wa_cfg: WhatsAppConfig, controls: AdminControls, wa_id: str, language: str,
+    *, owner_alert_text: str | None = None,
 ) -> bool:
     """Open (or re-use) a support case for the sender and page the owner for a NEW one.
 
     Returns True when a case was opened or already open; False when the case store failed and the
     legacy 24 h pause fallback was used. Sends NOTHING to the customer (the caller sends its own
     fixed copy) and never raises. A new case uses category ``other`` / urgency ``normal``.
+    ``owner_alert_text`` overrides the standard new-case owner page (e.g. the size-change
+    unknown-outcome alert); it applies only to the normal path, not the case-store-down fallback.
     """
     phone = normalize_phone(wa_id) or wa_id
     now = datetime.now(UTC)
@@ -49,7 +52,7 @@ async def hand_over_to_team(
         return False
     case, newly_opened = recorded
     if newly_opened:
-        await alert_owner(c, wa_cfg, controls.owner_alert_number, case)
+        await alert_owner(c, wa_cfg, controls.owner_alert_number, case, owner_alert_text)
     return True
 
 

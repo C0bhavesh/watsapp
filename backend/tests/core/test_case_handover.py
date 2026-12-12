@@ -46,3 +46,13 @@ async def test_never_sends_anything_to_the_customer(h: Harness) -> None:
     cfg, controls = await _ctx(h)
     await hand_over_to_team(h.c, cfg, controls, WA_ID, "en")
     assert h.sent == []
+
+
+async def test_owner_alert_text_override_is_used_for_a_new_case(h: Harness) -> None:
+    cfg, controls = await _ctx(h)
+    custom = "Please verify order tavas1 in Shopify admin; outcome UNKNOWN."
+    assert await hand_over_to_team(
+        h.c, cfg, controls, WA_ID, "en", owner_alert_text=custom
+    ) is True
+    assert len(h.ops_alerts) == 1
+    assert h.ops_alerts[0] == (OWNER, custom)

@@ -22,6 +22,18 @@ class LineItem:
     gid: str | None = None
     variant_gid: str | None = None
     product_gid: str | None = None
+    # Shopify's `currentQuantity`: the quantity STILL on the order after any committed edit
+    # (`quantity` keeps the ORIGINAL ordered amount, used for display everywhere else). A removed
+    # line reads current_quantity 0 while quantity stays 1, so the size-change flow must gate on
+    # the live amount (`live_quantity`), never on `quantity`, to avoid re-offering a dead line.
+    # None on the webhook/mirror parsers (no currentQuantity field there) -> falls back to quantity.
+    current_quantity: int | None = None
+
+    @property
+    def live_quantity(self) -> int:
+        """The quantity still on the order right now: ``current_quantity`` when the live read
+        supplied it, else the original ``quantity`` (webhook/mirror rows lack currentQuantity)."""
+        return self.current_quantity if self.current_quantity is not None else self.quantity
 
 
 @dataclass(frozen=True)

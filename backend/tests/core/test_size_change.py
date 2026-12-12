@@ -165,6 +165,14 @@ def test_live_lines_skips_zero_quantity_lines_and_keeps_order() -> None:
     assert [ln.title for ln in live_lines(_order(line_items=lines))] == ["A", "C"]
 
 
+def test_live_lines_gates_on_current_quantity_not_original() -> None:
+    # A line removed by a committed edit keeps quantity 1 but drops to currentQuantity 0: it must
+    # not be offered/numbered again, so live_lines must exclude it.
+    lines = (_line(title="kept"),
+             _line(title="removed", quantity=1, current_quantity=0))
+    assert [ln.title for ln in live_lines(_order(line_items=lines))] == ["kept"]
+
+
 @pytest.mark.parametrize("raw,expected", [
     ("S", "S"), ("s", "S"), ("M", "M"), ("L", "L"), ("XL", "XL"), ("xl", "XL"), ("XS", "XS"),
     ("XXL", "2XL"), ("xxl", "2XL"), ("XXXL", "3XL"), ("XXXXL", "4XL"),

@@ -79,6 +79,15 @@ async def _eval(order: Order | None, *, variants=VARIANTS, variants_raises=None,
     return outcome, shopify
 
 
+async def test_a_zeroed_line_is_not_offered() -> None:
+    # The order's only line was removed by a committed edit (currentQuantity 0, quantity still 1):
+    # live_lines excludes it, so the offer step has no line to change and opens a case -- it must
+    # never number or offer a dead line.
+    outcome, _ = await _eval(_order(line_items=(_line(quantity=1, current_quantity=0),)))
+    assert outcome.buttons is None and outcome.handoff is True
+    assert outcome.text == copy_for("size_change_not_possible", "en")
+
+
 async def test_eligible_builds_two_buttons_and_names_the_change() -> None:
     outcome, shopify = await _eval(_order())
     assert outcome.handoff is False

@@ -380,7 +380,7 @@ async def _handle_size_confirm(
     try:
         await c.shopify.edit_order_variant(
             auth, old_variant_gid=line.variant_gid, new_variant_gid=decision.target.gid,
-            quantity=line.quantity, expected_total=order.total,
+            quantity=line.live_quantity, expected_total=order.total,
         )
     except SizeEditError as exc:
         logger.warning("size-change tap: edit refused reason=%s", exc.reason)

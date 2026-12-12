@@ -157,6 +157,23 @@ async def test_double_tap_edits_at_most_once(master_key: str, sends, handovers) 
     assert len(shopify.edit_calls) <= 1
 
 
+async def test_committed_line_zeroed_without_tag_refuses(
+    master_key: str, sends, handovers
+) -> None:
+    # The edit committed but the size-changed tag write failed, so the tag idempotency guard can
+    # NOT catch the re-tap. The old line now reads currentQuantity 0 -> live_lines excludes it ->
+    # the "line still holds the old variant" guard refuses instead of re-editing a dead line.
+    from dataclasses import replace
+    zeroed = LineItem(title="Kurta", quantity=1, current_quantity=0, variant_title="Black / M",
+                      price=Money("1099.00", "INR"), gid=LINE_GID, variant_gid=OLD,
+                      product_gid=PRODUCT)
+    shopify = SizeShopify(replace(_size_order(), line_items=(zeroed,)))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert shopify.edit_calls == [] and c.ingest.order_actions == []
+
+
 async def test_fulfilled_between_offer_and_tap_is_too_late(
     master_key: str, sends, handovers
 ) -> None:

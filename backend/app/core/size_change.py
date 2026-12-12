@@ -150,8 +150,13 @@ def _non_size_options(variant: ProductVariantInfo) -> frozenset[tuple[str, str]]
 
 
 def live_lines(order: Order) -> list[LineItem]:
-    """The order's line items with a live quantity (>= 1), original order preserved."""
-    return [line for line in order.line_items if line.quantity >= 1]
+    """The order's line items STILL on the order (live quantity >= 1), original order preserved.
+
+    Gates on ``live_quantity`` (Shopify ``currentQuantity``), not ``quantity``: a line removed by a
+    committed size edit keeps its original quantity but drops to currentQuantity 0, and must not be
+    offered or numbered again.
+    """
+    return [line for line in order.line_items if line.live_quantity >= 1]
 
 
 def decide_size_change(
@@ -167,7 +172,7 @@ def decide_size_change(
         return SizeChangeDecision("dispatched")
     if prior_edit or any(_clean(tag) == SIZE_CHANGED_TAG for tag in order.tags):
         return SizeChangeDecision("already_changed")
-    if line.quantity < 1 or line.variant_gid is None:
+    if line.live_quantity < 1 or line.variant_gid is None:
         return SizeChangeDecision("line_unknown")
 
     old = next((v for v in variants if v.gid == line.variant_gid), None)

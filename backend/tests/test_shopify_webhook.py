@@ -1416,3 +1416,20 @@ async def test_fulfillment_notify_read_failure_records_event_and_still_acks_200(
 
     assert resp.status_code == 200
     assert _recorded_details() == ["shopify_notify_read"]
+
+
+async def test_shipped_inline_send_uses_the_raised_webhook_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order_gid = "gid://shopify/Order/590"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-590"))
+    budgets: list[float] = []
+
+    async def spy(c, outbound_id, timeout=3.0):
+        budgets.append(timeout)
+
+    monkeypatch.setattr("app.channels.shopify_webhook.send_inline_outbound", spy)
+    fbody = json.dumps(fulfillment_payload(order_gid, "gid://shopify/Fulfillment/590")).encode()
+    await post(fbody, headers(fbody, topic="fulfillments/create", webhook_id="wh-f-590"))
+    assert budgets == [2.5]

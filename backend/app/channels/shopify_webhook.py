@@ -57,13 +57,15 @@ TEMPLATE_NAME_DELIVERED = "order_delivered"
 # Both Meta-approved in `en` ONLY (checked live during planning, same situation as every other
 # template this app sends) -- pinned regardless of the order's detected language.
 FULFILLMENT_TEMPLATE_LANGUAGE = "en"
-# Bounds each fulfillment-notification inline send. Smaller than the order-confirmation inline
-# send's _INLINE_SEND_TIMEOUT_SECONDS (3.0s in outbox_drain.py) because up to TWO of these can fire
-# in one webhook invocation (shipped AND delivered both newly true in the same event) and neither
-# has an image-fetch step ahead of it (unlike cod_confirmation) -- 2.0 + 2.0 = 4.0s worst case
-# combined, matching the same "leaves real margin under Shopify's 5s ack ceiling" precedent already
-# established for the order-confirmation inline path.
-_FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS = 2.0
+# Bounds the fulfillment-notification inline send made INSIDE this webhook (shipped only: the
+# delivered notification is parked for the sweep since the RTO-aware change, so at most ONE inline
+# send happens per invocation). Raised 2.0 -> 2.5 s (chat quality spec 2026-12-09: 111 shipped
+# rows ended inline_timeout at the 1.6 s httpx cut-off). 2.5 s leaves ~2.5 s of Shopify's 5 s ack
+# for the ~10 DB round trips and any cold start. A timeout is requeued once (outbox_drain).
+_FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS = 2.5
+# Budget for sends made by cron sweeps (delivery_confirm, proactive_shipping): no Shopify ack to
+# protect, only the function's 300 s limit across a batch.
+SWEEP_SEND_TIMEOUT_SECONDS = 4.0
 
 def _topic_header_name(topic: str) -> str:
     """GraphQL subscription enum -> the X-Shopify-Topic header form.
@@ -255,6 +257,7 @@ def _log_notify_failure(order_gid: str, exc: BaseException) -> None:
 async def _enqueue_and_send_fulfillment_notification(
     c: Container, order_gid: str, dedupe_key: str, phone: str, template: str,
     body_params: list[str],
+    *, send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS,
 ) -> bool:
     """Enqueue + inline-send ONE fulfillment notification. Self-contained and failure-isolated:
     it NEVER raises past this call, so one notification failing never prevents a sibling (shipped
@@ -291,9 +294,7 @@ async def _enqueue_and_send_fulfillment_notification(
         # its own creator / the backstop drain owns delivery). Success, not failure.
         return True
     try:
-        await send_inline_outbound(
-            c, outbound_id, timeout=_FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS
-        )
+        await send_inline_outbound(c, outbound_id, timeout=send_timeout)
     except Exception as exc:
         # The row is already durable; an inline-send failure is best-effort and retryable.
         _log_notify_failure(order_gid, exc)

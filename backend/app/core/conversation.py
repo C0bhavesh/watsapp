@@ -37,6 +37,7 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.channels.whatsapp_sender import (
     WhatsAppSendError,
+    send_buttons,
     send_list,
     send_ops_alert,
     send_text,
@@ -87,6 +88,7 @@ from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
 from app.core.sanitize import strip_markdown
+from app.core.size_change_flow import evaluate_size_change
 from app.core.timing import timed
 from app.core.turn_batching import Batch, lead_turns, monotonic_now
 from app.deps import Container, active_llm
@@ -438,6 +440,9 @@ class _ReplyPlan:
     # A greeting menu: _deliver sends the fixed list message instead of plain text (the
     # transcript in reply_text is still what is persisted).
     send_menu: bool = False
+    # A size-change offer: _deliver sends an interactive button message (the body in reply_text is
+    # still what is persisted). Cleared when a handoff ack replaces the reply text.
+    buttons: tuple[tuple[str, str], ...] | None = None
 
 
 async def _answer_batch(
@@ -526,6 +531,7 @@ async def _answer_batch(
     is_vip = order_count >= controls.vip_order_count_threshold
     handoff = False
     complaint_kind: ComplaintKind | None = None
+    buttons: tuple[tuple[str, str], ...] | None = None
     send_menu = False
     menu_choice = _take_menu_choice()
     language = controls.default_language
@@ -561,6 +567,7 @@ async def _answer_batch(
             )
             reply_text, handoff = agent.text, agent.handoff
             complaint_kind = agent.complaint_kind
+            buttons = agent.buttons
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
             # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
@@ -612,7 +619,12 @@ async def _answer_batch(
     fresh = await _reload_controls(c, conversation_id, batch)
     if fresh is None:
         return False
-    plan = _ReplyPlan(reply_text, decision, existing_case, send_menu=send_menu)
+    # A handoff ack (fixed copy) replaces the reply text, so a size-change offer's buttons must be
+    # dropped with it -- never attach Confirm/Keep buttons to a case acknowledgement.
+    plan_buttons = None if (decision is not None and decision.reply_text is not None) else buttons
+    plan = _ReplyPlan(
+        reply_text, decision, existing_case, send_menu=send_menu, buttons=plan_buttons
+    )
     if (
         collect_kind is not None
         and existing_case is None
@@ -795,6 +807,10 @@ async def _deliver(
             result = await send_list(
                 c.http, wa_cfg, event.wa_id, menu.body, menu.button, menu.section_title,
                 menu.rows,
+            )
+        elif plan.buttons:
+            result = await send_buttons(
+                c.http, wa_cfg, event.wa_id, reply_text, list(plan.buttons)
             )
         else:
             result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
@@ -1412,4 +1428,22 @@ async def _agent_reply(
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)
+    if agent_reply.size_change is not None:
+        # The exchange agent only reports facts; the deterministic offer step re-fetches the order
+        # LIVE, re-checks ownership and eligibility, and returns the Confirm/Keep offer (or a fixed
+        # too-late/case reply). It never mutates. The controls switch gates it a second time (the
+        # agent only emits facts when it is on), fail-safe. Any raise here is caught by the
+        # _answer_batch handler and degrades to the fixed fallback.
+        if controls.size_change == "on":
+            async with timed("size_change_offer"):
+                outcome = await evaluate_size_change(
+                    c.shopify, c.ingest, event.wa_id, agent_reply.size_change,
+                    controls.default_language,
+                )
+            agent_reply = replace(
+                agent_reply, text=outcome.text, handoff=outcome.handoff,
+                buttons=outcome.buttons, size_change=None,
+            )
+        else:
+            agent_reply = replace(agent_reply, size_change=None)
     return replace(agent_reply, text=strip_markdown(agent_reply.text))

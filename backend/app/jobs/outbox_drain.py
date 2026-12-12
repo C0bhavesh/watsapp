@@ -446,11 +446,17 @@ async def send_one_outbound(
             raise
         # Cron path, resend case (chat quality spec 2026-12-09): a shipped/delivered row requeued
         # ONCE after an inline timeout that TIMES OUT AGAIN here is terminal 'resend_timeout' with
-        # one owner alert — never a third send. A connect-phase failure (nothing reached Meta) is
-        # still safe to retry and falls through to the connect-phase arm below, so no alert fires
-        # on it. A non-timeout ambiguous failure also falls through, staying terminal like any
+        # one owner alert — never a third send. `not exc.connect_phase` is REQUIRED: ConnectTimeout
+        # and PoolTimeout are httpx.TimeoutException subclasses but are connect_phase (nothing
+        # reached Meta), so without the guard a resend whose connection never opened would falsely
+        # page the owner — instead it falls through to the connect-phase arm below and is retried
+        # silently. A non-timeout ambiguous failure also falls through, staying terminal like any
         # other ambiguous cron error (no third send, no resend_timeout code).
-        if is_resend(kind, row.retry_count) and isinstance(exc.__cause__, httpx.TimeoutException):
+        if (
+            is_resend(kind, row.retry_count)
+            and isinstance(exc.__cause__, httpx.TimeoutException)
+            and not exc.connect_phase
+        ):
             await c.ingest.fail_outbound_if_processing(row.id, RESEND_TIMEOUT_CODE)
             logger.warning("outbox drain: resend of row %s timed out again (terminal)", row.id)
             await _alert_resend_timeout(c, cfg, controls, row.phone_e164, kind)

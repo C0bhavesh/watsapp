@@ -80,6 +80,22 @@ def _timeout_error() -> WhatsAppSendError:
     return err
 
 
+def _connect_timeout_error() -> WhatsAppSendError:
+    # ConnectTimeout is an httpx.TimeoutException subclass, but the connection never opened, so
+    # whatsapp_sender marks it connect_phase=True: nothing reached Meta, a resend is safe.
+    err = WhatsAppSendError("connect timeout", connect_phase=True)
+    err.__cause__ = httpx.ConnectTimeout("slow connect")
+    return err
+
+
+def _pool_timeout_error() -> WhatsAppSendError:
+    # PoolTimeout is also a TimeoutException subclass with connect_phase=True (no connection was
+    # ever acquired from the pool) -- again nothing reached Meta.
+    err = WhatsAppSendError("pool timeout", connect_phase=True)
+    err.__cause__ = httpx.PoolTimeout("no connection")
+    return err
+
+
 async def _mirror(status: str | None = None, cancelled: bool = False) -> None:
     store = get_container().ingest
     await store.upsert_order_mirror(Order(
@@ -185,6 +201,37 @@ async def test_resend_connect_error_is_retried_without_an_alert(
     await run_outbox_drain(get_container())
     assert _meta(row_id).state == "queued"
     assert alerts == []
+
+
+@pytest.mark.parametrize("make_exc", [_connect_timeout_error, _pool_timeout_error])
+async def test_resend_connect_phase_timeout_is_retried_without_an_alert(
+    monkeypatch: pytest.MonkeyPatch, alerts: list[tuple[str, str]], make_exc
+) -> None:
+    # ConnectTimeout / PoolTimeout ARE TimeoutException subclasses, so the old resend-timeout arm
+    # (is_resend AND cause is a TimeoutException) wrongly took them terminal 'resend_timeout' and
+    # paged the owner. They are connect_phase (nothing reached Meta), so a resend must be retried
+    # silently -- the connect-phase arm now wins.
+    _sender(monkeypatch, ["hang", make_exc()])
+    row_id = await _queue()
+    await send_inline_outbound(get_container(), row_id, timeout=0.2)
+    await run_outbox_drain(get_container())
+    meta = _meta(row_id)
+    assert (meta.state, meta.last_error_code) == ("queued", "transport_error")
+    assert alerts == []
+
+
+async def test_resend_read_timeout_is_still_terminal_with_one_alert(
+    monkeypatch: pytest.MonkeyPatch, alerts: list[tuple[str, str]]
+) -> None:
+    # A ReadTimeout on a resend is AMBIGUOUS (the request may have reached Meta) and NOT
+    # connect_phase, so it must stay terminal 'resend_timeout' with exactly one owner alert.
+    _sender(monkeypatch, ["hang", _timeout_error()])
+    row_id = await _queue()
+    await send_inline_outbound(get_container(), row_id, timeout=0.2)
+    await run_outbox_drain(get_container())
+    meta = _meta(row_id)
+    assert (meta.state, meta.last_error_code) == ("failed", "resend_timeout")
+    assert len(alerts) == 1 and alerts[0][0] == OWNER
 
 
 async def test_stale_check_store_error_requeues_with_a_code(

@@ -1,9 +1,10 @@
 import pathlib
+from datetime import date
 
 import httpx
 import pytest
 
-from app.shopify.ad2ship import Ad2shipTracking, fetch_tracking
+from app.shopify.ad2ship import Ad2shipTracking, _parse, _parse_scan_date, fetch_tracking
 
 FIX = pathlib.Path(__file__).parent / "agents" / "fixtures" / "ad2ship"
 
@@ -108,3 +109,25 @@ async def test_non_ascii_awb_never_raises() -> None:
     # raises httpx.InvalidURL.
     async with _client(None, status_code=404) as c:
         assert await fetch_tracking(c, "abcé123") is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Aug 29, 2026", date(2026, 8, 29)),
+        (" Dec 9, 2026 ", date(2026, 12, 9)),
+        ("", None),
+        (None, None),
+        ("29/08/2026", None),
+        ("Feb 30, 2026", None),
+    ],
+)
+def test_parse_scan_date(raw: str | None, expected: date | None) -> None:
+    assert _parse_scan_date(raw) == expected
+
+
+def test_last_scan_on_comes_from_the_newest_history_item() -> None:
+    html = (FIX / "delivered_tavas4464.html").read_text(encoding="utf-8")
+    tracking = _parse(html)
+    assert tracking is not None
+    assert tracking.last_scan_on == date(2026, 8, 29)

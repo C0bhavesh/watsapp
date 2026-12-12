@@ -27,6 +27,7 @@ from typing import Any
 
 from app.channels.shopify_orders import customer_display_name
 from app.channels.shopify_webhook import (
+    SWEEP_SEND_TIMEOUT_SECONDS,
     TEMPLATE_NAME_DELIVERED,
     _enqueue_and_send_fulfillment_notification,
 )
@@ -63,6 +64,7 @@ async def _send(c: Container, row: PendingDeliveryConfirmation, order: Order) ->
         phone=row.phone_e164,
         template=TEMPLATE_NAME_DELIVERED,
         body_params=[customer_display_name(order), order.name],
+        send_timeout=SWEEP_SEND_TIMEOUT_SECONDS,
     )
     if ok:
         await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "sent")

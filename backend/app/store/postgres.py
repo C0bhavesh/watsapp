@@ -15,6 +15,7 @@ from app.core.intake_models import (
     HandOverReason,
     MediaKind,
 )
+from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone
 from app.shopify.models import (
     Customer,
@@ -25,6 +26,7 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
     STALE_PROCESSING_CODE,
@@ -1413,7 +1415,7 @@ class PostgresIngestStore:
                     ")"
                     " UPDATE outbound_messages SET state = 'processing', updated_at = now()"
                     " WHERE id IN (SELECT id FROM claimed)"
-                    " RETURNING id, dedupe_key, phone_e164, payload_json, attempts",
+                    " RETURNING id, dedupe_key, phone_e164, payload_json, attempts, retry_count",
                     limit,
                 )
         return [
@@ -1423,6 +1425,7 @@ class PostgresIngestStore:
                 phone_e164=str(r["phone_e164"]),
                 payload_json=str(r["payload_json"]),
                 attempts=int(r["attempts"]),
+                retry_count=int(r.get("retry_count") or 0),
             )
             for r in rows
         ]
@@ -1445,7 +1448,7 @@ class PostgresIngestStore:
                     ")"
                     " UPDATE outbound_messages SET state = 'processing', updated_at = now()"
                     " WHERE id IN (SELECT id FROM claimed)"
-                    " RETURNING id, dedupe_key, phone_e164, payload_json, attempts",
+                    " RETURNING id, dedupe_key, phone_e164, payload_json, attempts, retry_count",
                     id,
                 )
         if row is None:
@@ -1456,6 +1459,7 @@ class PostgresIngestStore:
             phone_e164=str(row["phone_e164"]),
             payload_json=str(row["payload_json"]),
             attempts=int(row["attempts"]),
+            retry_count=int(row.get("retry_count") or 0),
         )
 
     async def mark_outbound_sent(self, id: int, wamid: str | None) -> None:
@@ -1560,13 +1564,49 @@ class PostgresIngestStore:
                     id,
                 )
 
-    async def mark_outbound_suppressed(self, id: int) -> None:
+    async def mark_outbound_suppressed(self, id: int, code: str | None = None) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(
-                "UPDATE outbound_messages SET state = 'suppressed', updated_at = now()"
+                "UPDATE outbound_messages SET state = 'suppressed',"
+                " last_error_code = COALESCE($2, last_error_code), updated_at = now()"
                 " WHERE id = $1",
                 id,
+                code,
             )
+
+    async def requeue_inline_timeout_once(self, id: int) -> bool:
+        # Guarded single-statement flip: a row already resent (retry_count >= 1), already 'sent'
+        # by the shielded success write, or in any other state matches 0 rows.
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE outbound_messages SET state = 'queued', retry_count = retry_count + 1,"
+                " last_error_code = $2, updated_at = now()"
+                " WHERE id = $1 AND state = 'processing' AND retry_count = 0 RETURNING id",
+                id,
+                INLINE_TIMEOUT_REQUEUED_CODE,
+            )
+        return row is not None
+
+    async def get_fulfillment_notify_state(
+        self, fulfillment_gid: str
+    ) -> FulfillmentNotifyState | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT f.order_gid, (o.cancelled_at IS NOT NULL) AS order_cancelled,"
+                " f.shipment_status, p.state AS confirmation_state"
+                " FROM fulfillments f JOIN orders o ON o.gid = f.order_gid"
+                " LEFT JOIN pending_delivery_confirmations p ON p.fulfillment_gid = f.gid"
+                " WHERE f.gid = $1",
+                fulfillment_gid,
+            )
+        if row is None:
+            return None
+        return FulfillmentNotifyState(
+            order_gid=str(row["order_gid"]),
+            order_cancelled=bool(row["order_cancelled"]),
+            shipment_status=row["shipment_status"],
+            delivery_confirmation_state=row["confirmation_state"],
+        )
 
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None:
         async with self._pool.acquire() as conn:

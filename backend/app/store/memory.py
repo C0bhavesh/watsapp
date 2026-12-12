@@ -13,6 +13,7 @@ from app.core.intake_models import (
     HandOverReason,
     MediaKind,
 )
+from app.core.notify_guard import FulfillmentNotifyState
 from app.shopify.models import (
     TERMINAL_SHIPMENT_STATES,
     Customer,
@@ -22,6 +23,7 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
     STALE_PROCESSING_CODE,
@@ -893,6 +895,7 @@ class InMemoryIngestStore:
                     phone_e164=draft.phone_e164,
                     payload_json=draft.payload_json,
                     attempts=meta.attempts,
+                    retry_count=meta.retry_count,
                 )
             )
             if len(claims) >= limit:
@@ -922,6 +925,7 @@ class InMemoryIngestStore:
             phone_e164=draft.phone_e164,
             payload_json=draft.payload_json,
             attempts=meta.attempts,
+            retry_count=meta.retry_count,
         )
 
     async def mark_outbound_sent(self, id: int, wamid: str | None) -> None:
@@ -976,10 +980,40 @@ class InMemoryIngestStore:
             meta.template_wamid = new_wamid
             meta.delivery_status = None
 
-    async def mark_outbound_suppressed(self, id: int) -> None:
+    async def mark_outbound_suppressed(self, id: int, code: str | None = None) -> None:
         meta = self._meta_by_id(id)
         if meta is not None:
             meta.state = "suppressed"
+            if code is not None:
+                meta.last_error_code = code
+
+    async def requeue_inline_timeout_once(self, id: int) -> bool:
+        # Mirrors the Postgres guarded UPDATE: only a 'processing' row never resent before.
+        meta = self._meta_by_id(id)
+        if meta is None or meta.state != "processing" or meta.retry_count != 0:
+            return False
+        meta.state = "queued"
+        meta.retry_count = 1
+        meta.last_error_code = INLINE_TIMEOUT_REQUEUED_CODE
+        meta.updated_at = datetime.now(UTC)
+        return True
+
+    async def get_fulfillment_notify_state(
+        self, fulfillment_gid: str
+    ) -> FulfillmentNotifyState | None:
+        for order_gid, fmap in self.fulfillments.items():
+            fulfillment = fmap.get(fulfillment_gid)
+            if fulfillment is None:
+                continue
+            order = self.orders.get(order_gid)
+            confirmation = self._pending_confirmations.get(fulfillment_gid)
+            return FulfillmentNotifyState(
+                order_gid=order_gid,
+                order_cancelled=order is not None and order.is_cancelled(),
+                shipment_status=fulfillment.shipment_status,
+                delivery_confirmation_state=confirmation.state if confirmation else None,
+            )
+        return None
 
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None:
         meta = self._meta_by_id(id)

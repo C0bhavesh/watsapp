@@ -37,7 +37,23 @@ import httpx
 
 from app.admin.controls import AdminControls, load_controls
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
-from app.channels.whatsapp_sender import SendResult, WhatsAppSendError, send_template
+from app.channels.whatsapp_sender import (
+    SendResult,
+    WhatsAppSendError,
+    send_ops_alert,
+    send_template,
+)
+from app.core.notify_guard import (
+    KIND_DELIVERED,
+    KIND_SHIPPED,
+    RESEND_TIMEOUT_CODE,
+    STALE_SUPPRESS_CODE,
+    is_resend,
+    is_stale_notification,
+    kind_of,
+    needs_stale_check,
+    should_requeue_inline_timeout,
+)
 from app.core.send_policy import send_decision
 from app.deps import Container
 from app.store.base import OutboundClaim
@@ -251,6 +267,36 @@ async def _mark_sent(c: Container, row: OutboundClaim, gid: str, wamid: str | No
         await c.ingest.set_mapping_status(gid, "template_sent")
 
 
+_RESEND_TIMEOUT_ALERT = (
+    "Thetavas bot: the {label} update to {phone} timed out twice at WhatsApp and was not sent "
+    "again. Please check whether the customer received it."
+)
+_KIND_LABELS = {KIND_SHIPPED: "shipped", KIND_DELIVERED: "delivered"}
+
+
+async def _alert_resend_timeout(
+    c: Container, cfg: WhatsAppConfig, controls: AdminControls, phone: str, kind: str
+) -> None:
+    """One owner page for a resend that timed out again (the existing ops_alert_v2 path, under the
+    same kill switch as every send). Never raises; logs carry no secret."""
+    owner = controls.owner_alert_number
+    if not owner:
+        return
+    if send_decision(controls.send_mode, controls.allowlist_phones, owner) == "suppress":
+        return
+    text = _RESEND_TIMEOUT_ALERT.format(label=_KIND_LABELS.get(kind, "order"), phone=phone)
+    try:
+        result = await send_ops_alert(c.http, cfg, owner, text)
+    except WhatsAppSendError:
+        logger.warning("resend-timeout owner alert failed to send (transport error)")
+        return
+    if not result.ok:
+        logger.warning(
+            "resend-timeout owner alert failed: status=%s error=%s",
+            result.status_code, result.error,
+        )
+
+
 async def send_one_outbound(
     c: Container,
     cfg: WhatsAppConfig,
@@ -298,6 +344,23 @@ async def send_one_outbound(
     if decision == "suppress":
         await c.ingest.mark_outbound_suppressed(row.id)
         return OUTCOME_SUPPRESSED
+
+    kind = kind_of(row.dedupe_key)
+    if needs_stale_check(kind, row.retry_count):
+        # A resend, or a proactive message: drop it if the order moved past it meanwhile.
+        try:
+            notify_state = await c.ingest.get_fulfillment_notify_state(gid)
+        except Exception as exc:
+            logger.warning(
+                "outbox drain: stale check failed for row %s: %s (retry queued)",
+                row.id, type(exc).__name__,
+            )
+            await c.ingest.bump_outbound_attempt(row.id, "stale_check_error")
+            return OUTCOME_RETRY
+        if is_stale_notification(kind, notify_state):
+            logger.info("outbox drain: row %s (%s) suppressed as stale", row.id, kind)
+            await c.ingest.mark_outbound_suppressed(row.id, STALE_SUPPRESS_CODE)
+            return OUTCOME_SUPPRESSED
 
     payload = parse_payload(row.payload_json)
     if payload is None:
@@ -365,6 +428,17 @@ async def send_one_outbound(
         # send_inline_outbound records the row TERMINAL 'failed' instead of bumping (unchanged).
         if overall_timeout is not None:
             raise
+        # Cron path, resend case (chat quality spec 2026-12-09): a shipped/delivered row requeued
+        # ONCE after an inline timeout that TIMES OUT AGAIN here is terminal 'resend_timeout' with
+        # one owner alert — never a third send. A connect-phase failure (nothing reached Meta) is
+        # still safe to retry and falls through to the connect-phase arm below, so no alert fires
+        # on it. A non-timeout ambiguous failure also falls through, staying terminal like any
+        # other ambiguous cron error (no third send, no resend_timeout code).
+        if is_resend(kind, row.retry_count) and isinstance(exc.__cause__, httpx.TimeoutException):
+            await c.ingest.fail_outbound_if_processing(row.id, RESEND_TIMEOUT_CODE)
+            logger.warning("outbox drain: resend of row %s timed out again (terminal)", row.id)
+            await _alert_resend_timeout(c, cfg, controls, row.phone_e164, kind)
+            return OUTCOME_FAILED
         # Cron path: split connect-phase from ambiguous. A connect-phase failure (ConnectError /
         # ConnectTimeout / PoolTimeout) never wrote the request, so nothing reached Meta -> retry is
         # safe: bump and move on, never abort the drain. The exception text carries no secret but is
@@ -514,6 +588,10 @@ async def send_inline_outbound(
     may leave the row in 'processing'. On a Meta-accepted send the shielded terminal write marks it
     'sent'; on a timeout/exception after the claim this records it TERMINAL 'failed' with
     last_error_code 'inline_timeout' (hung/timed-out send) or 'inline_error' (other) — NEVER
+    requeued, EXCEPT (owner decision 2026-12-09) a ``fulfillment_shipped``/``fulfillment_delivered``
+    row that timed out on its first attempt, which is requeued once
+    (``requeue_inline_timeout_once``) for the drain; its resend is stale-checked, and a second
+    timeout is terminal ``resend_timeout`` with one owner alert. ``order_confirmation`` is never
     requeued, since Meta may already have accepted the message and a resend would duplicate it. A
     genuine Meta error RESPONSE (a 5xx, not a timeout/exception) still flows through
     ``send_one_outbound``'s unchanged bump/undeliverable branches.
@@ -565,10 +643,19 @@ async def send_inline_outbound(
         await asyncio.shield(c.ingest.fail_outbound_if_processing(claim.id, "inline_error"))
         raise
     except Exception as exc:
+        code = _inline_failure_code(exc)
+        if should_requeue_inline_timeout(kind_of(claim.dedupe_key), code, claim.retry_count):
+            # Owner decision 2026-12-09: a timed-out shipped/delivered notification is requeued
+            # ONCE for the drain (a rare duplicate is accepted). Shielded like the terminal write.
+            if await asyncio.shield(c.ingest.requeue_inline_timeout_once(claim.id)):
+                logger.warning(
+                    "inline outbox send timed out for row %s; requeued once (ack unaffected)",
+                    outbound_id,
+                )
+                return OUTCOME_RETRY
         # Timeout or any other post-claim error: write the row TERMINAL 'failed' (shielded, and a
         # no-op if a 'sent' write already landed) — NEVER requeue. The error type name carries no
         # secret; the row id + code are enough to trace. The webhook's 200 ack is unaffected.
-        code = _inline_failure_code(exc)
         await asyncio.shield(c.ingest.fail_outbound_if_processing(claim.id, code))
         logger.warning(
             "inline outbox send failed for row %s: %s -> %s (ack unaffected)",

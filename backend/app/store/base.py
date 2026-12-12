@@ -12,6 +12,7 @@ from app.core.intake_models import (
     HandOverReason,
     MediaKind,
 )
+from app.core.notify_guard import FulfillmentNotifyState
 from app.shopify.models import Customer, Fulfillment, Order
 
 # A queued/processing outbound row older than this (by created_at) is NEVER sent: a claim run
@@ -31,6 +32,10 @@ NEVER_SENT_EXPIRED_CODE = "never_sent_expired"
 # still surface as failures.
 STALE_PROCESSING_MINUTES = 10
 STALE_PROCESSING_CODE = "stale_processing"
+
+# last_error_code of a shipped/delivered row requeued ONCE after an inline timeout (chat quality
+# spec 2026-12-09). retry_count = 1 then marks it as already resent.
+INLINE_TIMEOUT_REQUEUED_CODE = "inline_timeout_requeued"
 
 
 class ConfigRepo(Protocol):
@@ -97,6 +102,9 @@ class OutboundClaim:
     phone_e164: str
     payload_json: str
     attempts: int
+    # outbound_messages.retry_count at claim time: 1 on a row requeued after an inline timeout,
+    # which is how the drain recognises a resend. Defaulted so existing constructions stay valid.
+    retry_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -320,7 +328,7 @@ class IngestStore(Protocol):
     # but wamid/delivery_status are left as-is.
     async def record_outbound_retry(self, id: int, new_wamid: str | None) -> None: ...
 
-    async def mark_outbound_suppressed(self, id: int) -> None: ...
+    async def mark_outbound_suppressed(self, id: int, code: str | None = None) -> None: ...
 
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None: ...
 
@@ -333,6 +341,17 @@ class IngestStore(Protocol):
     # Meta may already have accepted the message, so an auto-resend would duplicate it. Used on a
     # timeout/exception/cancellation after the claim; idempotent under retries.
     async def fail_outbound_if_processing(self, id: int, code: str) -> None: ...
+
+    # Inline-timeout resend (chat quality spec 2026-12-09): 'processing' -> 'queued' with
+    # retry_count 0 -> 1 and last_error_code INLINE_TIMEOUT_REQUEUED_CODE, ONLY if the row is still
+    # 'processing' with retry_count 0. Returns whether it requeued; never touches any other row.
+    async def requeue_inline_timeout_once(self, id: int) -> bool: ...
+
+    # What the mirror knows now about the order behind a fulfillment (cancelled, our shipment
+    # status, the parked delivery-confirmation state), or None if the fulfillment is not mirrored.
+    async def get_fulfillment_notify_state(
+        self, fulfillment_gid: str
+    ) -> FulfillmentNotifyState | None: ...
 
     # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before
     # their turn): each was never sent, so its outcome is KNOWN -- safe to put back to 'queued' for

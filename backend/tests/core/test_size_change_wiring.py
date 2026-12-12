@@ -1,15 +1,19 @@
 """Task 14: the exchange agent's size-change FACTS become a Confirm/Keep button message, built
 by the deterministic offer step. No mutation ever happens on this path."""
 
+from dataclasses import replace
+
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
 from app.agents.base import AgentReply
+from app.agents.exchange import run as exchange_run
 from app.channels.copy import copy_for
 from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
 from app.core.size_change import SizeChangeFacts, encode_size_payload
 from app.shopify.models import LineItem, Money, Order, ProductVariantInfo
+from tests.agents.test_exchange import _CapturingProvider, _FakeExchangeStore
 from tests.core.harness import PHONE, Harness, event
 
 GID = "gid://shopify/Order/1"
@@ -143,3 +147,63 @@ async def test_shadow_mode_sends_nothing_but_persists_the_offer(
     assert await h.unanswered() == []
     history = await h.c.conversations.recent_messages(cid, 10)
     assert history[-1].role == "assistant" and "tavas6220" in history[-1].content
+
+
+# --- the size_change switch must reach the exchange agent's AgentContext (blocker fix) ---
+# A canned AgentReply (as the tests above inject) can never catch a missing context flag: the
+# exchange agent is stubbed out. These go through the REAL turn-path context build (and, below,
+# the REAL agent prompt builder) so a dropped flag fails loudly.
+
+
+@pytest.mark.parametrize("mode,expected", [("on", True), ("off", False)])
+async def test_context_size_change_enabled_follows_controls(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list, mode: str, expected: bool
+) -> None:
+    await save_controls(h.c.config, AdminControls(
+        send_mode="live", size_change=mode, owner_alert_number="+919925491610"))
+    monkeypatch.setattr(h.c, "shopify", _WiringShopify(_order()))
+
+    async def _exchange_intent(*a: object, **k: object) -> str:
+        return "exchange"
+
+    monkeypatch.setattr(conv, "classify_intent", _exchange_intent)
+    await conv.run_turn(h.c, event("Size m karnii haii", "wamid.ctx"))
+    assert h.contexts[-1].size_change_enabled is expected
+
+
+async def test_switch_on_renders_the_contract_off_is_byte_identical_to_today(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
+) -> None:
+    # Build the AgentContext through the REAL turn path for both switch states, then feed each to
+    # the REAL exchange-agent prompt builder (not a canned reply) and inspect the system prompt.
+    async def _exchange_intent(*a: object, **k: object) -> str:
+        return "exchange"
+
+    monkeypatch.setattr(conv, "classify_intent", _exchange_intent)
+
+    async def _context_for(mode: str, mid: str) -> object:
+        await save_controls(h.c.config, AdminControls(
+            send_mode="live", size_change=mode, owner_alert_number="+919925491610"))
+        monkeypatch.setattr(h.c, "shopify", _WiringShopify(_order()))
+        await conv.run_turn(h.c, event("Size m karnii haii", mid))
+        return h.contexts[-1]
+
+    ctx_on = await _context_for("on", "wamid.on")
+    ctx_off = await _context_for("off", "wamid.off")
+
+    async def _prompt(ctx: object) -> str:
+        provider = _CapturingProvider('{"reply": "ok", "handoff": false, "create_exchange": null}')
+        await exchange_run(replace(ctx, provider=provider), _FakeExchangeStore())  # type: ignore[arg-type]
+        assert provider.captured_messages is not None
+        return provider.captured_messages[0].content
+
+    on_prompt = await _prompt(ctx_on)
+    off_prompt = await _prompt(ctx_off)
+
+    assert '"size_change"' in on_prompt
+    assert "DIFFERENT SIZE of the SAME item before it ships" in on_prompt
+    assert "size_change" not in off_prompt
+    assert "not dispatched yet" not in off_prompt
+    # Byte-identical to the pre-feature prompt: forcing the captured on-context's flag False must
+    # produce exactly the off-prompt, proving the switch is the ONLY thing that changes the prompt.
+    assert off_prompt == await _prompt(replace(ctx_on, size_change_enabled=False))  # type: ignore[arg-type]

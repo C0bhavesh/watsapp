@@ -1425,6 +1425,11 @@ async def _agent_reply(
         exchange_requests=exchange_requests,
         cancel_notes=cancel_notes,
         open_case=case_open,
+        # Thread the owner's size-change kill switch to the exchange agent: the size-change
+        # guidance + JSON contract are gated at the PROMPT level (error_learnings 2026-12-12),
+        # so with the switch OFF the agent behaves exactly as before the feature. Without this
+        # flag the agent never learns the capability and the feature can never trigger live.
+        size_change_enabled=controls.size_change == "on",
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)

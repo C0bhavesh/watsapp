@@ -2485,3 +2485,54 @@ async def test_post_video_event_runs_a_turn_with_the_receipt_marker(
     assert len(seen) == 1
     assert seen[0].text == VIDEO_MARKER
     assert seen[0].media.media_id == "MEDIA7"
+
+
+def _list_tap(row_id: str, title: str, message_id: str) -> bytes:
+    return json.dumps(envelope({
+        "from": "919999999999", "id": message_id, "timestamp": "1", "type": "interactive",
+        "interactive": {"type": "list_reply", "list_reply": {"id": row_id, "title": title}},
+    })).encode()
+
+
+async def test_menu_row_tap_runs_one_turn_with_the_choice_and_no_button_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turns: list[tuple[str, object]] = []
+    dispatched: list[object] = []
+
+    async def spy_run_turn(c, event, budget_seconds=None, siblings=(), menu_choice=None):
+        turns.append((event.text, menu_choice))
+
+    async def spy_dispatch(c, event):
+        dispatched.append(event)
+
+    monkeypatch.setattr("app.channels.whatsapp.run_turn", spy_run_turn)
+    monkeypatch.setattr("app.channels.whatsapp.dispatch_button", spy_dispatch)
+    await get_container().config.set_plain("send_mode", "live")
+    body = _list_tap("menu:track", "Track my order", "wamid.menu1")
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+    assert resp.status_code == 200
+    assert turns == [("Track my order", "track")]
+    assert dispatched == []
+
+
+async def test_unknown_interactive_id_still_goes_to_button_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turns: list[object] = []
+    dispatched: list[object] = []
+
+    async def spy_run_turn(c, event, budget_seconds=None, siblings=(), menu_choice=None):
+        turns.append(event)
+
+    async def spy_dispatch(c, event):
+        dispatched.append(event)
+
+    monkeypatch.setattr("app.channels.whatsapp.run_turn", spy_run_turn)
+    monkeypatch.setattr("app.channels.whatsapp.dispatch_button", spy_dispatch)
+    await get_container().config.set_plain("send_mode", "live")
+    body = _list_tap("menu:unknown", "Something", "wamid.menu2")
+    resp = await post(body, {"X-Hub-Signature-256": sign(body)})
+    assert resp.status_code == 200
+    assert turns == []
+    assert len(dispatched) == 1

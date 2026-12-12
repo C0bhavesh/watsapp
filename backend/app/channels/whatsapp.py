@@ -24,6 +24,7 @@ from app.channels.whatsapp_video_intake import video_receipt_event
 from app.config.crypto import VaultError
 from app.core.apply_status import apply_delivery_status
 from app.core.conversation import MAX_SIBLINGS, TURN_TIMEOUT_SECONDS, run_turn
+from app.core.greeting_menu import parse_menu_row_id
 from app.core.health import classify_failure, record_event
 from app.core.order_actions import dispatch_button
 from app.core.timing import timed
@@ -261,6 +262,25 @@ async def _handle_webhook(request: Request) -> Response:
                     )
                 else:
                     await run_turn(c, video_receipt_event(event), budget_seconds=remaining)
+            elif isinstance(event, InboundInteractive) and (
+                menu_choice := parse_menu_row_id(event.button_id)
+            ) is not None:
+                # A greeting-menu row tap (spec 2026-12-09): a normal conversation turn whose
+                # topic the customer chose, so it is routed deterministically, never via the LLM
+                # router. run_turn applies the send_mode kill switch itself.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        "request budget spent; skipping menu tap %s", event.message_id
+                    )
+                else:
+                    tapped = InboundText(
+                        message_id=event.message_id,
+                        wa_id=event.wa_id,
+                        text=event.button_title or menu_choice,
+                        timestamp=event.timestamp,
+                    )
+                    await run_turn(c, tapped, budget_seconds=remaining, menu_choice=menu_choice)
             elif isinstance(event, (InboundButton, InboundInteractive)):
                 # Deterministic confirm/cancel dispatch (order:confirm/cancel -> tagsAdd/
                 # orderCancel). NO LLM. A tap is processed even for a paused/handed-off

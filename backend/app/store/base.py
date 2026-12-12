@@ -21,6 +21,17 @@ from app.shopify.models import Customer, Fulfillment, Order
 NEVER_SENT_MAX_AGE_MINUTES = 60
 NEVER_SENT_EXPIRED_CODE = "never_sent_expired"
 
+# A row stuck in 'processing' longer than this (by updated_at) was abandoned by an invocation killed
+# mid-send OR left behind by the cron drain's per-run time budget: its outcome is UNKNOWN (Meta may
+# already have accepted it), so a claim run marks it TERMINAL state='failed' /
+# last_error_code=STALE_PROCESSING_CODE instead of re-queuing it -- it is NEVER resent (a resend
+# could duplicate an accepted message). Two orders of magnitude above any legitimate send window, so
+# a genuinely in-flight row is never mistaken for abandoned. Unlike NEVER_SENT_EXPIRED_CODE this
+# code is NOT excluded from the outbound-failure health digest (store/health.py), so stuck sends
+# still surface as failures.
+STALE_PROCESSING_MINUTES = 10
+STALE_PROCESSING_CODE = "stale_processing"
+
 
 class ConfigRepo(Protocol):
     async def get(self, key: str) -> str | None: ...
@@ -322,6 +333,14 @@ class IngestStore(Protocol):
     # Meta may already have accepted the message, so an auto-resend would duplicate it. Used on a
     # timeout/exception/cancellation after the claim; idempotent under retries.
     async def fail_outbound_if_processing(self, id: int, code: str) -> None: ...
+
+    # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before
+    # their turn): each was never sent, so its outcome is KNOWN -- safe to put back to 'queued' for
+    # the next run. Guarded `AND state = 'processing'` so it only ever touches a row still in that
+    # transient claimed state and NEVER an attempted row (sent/failed/undeliverable/already-queued)
+    # -- an outcome-unknown attempted row stays terminal via the normal send paths. Called once at
+    # end-of-run with exactly the skipped ids.
+    async def release_skipped_outbound(self, ids: list[int]) -> None: ...
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None: ...
 

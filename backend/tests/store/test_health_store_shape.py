@@ -17,9 +17,13 @@ class _FakeConn:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fetchrow(self, sql: str, *args: Any) -> dict[str, str]:
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.calls.append((sql, args))
-        return {"rule_key": "r"}
+        return {"rule_key": "r", "n": 0, "mx": None}
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.calls.append((sql, args))
+        return 0
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.calls.append((sql, args))
@@ -64,3 +68,41 @@ async def test_set_state_sql_never_touches_last_alerted_at() -> None:
 
     sql, _args = conn.calls[0]
     assert "last_alerted_at" not in sql
+
+
+async def test_peek_rejected_uses_strict_watermark_code_array_and_async_failures() -> None:
+    conn = _FakeConn()
+    store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
+    codes = ("131026", "131047", "131049")
+
+    assert await store.peek_rejected(NOW, codes) == (0, None)
+
+    sql, args = conn.calls[0]
+    assert "updated_at > $1" in sql  # strict watermark: an already-alerted row never re-counts
+    # includes async Meta rejections surfaced by the delivery-status webhook (finding 4)
+    assert "state IN ('failed', 'undeliverable') OR delivery_status = 'failed'" in sql
+    assert "last_error_code = ANY($2::text[])" in sql
+    assert args == (NOW, list(codes))
+
+
+async def test_commit_rejected_cursor_is_cas_on_old_watermark() -> None:
+    conn = _FakeConn()
+    store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    assert await store.commit_rejected_cursor("outbound_rejected", NOW, NOW) is True
+
+    sql, args = conn.calls[0]
+    assert "last_alerted_at = $2" in sql
+    assert "last_alerted_at IS NOT DISTINCT FROM $3" in sql
+    assert args == ("outbound_rejected", NOW, NOW)
+
+
+async def test_ensure_rejected_cursor_seed_falls_back_to_db_now() -> None:
+    conn = _FakeConn()
+    store = PostgresHealthStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.ensure_rejected_cursor("outbound_rejected", NOW)
+
+    seed_sql = conn.calls[1][0]  # [0] is the INSERT ... ON CONFLICT, [1] the seeding UPDATE
+    assert "COALESCE((SELECT max(updated_at) FROM outbound_messages), now())" in seed_sql
+    assert "WHERE rule_key = $1 AND last_alerted_at IS NULL" in seed_sql

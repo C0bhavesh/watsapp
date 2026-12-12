@@ -1036,3 +1036,58 @@ async def test_raw_rto_badge_is_normalized_to_rto_on_persist(
 
     stored = store.fulfillments[order.gid][_TRACKED.gid]
     assert stored.shipment_status == "rto"  # normalized, not "rto_delivered"
+
+
+# --- Order total disclosure (behind the "amount" reveal field) ---------------------------------
+
+from dataclasses import replace  # noqa: E402
+
+from app.agents.order_tracking import _order_line  # noqa: E402
+
+_PHONE = "+919999999999"
+
+
+def _authorized(**changes: object) -> AuthorizedOrder:
+    base = _order("tavas6220", _PHONE)
+    return AuthorizedOrder(order=replace(base, **changes), verified_phone=_PHONE)
+
+
+def test_amount_shown_when_enabled_for_a_pending_cod_order() -> None:
+    order = _authorized(total=Money("1099.00", "INR"), financial_status="PENDING")
+    text = _order_line(order, ("order_number", "status", "amount"))
+    assert "Order total: ₹1099 (Cash on Delivery: this is the amount to pay on delivery)" in text
+
+
+def test_amount_for_a_paid_prepaid_order_has_no_pay_on_delivery_note() -> None:
+    order = _authorized(
+        total=Money("1099.00", "INR"), financial_status="PAID",
+        payment_gateway_names=("razorpay",),
+    )
+    text = _order_line(order, ("order_number", "status", "amount"))
+    assert "Order total: ₹1099" in text
+    assert "amount to pay on delivery" not in text
+
+
+def test_amount_withheld_when_not_in_reveal_fields() -> None:
+    order = _authorized(total=Money("1099.00", "INR"), financial_status="PENDING")
+    text = _order_line(order, ("order_number", "status", "items", "tracking"))
+    assert "1099" not in text
+    assert "Order total" not in text
+
+
+def test_amount_shown_even_when_status_is_withheld() -> None:
+    order = _authorized(total=Money("1099.00", "INR"), financial_status="PENDING")
+    text = _order_line(order, ("order_number", "amount"))
+    assert "Order total: ₹1099" in text
+    assert "payment status" not in text
+
+
+def test_amount_line_omitted_when_the_order_has_no_total() -> None:
+    order = _authorized(total=None)
+    assert "Order total" not in _order_line(order, ("order_number", "status", "amount"))
+
+
+def test_non_inr_total_uses_the_currency_code() -> None:
+    order = _authorized(total=Money("12.50", "USD"), financial_status="PAID",
+                        payment_gateway_names=("stripe",))
+    assert "Order total: 12.50 USD" in _order_line(order, ("status", "amount"))

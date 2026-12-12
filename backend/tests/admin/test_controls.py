@@ -242,6 +242,23 @@ def test_tracking_is_an_accepted_reveal_field_and_default_enabled() -> None:
     assert AdminControls(reveal_fields=["tracking"]).reveal_fields == ["tracking"]
 
 
+def test_amount_is_an_accepted_reveal_field_but_off_by_default() -> None:
+    # "amount" (2026-12-10) discloses the order total / COD amount-to-pay. Disclosure is opt-in:
+    # it is an accepted field and admin-toggleable, but OFF by default -- the owner ticks it in
+    # the admin panel later (an owner gate), so a fresh install never states amounts.
+    from app.admin.controls import REVEAL_ALLOWED, AdminControls
+
+    assert "amount" in REVEAL_ALLOWED
+    assert "amount" not in AdminControls().reveal_fields
+    assert AdminControls(reveal_fields=["amount"]).reveal_fields == ["amount"]
+
+
+def test_all_six_reveal_fields_fit_the_cap() -> None:
+    from app.admin.controls import REVEAL_ALLOWED, AdminControls
+
+    assert len(AdminControls(reveal_fields=list(REVEAL_ALLOWED)).reveal_fields) == 6
+
+
 async def test_vip_threshold_roundtrip(master_key: str) -> None:
     from app.admin.controls import AdminControls, load_controls, save_controls
     from app.config.crypto import SecretVault

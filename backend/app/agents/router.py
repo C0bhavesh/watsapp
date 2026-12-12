@@ -30,11 +30,14 @@ right after the bot asked for an order number is order_tracking, not customer_su
 - order_tracking: asking about an existing order -- its status, cancellation, tracking, or \
 when it will arrive / how long delivery will take. A bare delivery-timing question or a short \
 follow-up continuing an order conversation ("delivery", "when will it arrive", "how long", \
-"any time") belongs here, NOT policy.
+"any time") belongs here, NOT policy. A question about how much THEY must pay for an order they \
+placed ("how much do I pay", "my COD amount", "kitna payment karna hai", "order total") belongs \
+here too, not policy.
 - product_search: asking whether a specific product/item/size/color is available, or to \
 find something specific.
 - policy: asking about GENERAL store policy -- return, exchange, or refund rules, COD \
-availability, shipping charges, or whether the store ships to a place -- OR a customer stating \
+availability (general COD policy only, never the amount of a specific order the customer \
+placed), shipping charges, or whether the store ships to a place -- OR a customer stating \
 they want to return an item with NO mention of damage/defect/wrong item (the store's answer to \
 "I want to return this" IS the return policy itself: this bot does not process returns, only \
 states whether one is possible). Never the delivery timing of an order the customer has already \

@@ -300,3 +300,14 @@ def test_router_prompt_exchange_covers_status_questions_not_order_tracking() -> 
     exchange_bullet = _ROUTER_PROMPT[exchange_bullet_start:next_bullet_start]
     assert "where is my exchange" in exchange_bullet
     assert "not order_tracking" in exchange_bullet
+
+
+def test_router_prompt_sends_order_specific_payment_questions_to_order_tracking() -> None:
+    from app.agents.router import _ROUTER_PROMPT
+
+    lowered = _ROUTER_PROMPT.lower()
+    assert "how much" in lowered and "cod amount" in lowered
+    order_tracking_bullet = lowered.split("- order_tracking:")[1].split("- product_search:")[0]
+    assert "how much" in order_tracking_bullet
+    policy_bullet = lowered.split("- policy:")[1].split("- recommendations:")[0]
+    assert "general cod" in policy_bullet

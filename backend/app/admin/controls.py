@@ -27,7 +27,10 @@ _MODEL_ID_RE = re.compile(r"^[a-z0-9_]+/[A-Za-z0-9._-]{1,100}\Z")
 # that decision, still independently admin-toggleable like every other value here.
 # "tracking" surfaces the Shopify courier/tracking link when the order is shipped (Q10, already
 # answered) -- pre-approved, default-enabled, still admin-toggleable.
-REVEAL_ALLOWED: tuple[str, ...] = ("order_number", "email", "status", "items", "tracking")
+# "amount" (2026-12-10) discloses the order total, COD amount-to-pay included; owner-directed,
+# admin-toggleable, and OFF by default -- disclosure is opt-in, so a fresh install never states
+# amounts until the owner ticks it in the admin panel.
+REVEAL_ALLOWED: tuple[str, ...] = ("order_number", "email", "status", "items", "tracking", "amount")
 
 # Per-tag cap: Shopify tags max out at 255 chars, so an over-long tag would fail at runtime
 # inside tagsAdd — reject it at the edge instead.
@@ -50,9 +53,11 @@ class AdminControls(BaseModel):
     send_mode: Literal["off", "shadow", "allowlist", "live"] = "off"
     allowlist_phones: list[str] = Field(default_factory=list, max_length=50)
     push_policy: Literal["cod_only", "all", "all_prepaid_no_buttons"] = "cod_only"
+    # "amount" is intentionally NOT in the default: amount disclosure is opt-in, so the owner must
+    # tick it in the admin panel before the bot states any order total. The cap allows all six.
     reveal_fields: list[str] = Field(
         default_factory=lambda: ["order_number", "email", "status", "items", "tracking"],
-        max_length=5,
+        max_length=6,
     )
     tags: TagLists = Field(
         default_factory=lambda: TagLists(

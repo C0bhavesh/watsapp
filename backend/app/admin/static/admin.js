@@ -324,6 +324,7 @@ async function loadControls() {
   el("c-rv-status").checked = c.reveal_fields.includes("status");
   el("c-rv-items").checked = c.reveal_fields.includes("items");
   el("c-rv-tracking").checked = c.reveal_fields.includes("tracking");
+  el("c-rv-amount").checked = c.reveal_fields.includes("amount");
   el("c-tags-pending").value = c.tags.pending.join(", ");
   el("c-tags-confirmed").value = c.tags.confirmed.join(", ");
   el("c-tags-cancelled").value = c.tags.cancelled.join(", ");
@@ -336,6 +337,7 @@ el("c-save").addEventListener("click", async () => {
   if (el("c-rv-status").checked) reveal.push("status");
   if (el("c-rv-items").checked) reveal.push("items");
   if (el("c-rv-tracking").checked) reveal.push("tracking");
+  if (el("c-rv-amount").checked) reveal.push("amount");
   const body = {
     send_mode: el("c-send-mode").value,
     allowlist_phones: csv(el("c-allowlist").value),

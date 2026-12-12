@@ -183,13 +183,17 @@ def test_extract_reply_text_falls_back_on_unquoted_key_json() -> None:
 
 def test_default_reveal_fields_tracks_the_admin_allowed_set() -> None:
     """``agents`` deliberately does not import the admin adapter, so the mirrored default is
-    pinned here instead -- if REVEAL_ALLOWED or the AdminControls default ever changes, this
-    fails rather than silently leaving order_tracking on a stale disclosure set."""
+    pinned here instead -- if the AdminControls reveal_fields default ever changes, this fails
+    rather than silently leaving order_tracking on a stale disclosure set. ``amount`` (2026-12-10)
+    is opt-in: it is in REVEAL_ALLOWED but NOT in the default, so the default is a strict subset of
+    the allowed set and the hardcoded fallback never discloses amounts unless the admin enables it.
+    """
     from app.admin.controls import REVEAL_ALLOWED, AdminControls
     from app.agents.base import DEFAULT_REVEAL_FIELDS
 
-    assert DEFAULT_REVEAL_FIELDS == REVEAL_ALLOWED
     assert DEFAULT_REVEAL_FIELDS == tuple(AdminControls().reveal_fields)
+    assert set(DEFAULT_REVEAL_FIELDS) <= set(REVEAL_ALLOWED)
+    assert "amount" in REVEAL_ALLOWED and "amount" not in DEFAULT_REVEAL_FIELDS
 
 
 @pytest.mark.parametrize(

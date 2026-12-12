@@ -26,6 +26,7 @@ from app.shopify.models import (
     Money,
     Order,
     Product,
+    ProductVariantInfo,
     normalize_order_name,
 )
 from app.shopify.token_manager import TokenManager
@@ -266,6 +267,19 @@ def _product_from_node(node: dict[str, Any]) -> Product:
         available=available,
         product_type=node.get("productType"),
         tags=tuple(node.get("tags") or ()),
+    )
+
+
+def _variant_from_node(node: dict[str, Any]) -> ProductVariantInfo:
+    return ProductVariantInfo(
+        gid=str(node["id"]),
+        title=str(node.get("title", "")),
+        price=str(node.get("price", "")),
+        selected_options=tuple(
+            (str(o.get("name", "")), str(o.get("value", "")))
+            for o in node.get("selectedOptions") or []
+        ),
+        available_for_sale=bool(node.get("availableForSale")),
     )
 
 
@@ -536,6 +550,28 @@ class ShopifyClient:
         )
         edges = (data.get("products") or {}).get("edges") or []
         return [_product_from_node(e["node"]) for e in edges]
+
+    async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
+        """Live variants of one product for the pre-dispatch size change.
+
+        No stock fields are read (the catalog does not track stock in Shopify); the size-change
+        decision gates only on `availableForSale`. A missing product returns `[]`. A product with
+        more than 100 variants raises `ShopifyGraphQLError` -- a partial list could wrongly report a
+        size as missing, so the caller must fail closed rather than offer a guess.
+        """
+        data = await self._graphql(
+            "query($id: ID!) { product(id: $id) { id variants(first: 100) { "
+            "pageInfo { hasNextPage } nodes { id title price availableForSale "
+            "selectedOptions { name value } } } } }",
+            {"id": product_gid},
+        )
+        product = data.get("product")
+        if not product:
+            return []
+        variants = product.get("variants") or {}
+        if (variants.get("pageInfo") or {}).get("hasNextPage"):
+            raise ShopifyGraphQLError(["variants truncated"])
+        return [_variant_from_node(n) for n in variants.get("nodes") or []]
 
     async def add_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(

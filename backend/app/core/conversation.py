@@ -83,6 +83,7 @@ from app.core.turn_batching import Batch, lead_turns, monotonic_now
 from app.deps import Container, active_llm
 from app.knowledge.loader import SEEDS_DIR, KnowledgeLoader
 from app.providers.base import LLMProvider, Message
+from app.providers.resilient import ResilientProvider
 from app.shopify.models import ORDER_NUMBER_DIGIT_LENGTH, AuthorizedOrder
 
 logger = logging.getLogger("app.core.conversation")
@@ -495,9 +496,14 @@ async def _answer_batch(
         await record_event(c, KIND_TURN_FALLBACK, "llm_not_configured")
         reply_text = copy_for("error_fallback", controls.default_language)
     else:
+        provider, model, api_key, extra_params = llm
+        # Retry once, then the owner's backup model, BELOW the agents (they catch ProviderError
+        # themselves). A fresh wrapper per batch, so `exhausted` counts only this batch.
+        resilient = ResilientProvider(provider, controls.llm_backup_model or None)
         try:
             agent = await _agent_reply(
-                c, batch_event, history, phone, is_vip, llm, controls,
+                c, batch_event, history, phone, is_vip,
+                (resilient, model, api_key, extra_params), controls,
                 case_open=existing_case is not None,
             )
             reply_text, handoff = agent.text, agent.handoff
@@ -511,6 +517,11 @@ async def _answer_batch(
             await record_event(c, KIND_TURN_FALLBACK, "agent_exception")
             reply_text = copy_for("error_fallback", controls.default_language)
             handoff = False
+        if resilient.exhausted:
+            # Every attempt failed and the customer gets the fixed fallback. One event per batch:
+            # it feeds the aggregate turn_degraded health rule, never a per-error page, and never
+            # a case (spec 2026-12-09).
+            await record_event(c, KIND_TURN_FALLBACK, "llm_unavailable")
 
     if not reply_text.strip():
         # A completion that's e.g. only a code fence, or an agent's own degraded reply, can strip

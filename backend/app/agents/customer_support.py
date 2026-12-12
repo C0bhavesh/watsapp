@@ -64,8 +64,9 @@ async def run(context: AgentContext) -> AgentReply:
     An explicit English request for a person is matched deterministically and hands off
     immediately, skipping the LLM call entirely. Everything else gets exactly one attempt: if
     the model judges it cannot resolve the issue it returns ``handoff: true`` itself, which is
-    how a Hindi/Hinglish/Gujarati request the phrase list cannot match still escalates. A
-    provider failure, or the model's own safe-fallback degradation, is "could not help" too.
+    how a Hindi/Hinglish/Gujarati request the phrase list cannot match still escalates. The
+    model's own safe-fallback degradation is "could not help" too; a provider failure is not
+    (it returns the plain fallback, no handoff).
 
     Setting the conversation pause is NOT this agent's job -- it returns ``handoff`` and
     ``core.conversation`` opens (or updates) the support case for whichever agent asked for it.
@@ -93,7 +94,10 @@ async def run(context: AgentContext) -> AgentReply:
             extra_params=context.extra_params,
         )
     except ProviderError:
-        return AgentReply(text=f"{fallback} {HANDOFF_MESSAGE}", handoff=True)
+        # A provider error is not "could not help": the retry and the backup model already ran
+        # inside the provider wrapper (providers/resilient.py). Opening a case here paged the
+        # owner on every outage (spec 2026-12-09), so this degrades to the plain fallback only.
+        return AgentReply(text=fallback)
 
     reply = extract_reply_text(result.text, fallback)
     data = extract_json_blob(result.text)

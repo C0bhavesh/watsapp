@@ -134,7 +134,7 @@ async def test_run_with_no_orders_asks_for_order_number() -> None:
 async def test_run_on_provider_error_returns_safe_fallback() -> None:
     provider = _FixedProvider(raises=ProviderError("down", ProviderErrorKind.TIMEOUT))
     result = await run(_context(provider, "where is my order", []))
-    assert "team" in result.text
+    assert "Something went wrong" in result.text
 
 
 async def test_unfulfilled_order_is_cancel_eligible() -> None:

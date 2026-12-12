@@ -114,3 +114,16 @@ def test_intake_ask_order_lists_the_orders_in_every_language() -> None:
 
 def test_emoji_sorry_english_wording_is_exact() -> None:
     assert copy_for("emoji_sorry", "en") == "Sorry to hear that. What went wrong?"
+
+
+def test_error_fallback_is_the_plain_retry_message() -> None:
+    assert copy_for("error_fallback", "en") == (
+        "Something went wrong on our end. Please try again shortly."
+    )
+
+
+def test_error_fallback_promises_no_handoff_in_any_language() -> None:
+    # No case opens on a provider error any more, so the copy must not promise the team.
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for("error_fallback", language)
+        assert not any(word in text.lower() for word in ("team", "टीम", "ટીમ")), language

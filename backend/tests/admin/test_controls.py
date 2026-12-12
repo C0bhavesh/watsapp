@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.deps import get_container
@@ -56,6 +57,7 @@ def test_put_roundtrip(client: TestClient) -> None:
         "vip_order_count_threshold": 5,
         "public_base_url": "https://bot.example.com",
         "owner_alert_number": "",
+        "llm_backup_model": "",
     }
     assert client.put("/admin/controls", json=doc).status_code == 200
     assert client.get("/admin/controls").json() == doc
@@ -234,3 +236,23 @@ async def test_vip_threshold_roundtrip(master_key: str) -> None:
     await save_controls(config, AdminControls(vip_order_count_threshold=5))
     loaded = await load_controls(config)
     assert loaded.vip_order_count_threshold == 5
+
+
+def test_llm_backup_model_defaults_empty_and_roundtrips(client: TestClient) -> None:
+    login(client)
+    base = client.get("/admin/controls").json()
+    assert base["llm_backup_model"] == ""
+    body = {**base, "llm_backup_model": "vertex_ai/gemini-2.5-flash"}
+    assert client.put("/admin/controls", json=body).status_code == 200
+    assert client.get("/admin/controls").json()["llm_backup_model"] == "vertex_ai/gemini-2.5-flash"
+    assert client.put("/admin/controls", json={**base, "llm_backup_model": ""}).status_code == 200
+    assert client.get("/admin/controls").json()["llm_backup_model"] == ""
+
+
+@pytest.mark.parametrize(
+    "bad", ["gemini-2.5-flash", "vertex_ai/", "vertex_ai/gem ini", "VERTEX/x", "a/" + "x" * 130]
+)
+def test_llm_backup_model_rejects_malformed_ids(client: TestClient, bad: str) -> None:
+    login(client)
+    base = client.get("/admin/controls").json()
+    assert client.put("/admin/controls", json={**base, "llm_backup_model": bad}).status_code == 422

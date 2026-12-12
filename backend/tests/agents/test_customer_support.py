@@ -3,6 +3,7 @@ import json
 from app.agents import customer_support
 from app.agents.base import AgentContext
 from app.agents.customer_support import HANDOFF_MESSAGE, run
+from app.channels.copy import copy_for
 from app.providers.base import CompletionResult, Message, ProviderError, ProviderErrorKind
 
 
@@ -110,11 +111,14 @@ async def test_missing_handoff_key_does_not_hand_off() -> None:
     assert (await run(_context(provider, "hi"))).handoff is False
 
 
-async def test_provider_failure_triggers_handoff() -> None:
+async def test_provider_failure_returns_the_plain_fallback_without_handoff() -> None:
+    """A transient provider error is not an escalation: no case, no owner page (spec 2026-12-09).
+    The retry and backup model already ran inside the provider wrapper."""
     provider = _FixedProvider(raises=ProviderError("down", ProviderErrorKind.TIMEOUT))
     result = await run(_context(provider, "hi"))
-    assert result.handoff is True
-    assert HANDOFF_MESSAGE in result.text
+    assert result.handoff is False
+    assert HANDOFF_MESSAGE not in result.text
+    assert result.text == copy_for("error_fallback", "en")
 
 
 async def test_safe_fallback_degradation_also_triggers_handoff() -> None:

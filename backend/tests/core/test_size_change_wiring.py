@@ -112,18 +112,29 @@ async def test_eligible_sends_a_confirm_button_not_text(
     assert history[-1].role == "assistant" and history[-1].content == body
 
 
-async def test_out_of_stock_opens_a_case_with_the_generic_ack(
+async def test_out_of_stock_opens_a_case_with_the_reason_then_the_ack(
     h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
 ) -> None:
     await _arm(h, monkeypatch, _order(),
                variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s2"))
     assert buttons == []
-    assert h.sent == [copy_for("case_opened", "en")]
+    # Two messages, in order: the specific reason first, then the standard 48-hour case ack.
+    assert h.sent == [
+        copy_for("size_change_unavailable", "en").format(new="L"),
+        copy_for("case_opened", "en"),
+    ]
     cid = await h.conversation_id()
     case = await h.c.cases.get_open(cid)
     assert case is not None and case.category == "other"
     assert len(h.ops_alerts) == 1
+    # Both messages are persisted in transcript order.
+    history = await h.c.conversations.recent_messages(cid, 10)
+    assistant = [m.content for m in history if m.role == "assistant"]
+    assert assistant[-2:] == [
+        copy_for("size_change_unavailable", "en").format(new="L"),
+        copy_for("case_opened", "en"),
+    ]
 
 
 async def test_fulfilled_order_is_too_late_no_case(
@@ -165,6 +176,26 @@ async def test_shadow_mode_sends_nothing_but_persists_the_offer(
     assert await h.unanswered() == []
     history = await h.c.conversations.recent_messages(cid, 10)
     assert history[-1].role == "assistant" and "tavas6220" in history[-1].content
+
+
+async def test_shadow_mode_offer_case_persists_both_messages_sends_neither(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
+) -> None:
+    # Two-message case handoff under shadow: NEITHER message is sent and NO case opens, but both
+    # the reason and the ack are persisted for the transcript (both-or-neither on sending).
+    await _arm(h, monkeypatch, _order(),
+               variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)],
+               send_mode="shadow")
+    await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s5"))
+    assert buttons == [] and h.sent == []
+    cid = await h.conversation_id()
+    assert await h.c.cases.get_open(cid) is None
+    history = await h.c.conversations.recent_messages(cid, 10)
+    assistant = [m.content for m in history if m.role == "assistant"]
+    assert assistant[-2:] == [
+        copy_for("size_change_unavailable", "en").format(new="L"),
+        copy_for("case_opened", "en"),
+    ]
 
 
 # --- the size_change switch must reach the exchange agent's AgentContext (blocker fix) ---

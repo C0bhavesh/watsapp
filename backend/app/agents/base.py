@@ -154,6 +154,11 @@ class AgentReply:
     size_change: SizeChangeFacts | None = None
     # (button id, title) pairs: set by conversation.py (the size-change offer), never by an agent.
     buttons: tuple[tuple[str, str], ...] | None = None
+    # Set only by the size-change OFFER step when it hands a customer to the team: the specific
+    # reason (size_change_unavailable / size_change_not_possible) is sent as a FIRST message, then
+    # the standard case_opened ack as a SECOND -- the ack does not replace the reason (owner
+    # decision 2026-12-12). Never set by an agent.
+    handoff_pre_ack: str | None = None
 
 
 def personality_for(context: AgentContext) -> str:

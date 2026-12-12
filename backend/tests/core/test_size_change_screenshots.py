@@ -199,7 +199,11 @@ async def test_size_chat_out_of_stock_opens_a_case(
 
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s2"))
     assert replay_buttons == []
-    assert h.sent == [copy_for("case_opened", "en")]
+    # The specific out-of-stock reason first, then the standard 48-hour case ack (owner 2026-12-12).
+    assert h.sent == [
+        copy_for("size_change_unavailable", "en").format(new="L"),
+        copy_for("case_opened", "en"),
+    ]
     cid = await h.conversation_id()
     case = await h.c.cases.get_open(cid)
     assert case is not None and case.category == "other"

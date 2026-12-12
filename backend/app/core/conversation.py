@@ -443,6 +443,10 @@ class _ReplyPlan:
     # A size-change offer: _deliver sends an interactive button message (the body in reply_text is
     # still what is persisted). Cleared when a handoff ack replaces the reply text.
     buttons: tuple[tuple[str, str], ...] | None = None
+    # A size-change offer that hands over: the specific reason sent as a FIRST message before the
+    # fixed ack in reply_text. Both are persisted; both are sent only when will_send (owner
+    # 2026-12-12). None for every other reply.
+    pre_ack_text: str | None = None
 
 
 async def _answer_batch(
@@ -532,6 +536,7 @@ async def _answer_batch(
     handoff = False
     complaint_kind: ComplaintKind | None = None
     buttons: tuple[tuple[str, str], ...] | None = None
+    handoff_pre_ack: str | None = None
     send_menu = False
     menu_choice = _take_menu_choice()
     language = controls.default_language
@@ -568,6 +573,7 @@ async def _answer_batch(
             reply_text, handoff = agent.text, agent.handoff
             complaint_kind = agent.complaint_kind
             buttons = agent.buttons
+            handoff_pre_ack = agent.handoff_pre_ack
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
             # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
@@ -621,9 +627,14 @@ async def _answer_batch(
         return False
     # A handoff ack (fixed copy) replaces the reply text, so a size-change offer's buttons must be
     # dropped with it -- never attach Confirm/Keep buttons to a case acknowledgement.
-    plan_buttons = None if (decision is not None and decision.reply_text is not None) else buttons
+    ack_replaces = decision is not None and decision.reply_text is not None
+    plan_buttons = None if ack_replaces else buttons
+    # A size-change OFFER handoff keeps its specific reason as a FIRST message before the ack
+    # (owner 2026-12-12); only meaningful when the ack actually replaces the reply text.
+    pre_ack_text = handoff_pre_ack if ack_replaces else None
     plan = _ReplyPlan(
-        reply_text, decision, existing_case, send_menu=send_menu, buttons=plan_buttons
+        reply_text, decision, existing_case, send_menu=send_menu, buttons=plan_buttons,
+        pre_ack_text=pre_ack_text,
     )
     if (
         collect_kind is not None
@@ -745,8 +756,16 @@ async def _deliver(
     # here raises _BatchMarkFailedError by design; the `answer` closure in _run_turn catches it
     # and stops leading, so it never reaches a retry that re-answers the batch. Nothing has been
     # sent yet, so the messages simply stay unanswered for the next inbound message.
+    pre_ack_message_id: int | None = None
     try:
         async with timed("persist_turn"):
+            # A size-change offer handoff persists its reason FIRST (message 1), then the ack
+            # (message 2), so the transcript order matches what the customer sees. Both persist
+            # even in shadow; sending is gated by will_send below.
+            if plan.pre_ack_text is not None:
+                pre_ack_message_id = await persist_turn(
+                    c.conversations, conversation_id, plan.pre_ack_text
+                )
             assistant_message_id = await persist_turn(
                 c.conversations, conversation_id, reply_text
             )
@@ -800,6 +819,16 @@ async def _deliver(
     # send). persist still runs for a shadow turn; case recording does not.
     if not will_send:
         return True
+
+    # Message 1 of a size-change offer handoff: the specific reason, sent (only after the batch is
+    # marked answered, so a retry can't double-send) BEFORE the fixed ack below.
+    if plan.pre_ack_text is not None:
+        pre_result = await send_text(c.http, wa_cfg, event.wa_id, plan.pre_ack_text)
+        if pre_ack_message_id is not None and pre_result.ok and pre_result.wamid:
+            try:
+                await c.conversations.set_message_wamid(pre_ack_message_id, pre_result.wamid)
+            except Exception:
+                logger.warning("size-change offer: reason wamid not recorded (best effort)")
 
     async with timed("send_text"):
         if plan.send_menu:
@@ -1448,6 +1477,9 @@ async def _agent_reply(
             agent_reply = replace(
                 agent_reply, text=outcome.text, handoff=outcome.handoff,
                 buttons=outcome.buttons, size_change=None,
+                # When the offer hands over, keep the specific reason as a leading message: _deliver
+                # sends it first, then the case_opened ack as a second message (owner 2026-12-12).
+                handoff_pre_ack=outcome.text if outcome.handoff else None,
             )
         else:
             agent_reply = replace(agent_reply, size_change=None)

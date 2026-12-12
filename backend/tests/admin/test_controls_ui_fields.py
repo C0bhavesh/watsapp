@@ -10,6 +10,7 @@ FIELDS = [
     ("c-backup-model", "llm_backup_model"),
     ("c-proactive", "proactive_shipping"),
     ("c-delayed-days", "delayed_transit_days"),
+    ("c-size-change", "size_change"),
 ]
 
 

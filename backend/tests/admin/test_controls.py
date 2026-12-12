@@ -40,6 +40,17 @@ def test_proactive_controls_default_off_and_validate(client: TestClient) -> None
         assert client.put("/admin/controls", json={**base, **bad}).status_code == 422
 
 
+def test_size_change_defaults_off_and_validates(client: TestClient) -> None:
+    login(client)
+    base = client.get("/admin/controls").json()
+    # Automated pre-dispatch size change is OFF until the owner enables it after the live drill.
+    assert base["size_change"] == "off"
+    body = {**base, "size_change": "on"}
+    assert client.put("/admin/controls", json=body).status_code == 200
+    assert client.get("/admin/controls").json()["size_change"] == "on"
+    assert client.put("/admin/controls", json={**base, "size_change": "yes"}).status_code == 422
+
+
 def test_retention_days_roundtrip_and_validation(client: TestClient) -> None:
     login(client)
     base = client.get("/admin/controls").json()
@@ -74,6 +85,7 @@ def test_put_roundtrip(client: TestClient) -> None:
         "llm_backup_model": "",
         "proactive_shipping": "on",
         "delayed_transit_days": 5,
+        "size_change": "on",
     }
     assert client.put("/admin/controls", json=doc).status_code == 200
     assert client.get("/admin/controls").json() == doc

@@ -54,6 +54,9 @@ MAX_WEBHOOK_BODY_BYTES = 1_048_576
 
 TEMPLATE_NAME_SHIPPED = "order_shipped"
 TEMPLATE_NAME_DELIVERED = "order_delivered"
+# Proactive shipping templates (spec 2026-12-09): UTILITY, en only, positional [name, order].
+TEMPLATE_NAME_OUT_FOR_DELIVERY = "order_out_for_delivery"
+TEMPLATE_NAME_DELAYED = "order_delayed_in_transit"
 # Both Meta-approved in `en` ONLY (checked live during planning, same situation as every other
 # template this app sends) -- pinned regardless of the order's detected language.
 FULFILLMENT_TEMPLATE_LANGUAGE = "en"
@@ -169,12 +172,18 @@ async def _notify_fulfillment_events(
     courier via a real production payload captured during planning -- read directly from
     raw_payload since fulfillment_from_webhook_payload's Fulfillment model intentionally does not
     carry this field, see fulfillment_from_webhook_payload's own docstring).
+
+    Out-for-delivery = the raw payload's shipment_status is exactly "out_for_delivery"; it queues
+    the order_out_for_delivery template (dedupe key per fulfillment) ONLY when the proactive switch
+    is on and the order is not cancelled, and is QUEUED not sent inline (the drain's stale guard
+    re-checks the order), keeping this webhook's single inline send for the shipped notification.
     """
     is_shipped = bool(fulfillment.tracking_company) and bool(
         fulfillment.tracking_number or fulfillment.tracking_url
     )
     is_delivered = raw_payload.get("shipment_status") == "delivered"
-    if not is_shipped and not is_delivered:
+    is_out_for_delivery = raw_payload.get("shipment_status") == "out_for_delivery"
+    if not is_shipped and not is_delivered and not is_out_for_delivery:
         return
     try:
         order = await c.ingest.get_mirrored_order(order_gid)
@@ -221,6 +230,18 @@ async def _notify_fulfillment_events(
                 or EMPTY_PARAM_PLACEHOLDER,
             ],
         )
+    if is_out_for_delivery and not order.is_cancelled() and await _proactive_enabled(c):
+        # One per fulfillment (dedupe key). Queued, not sent inline: the shipped send is this
+        # webhook's single inline send budget; the drain re-checks the order (stale guard).
+        await _enqueue_and_send_fulfillment_notification(
+            c,
+            order_gid=order_gid,
+            dedupe_key=f"fulfillment_out_for_delivery:{fulfillment.gid}",
+            phone=to,
+            template=TEMPLATE_NAME_OUT_FOR_DELIVERY,
+            body_params=[name, order.name],
+            send_inline=False,
+        )
     if is_delivered:
         # RTO-aware deferral: DO NOT send order_delivered now. Delhivery stamps shipment_status
         # "delivered" on an RTO's final "delivered back to origin" scan exactly as it does on a real
@@ -254,10 +275,20 @@ def _log_notify_failure(order_gid: str, exc: BaseException) -> None:
     )
 
 
+async def _proactive_enabled(c: Container) -> bool:
+    """The owner's proactive-shipping switch, read raw so channels/ stays admin-free. A read
+    failure means off: it must never block or fail the ack."""
+    try:
+        return (await c.config.get_plain("proactive_shipping")) == "on"
+    except Exception as exc:
+        logger.warning("proactive switch read failed: type=%s", type(exc).__name__)
+        return False
+
+
 async def _enqueue_and_send_fulfillment_notification(
     c: Container, order_gid: str, dedupe_key: str, phone: str, template: str,
     body_params: list[str],
-    *, send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS,
+    *, send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS, send_inline: bool = True,
 ) -> bool:
     """Enqueue + inline-send ONE fulfillment notification. Self-contained and failure-isolated:
     it NEVER raises past this call, so one notification failing never prevents a sibling (shipped
@@ -292,6 +323,9 @@ async def _enqueue_and_send_fulfillment_notification(
     if outbound_id is None:
         # Dedupe conflict: a durable row for this dedupe_key already exists (nothing to send here —
         # its own creator / the backstop drain owns delivery). Success, not failure.
+        return True
+    if not send_inline:
+        # Queued only: the outbox-drain job sends it, so this webhook keeps a single inline send.
         return True
     try:
         await send_inline_outbound(c, outbound_id, timeout=send_timeout)

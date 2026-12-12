@@ -1006,3 +1006,13 @@ def test_gid_from_dedupe_key_accepts_admin_resend_prefix() -> None:
 
     result = _gid_from_dedupe_key("admin_resend:gid://shopify/Order/123:cod_confirmation:abc-uuid")
     assert result == "gid://shopify/Order/123:cod_confirmation:abc-uuid"
+
+
+@pytest.mark.parametrize(
+    "prefix", ["fulfillment_out_for_delivery:", "fulfillment_delayed_in_transit:"]
+)
+def test_gid_from_dedupe_key_accepts_the_proactive_prefixes(prefix: str) -> None:
+    from app.jobs.outbox_drain import _gid_from_dedupe_key
+
+    gid = "gid://shopify/Fulfillment/9"
+    assert _gid_from_dedupe_key(f"{prefix}{gid}") == gid

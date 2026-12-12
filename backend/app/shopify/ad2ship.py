@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, datetime
 from urllib.parse import quote
 
 import httpx
@@ -37,6 +38,7 @@ _LOCATION_RE = re.compile(
 )
 _LOCATION_CITY_RE = re.compile(r"^(.*?)\s*\(([^)]+)\)\s*$")
 _SCAN_AT_RE = re.compile(r'<span class="h-time">([^<]*)</span>')
+_SCAN_DATE_RE = re.compile(r'<div class="h-date"><strong>([^<]*)</strong>')
 _DATE_BOX_RE = re.compile(
     r'<div class="date-box"><span>([^<]*)</span><strong>([^<]*)</strong>'
 )
@@ -55,6 +57,10 @@ class Ad2shipTracking:
     last_scan_remark: str | None
     last_scan_at: str | None
     expected_date: str | None
+    # The newest history item's date ("Aug 29, 2026"): the courier's last movement. Used by the
+    # delayed-in-transit sweep; None when the page carries no parseable date. Last field, defaulted,
+    # so every existing construction stays valid.
+    last_scan_on: date | None = None
 
     def is_delivered_to_customer(self) -> bool:
         """True only for a genuine customer delivery (not an RTO)."""
@@ -101,6 +107,15 @@ def _split_location(raw: str) -> tuple[str | None, str | None]:
     return hub, city
 
 
+def _parse_scan_date(raw: str | None) -> date | None:
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw.strip(), "%b %d, %Y").date()
+    except ValueError:
+        return None
+
+
 def _find_expected_date(html: str) -> str | None:
     for label, value in _DATE_BOX_RE.findall(html):
         if _EXPECTED_LABEL_RE.search(label):
@@ -136,6 +151,9 @@ def _parse(html: str) -> Ad2shipTracking | None:
 
     expected_date = _find_expected_date(html)
 
+    date_match = _SCAN_DATE_RE.search(item)
+    last_scan_on = _parse_scan_date(date_match.group(1) if date_match else None)
+
     return Ad2shipTracking(
         status=status,
         status_label=status_label,
@@ -145,6 +163,7 @@ def _parse(html: str) -> Ad2shipTracking | None:
         last_scan_remark=last_scan_remark,
         last_scan_at=last_scan_at,
         expected_date=expected_date,
+        last_scan_on=last_scan_on,
     )
 
 

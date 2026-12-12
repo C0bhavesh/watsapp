@@ -23,10 +23,12 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    DELAYED_DEDUPE_PREFIX,
     INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
     STALE_PROCESSING_CODE,
+    TRANSIT_SWEEP_EXCLUDED_STATES,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -44,6 +46,7 @@ from app.store.base import (
     StoredInboundImage,
     StoredMessage,
     ThreadActivity,
+    TransitCandidate,
 )
 from app.store.postgres import MAX_MIRROR_FULFILLMENTS, _e164, _search_name_patterns
 
@@ -1014,6 +1017,33 @@ class InMemoryIngestStore:
                 delivery_confirmation_state=confirmation.state if confirmation else None,
             )
         return None
+
+    async def find_transit_candidates(
+        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
+        limit: int,
+    ) -> list[TransitCandidate]:
+        found: list[tuple[tuple[datetime, datetime], TransitCandidate]] = []
+        for order_gid, fmap in self.fulfillments.items():
+            order = self.orders.get(order_gid)
+            if order is None or order.is_cancelled():
+                continue
+            for f in fmap.values():
+                shipped_at = _parse_iso(f.created_at)
+                if shipped_at is None or not shipped_after <= shipped_at <= shipped_before:
+                    continue
+                if not f.tracking_number or f.shipment_status in TRANSIT_SWEEP_EXCLUDED_STATES:
+                    continue
+                checked = _parse_iso(f.tracking_checked_at)
+                if checked is not None and checked >= checked_before:
+                    continue
+                if f.gid in self._pending_confirmations:
+                    continue
+                if f"{DELAYED_DEDUPE_PREFIX}{f.gid}" in self.outbound:
+                    continue
+                candidate = TransitCandidate(f.gid, order_gid, f.tracking_number, shipped_at)
+                found.append(((checked or _MIN_TS, shipped_at), candidate))
+        found.sort(key=lambda item: item[0])  # never-checked (_MIN_TS) first, like NULLS FIRST
+        return [candidate for _key, candidate in found[:limit]]
 
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None:
         meta = self._meta_by_id(id)

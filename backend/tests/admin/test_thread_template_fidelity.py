@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.admin import template_cache as tc
@@ -148,3 +149,26 @@ def test_renderer_reads_the_key_the_webhook_actually_stores() -> None:
 
     assert 'template_params["image_url"]' in inspect.getsource(shopify_webhook)
     assert '"image_url"' in inspect.getsource(template_render)
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("order_out_for_delivery",
+         "Hi Suman, your Thetavas order tavas3733 is out for delivery today. Please keep your "
+         "phone reachable so the courier can contact you."),
+        ("order_delayed_in_transit",
+         "Hi Suman, your Thetavas order tavas3733 is taking a little longer than usual to "
+         "reach you. It is still on its way with the courier, and we are keeping track of it. "
+         "If you have any questions, just reply to this message."),
+    ],
+)
+def test_proactive_templates_render_their_approved_wording(template: str, expected: str) -> None:
+    import json
+
+    from app.admin.router import _template_message_text
+
+    payload = json.dumps(
+        {"template": template, "language": "en", "body_params": ["Suman", "tavas3733"]}
+    )
+    assert _template_message_text(payload) == expected

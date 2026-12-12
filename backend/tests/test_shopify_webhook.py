@@ -1433,3 +1433,51 @@ async def test_shipped_inline_send_uses_the_raised_webhook_budget(
     fbody = json.dumps(fulfillment_payload(order_gid, "gid://shopify/Fulfillment/590")).encode()
     await post(fbody, headers(fbody, topic="fulfillments/create", webhook_id="wh-f-590"))
     assert budgets == [2.5]
+
+
+async def _ofd_event(order_gid: str, fulfillment_gid: str, webhook_id: str) -> None:
+    fpayload = fulfillment_payload(order_gid, fulfillment_gid)
+    fpayload["shipment_status"] = "out_for_delivery"
+    fbody = json.dumps(fpayload).encode()
+    await post(fbody, headers(fbody, topic="fulfillments/update", webhook_id=webhook_id))
+
+
+async def test_out_for_delivery_is_queued_not_sent_inline_when_enabled() -> None:
+    order_gid, fgid = "gid://shopify/Order/600", "gid://shopify/Fulfillment/600"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-600"))
+    store = get_container().ingest
+    await get_container().config.set_plain("proactive_shipping", "on")
+    await _ofd_event(order_gid, fgid, "wh-f-600a")
+    await _ofd_event(order_gid, fgid, "wh-f-600b")  # replay: still one row
+    key = f"fulfillment_out_for_delivery:{fgid}"
+    assert [k for k in store.outbound if k == key] == [key]  # type: ignore[attr-defined]
+    params = json.loads(store.outbound[key].payload_json)  # type: ignore[attr-defined]
+    assert params == {
+        "template": "order_out_for_delivery", "language": "en",
+        "body_params": ["Suman B", "tavas3733"],
+    }
+    assert store._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
+
+
+async def test_out_for_delivery_is_not_queued_while_the_switch_is_off() -> None:
+    order_gid, fgid = "gid://shopify/Order/601", "gid://shopify/Fulfillment/601"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-601"))
+    await _ofd_event(order_gid, fgid, "wh-f-601")
+    assert f"fulfillment_out_for_delivery:{fgid}" not in get_container().ingest.outbound  # type: ignore[attr-defined]
+
+
+async def test_out_for_delivery_is_never_queued_for_a_cancelled_order() -> None:
+    from dataclasses import replace
+
+    order_gid, fgid = "gid://shopify/Order/602", "gid://shopify/Fulfillment/602"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-602"))
+    store = get_container().ingest
+    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
+        store.orders[order_gid], cancelled_at="2026-12-09T00:00:00Z"  # type: ignore[attr-defined]
+    )
+    await get_container().config.set_plain("proactive_shipping", "on")
+    await _ofd_event(order_gid, fgid, "wh-f-602")
+    assert f"fulfillment_out_for_delivery:{fgid}" not in store.outbound  # type: ignore[attr-defined]

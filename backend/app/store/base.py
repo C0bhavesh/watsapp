@@ -72,6 +72,25 @@ class PendingDeliveryConfirmation:
     state: str  # pending | sent | rto | abandoned
 
 
+# shipment_status values that take a fulfillment out of the delayed-in-transit sweep (delivered or
+# returned, a failed attempt -- out of scope for this message -- or already out for delivery).
+TRANSIT_SWEEP_EXCLUDED_STATES: tuple[str, ...] = (
+    "delivered", "failure", "rto", "undelivered", "cancelled", "out_for_delivery",
+    "attempted_delivery",
+)
+DELAYED_DEDUPE_PREFIX = "fulfillment_delayed_in_transit:"
+
+
+@dataclass(frozen=True)
+class TransitCandidate:
+    """A shipped, not-yet-delivered fulfillment the proactive-shipping sweep should re-check."""
+
+    fulfillment_gid: str
+    order_gid: str
+    tracking_number: str
+    shipped_at: datetime
+
+
 @dataclass(frozen=True)
 class MappingUpsert:
     order_gid: str
@@ -352,6 +371,17 @@ class IngestStore(Protocol):
     async def get_fulfillment_notify_state(
         self, fulfillment_gid: str
     ) -> FulfillmentNotifyState | None: ...
+
+    # Shipped, not-yet-delivered fulfillments the proactive-shipping sweep should re-check:
+    # fulfillments shipped (created) in [shipped_after, shipped_before], with a tracking number,
+    # order not cancelled, shipment_status NULL or not in TRANSIT_SWEEP_EXCLUDED_STATES, never
+    # checked or last checked before checked_before, with no pending_delivery_confirmations row and
+    # no fulfillment_delayed_in_transit: outbound row; never-checked first, then oldest check, then
+    # oldest shipment; capped at limit.
+    async def find_transit_candidates(
+        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
+        limit: int,
+    ) -> list[TransitCandidate]: ...
 
     # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before
     # their turn): each was never sent, so its outcome is KNOWN -- safe to put back to 'queued' for

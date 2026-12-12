@@ -6,7 +6,11 @@ from pathlib import Path
 import pytest
 
 STATIC = Path(__file__).parents[2] / "app" / "admin" / "static"
-FIELDS = [("c-backup-model", "llm_backup_model")]
+FIELDS = [
+    ("c-backup-model", "llm_backup_model"),
+    ("c-proactive", "proactive_shipping"),
+    ("c-delayed-days", "delayed_transit_days"),
+]
 
 
 @pytest.mark.parametrize(("element_id", "field"), FIELDS)

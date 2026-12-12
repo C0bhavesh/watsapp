@@ -75,6 +75,10 @@ class AdminControls(BaseModel):
     # Backup LLM model tried after the primary fails twice (chat quality spec 2026-12-09). Must
     # share the active provider's prefix (same credentials); "" = no backup step.
     llm_backup_model: str = Field(default="", max_length=128)
+    # Proactive shipping messages (spec 2026-12-09, part 4). Off until both Meta templates are
+    # approved; N days without a courier scan before the "delayed" message.
+    proactive_shipping: Literal["off", "on"] = "off"
+    delayed_transit_days: int = Field(default=3, ge=2, le=10)
 
     @field_validator("allowlist_phones")
     @classmethod
@@ -122,8 +126,11 @@ _STR_KEYS: tuple[str, ...] = (
     "public_base_url",
     "owner_alert_number",
     "llm_backup_model",
+    "proactive_shipping",
 )
-_INT_KEYS: tuple[str, ...] = ("push_staleness_hours", "retention_days", "vip_order_count_threshold")
+_INT_KEYS: tuple[str, ...] = (
+    "push_staleness_hours", "retention_days", "vip_order_count_threshold", "delayed_transit_days",
+)
 _JSON_KEYS: tuple[str, ...] = ("allowlist_phones", "reveal_fields", "tags")
 
 

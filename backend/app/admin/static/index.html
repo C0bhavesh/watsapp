@@ -188,6 +188,12 @@
           <input type="text" id="c-owner-alert" /></div>
         <div class="field"><label for="c-backup-model">Backup AI model (optional, e.g. vertex_ai/gemini-2.5-flash)</label>
           <input type="text" id="c-backup-model" /></div>
+        <div class="field"><label for="c-proactive">Proactive shipping messages</label>
+          <select id="c-proactive">
+            <option value="off">off</option><option value="on">on</option>
+          </select></div>
+        <div class="field"><label for="c-delayed-days">"Delayed" after days without a courier scan</label>
+          <input type="number" id="c-delayed-days" min="2" max="10" /></div>
       </div>
       <div class="field"><label>Reveal fields</label>
         <label><input type="checkbox" id="c-rv-order" style="width:auto" /> order number</label>

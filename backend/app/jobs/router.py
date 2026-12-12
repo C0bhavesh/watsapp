@@ -10,6 +10,7 @@ from app.jobs.case_reminders import run_case_reminders
 from app.jobs.delivery_confirm import run_delivery_confirm
 from app.jobs.health_check import run_health_check
 from app.jobs.outbox_drain import run_outbox_drain
+from app.jobs.proactive_shipping import run_proactive_shipping
 from app.jobs.reconcile import run_reconcile_cancels
 from app.jobs.reminders import run_send_reminders
 from app.jobs.retention import run_retention_purge
@@ -28,6 +29,7 @@ JOBS: dict[str, JobFn] = {
     "delivery_confirm": run_delivery_confirm,
     "health_check": run_health_check,
     "case_reminders": run_case_reminders,
+    "proactive_shipping": run_proactive_shipping,
 }
 
 

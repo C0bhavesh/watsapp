@@ -26,6 +26,20 @@ def test_defaults(client: TestClient) -> None:
     assert body["retention_days"] == 0
 
 
+def test_proactive_controls_default_off_and_validate(client: TestClient) -> None:
+    login(client)
+    base = client.get("/admin/controls").json()
+    assert base["proactive_shipping"] == "off"
+    assert base["delayed_transit_days"] == 3
+    body = {**base, "proactive_shipping": "on", "delayed_transit_days": 4}
+    assert client.put("/admin/controls", json=body).status_code == 200
+    saved = client.get("/admin/controls").json()
+    assert (saved["proactive_shipping"], saved["delayed_transit_days"]) == ("on", 4)
+    for bad in ({"proactive_shipping": "yes"}, {"delayed_transit_days": 1},
+                {"delayed_transit_days": 11}):
+        assert client.put("/admin/controls", json={**base, **bad}).status_code == 422
+
+
 def test_retention_days_roundtrip_and_validation(client: TestClient) -> None:
     login(client)
     base = client.get("/admin/controls").json()
@@ -58,6 +72,8 @@ def test_put_roundtrip(client: TestClient) -> None:
         "public_base_url": "https://bot.example.com",
         "owner_alert_number": "",
         "llm_backup_model": "",
+        "proactive_shipping": "on",
+        "delayed_transit_days": 5,
     }
     assert client.put("/admin/controls", json=doc).status_code == 200
     assert client.get("/admin/controls").json() == doc

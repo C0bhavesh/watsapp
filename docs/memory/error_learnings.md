@@ -11,6 +11,11 @@
 ---
 <!-- entries below -->
 
+## [2026-12-12] Follow the owner-brief default over the plan when they conflict (amount reveal OFF)
+**Mistake/Issue:** The order-amount plan (`2026-12-10-order-amount-and-size-edit.md`, Task 1) default-ENABLES the new `amount` reveal field — its tests assert `"amount" in AdminControls().reveal_fields` and pin `DEFAULT_REVEAL_FIELDS == REVEAL_ALLOWED`. The developer brief overrode this: amount disclosure must be OPT-IN (default OFF; the owner ticks it in the panel, an owner gate). Blindly following the plan's tests would have shipped amounts on by default.
+**Correct:** add `amount` to `REVEAL_ALLOWED` (6 values, `max_length=6`) but KEEP it out of the `reveal_fields` default_factory AND out of `DEFAULT_REVEAL_FIELDS` (agents/base.py stays the five-field default). Adapt `test_default_reveal_fields_tracks_the_admin_allowed_set`: the invariant is no longer `DEFAULT_REVEAL_FIELDS == REVEAL_ALLOWED` but `DEFAULT_REVEAL_FIELDS == tuple(AdminControls().reveal_fields)` AND `set(DEFAULT_REVEAL_FIELDS) <= set(REVEAL_ALLOWED)` with amount present in the allowed set but not the default.
+**Pattern:** when a launch brief states a decision that contradicts the written plan, the brief wins — adapt the plan's tests rather than forcing them. A disclosure/PII control defaults CLOSED (off) unless an owner explicitly opts in.
+
 ## [2026-07-28] Shopify orders are NOT searchable by phone
 **Mistake/Issue:** `orders(query:"phone:...")` silently ignores the phone filter — it looks like it works but returns unfiltered results.
 **Correct:** maintain our own `order_mappings` (phone_e164 → order_gid) filled from the `orders/create` webhook; fallback: `customers(query:"phone:...")` → `orders(query:"customer_id:...")`.

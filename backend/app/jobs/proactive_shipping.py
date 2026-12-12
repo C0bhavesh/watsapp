@@ -78,9 +78,11 @@ async def run_proactive_shipping(c: Container) -> dict[str, Any]:
         return {"checked": 0, "reason": "proactive_shipping off"}
     now = datetime.now(UTC)
     days = controls.delayed_transit_days
+    # No lower ship-age bound: out-for-delivery is triggered by status change, so a freshly shipped
+    # fulfillment must still be a candidate. The delay window (`days`) is applied only in the
+    # delayed decision below (is_delayed_in_transit), not to candidate selection.
     candidates = await c.ingest.find_transit_candidates(
         shipped_after=now - _LOOKBACK,
-        shipped_before=now - timedelta(days=days),
         checked_before=now - _RECHECK_AFTER,
         limit=_BATCH_LIMIT,
     )

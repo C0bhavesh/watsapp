@@ -1019,8 +1019,7 @@ class InMemoryIngestStore:
         return None
 
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
-        limit: int,
+        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
     ) -> list[TransitCandidate]:
         found: list[tuple[tuple[datetime, datetime], TransitCandidate]] = []
         for order_gid, fmap in self.fulfillments.items():
@@ -1029,7 +1028,7 @@ class InMemoryIngestStore:
                 continue
             for f in fmap.values():
                 shipped_at = _parse_iso(f.created_at)
-                if shipped_at is None or not shipped_after <= shipped_at <= shipped_before:
+                if shipped_at is None or shipped_at < shipped_after:
                     continue
                 if not f.tracking_number or f.shipment_status in TRANSIT_SWEEP_EXCLUDED_STATES:
                     continue

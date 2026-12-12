@@ -46,6 +46,8 @@ from app.channels.whatsapp_sender import (
 from app.core.notify_guard import (
     KIND_DELIVERED,
     KIND_SHIPPED,
+    PROACTIVE_KINDS,
+    PROACTIVE_OFF_SUPPRESS_CODE,
     RESEND_TIMEOUT_CODE,
     STALE_SUPPRESS_CODE,
     is_resend,
@@ -351,6 +353,15 @@ async def send_one_outbound(
         return OUTCOME_SUPPRESSED
 
     kind = kind_of(row.dedupe_key)
+    # Proactive shipping kill switch: the webhook only queues proactive rows (send_inline=False)
+    # for the drain, and a Meta 5xx / connect-phase error / stale_check_error can bump one back to
+    # 'queued' -- so the switch must be re-checked HERE too, or a proactive row still goes out after
+    # the owner turned the feature off. Checked before the stale guard so an off switch wins even
+    # for a row the stale guard would have let through. Shipped/delivered rows are unaffected.
+    if kind in PROACTIVE_KINDS and controls.proactive_shipping != "on":
+        logger.info("outbox drain: row %s (%s) suppressed (proactive_shipping off)", row.id, kind)
+        await c.ingest.mark_outbound_suppressed(row.id, PROACTIVE_OFF_SUPPRESS_CODE)
+        return OUTCOME_SUPPRESSED
     if needs_stale_check(kind, row.retry_count):
         # A resend, or a proactive message: drop it if the order moved past it meanwhile.
         try:
@@ -435,11 +446,17 @@ async def send_one_outbound(
             raise
         # Cron path, resend case (chat quality spec 2026-12-09): a shipped/delivered row requeued
         # ONCE after an inline timeout that TIMES OUT AGAIN here is terminal 'resend_timeout' with
-        # one owner alert — never a third send. A connect-phase failure (nothing reached Meta) is
-        # still safe to retry and falls through to the connect-phase arm below, so no alert fires
-        # on it. A non-timeout ambiguous failure also falls through, staying terminal like any
+        # one owner alert — never a third send. `not exc.connect_phase` is REQUIRED: ConnectTimeout
+        # and PoolTimeout are httpx.TimeoutException subclasses but are connect_phase (nothing
+        # reached Meta), so without the guard a resend whose connection never opened would falsely
+        # page the owner — instead it falls through to the connect-phase arm below and is retried
+        # silently. A non-timeout ambiguous failure also falls through, staying terminal like any
         # other ambiguous cron error (no third send, no resend_timeout code).
-        if is_resend(kind, row.retry_count) and isinstance(exc.__cause__, httpx.TimeoutException):
+        if (
+            is_resend(kind, row.retry_count)
+            and isinstance(exc.__cause__, httpx.TimeoutException)
+            and not exc.connect_phase
+        ):
             await c.ingest.fail_outbound_if_processing(row.id, RESEND_TIMEOUT_CODE)
             logger.warning("outbox drain: resend of row %s timed out again (terminal)", row.id)
             await _alert_resend_timeout(c, cfg, controls, row.phone_e164, kind)

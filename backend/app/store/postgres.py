@@ -1612,27 +1612,28 @@ class PostgresIngestStore:
         )
 
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
-        limit: int,
+        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
     ) -> list[TransitCandidate]:
         # Small table (a few thousand fulfillments): the created_at range + joins need no new
-        # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index.
+        # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index. No upper
+        # created_at bound: out-for-delivery is driven by status change, so a freshly shipped
+        # fulfillment is a candidate too (the delay window applies only in is_delayed_in_transit).
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT f.gid, f.order_gid, f.tracking_number, f.created_at"
                 " FROM fulfillments f JOIN orders o ON o.gid = f.order_gid"
-                " WHERE f.created_at >= $1 AND f.created_at <= $2"
+                " WHERE f.created_at >= $1"
                 "   AND o.cancelled_at IS NULL"
                 "   AND f.tracking_number IS NOT NULL AND f.tracking_number <> ''"
-                "   AND (f.shipment_status IS NULL OR NOT (f.shipment_status = ANY($3::text[])))"
-                "   AND (f.tracking_checked_at IS NULL OR f.tracking_checked_at < $4)"
+                "   AND (f.shipment_status IS NULL OR NOT (f.shipment_status = ANY($2::text[])))"
+                "   AND (f.tracking_checked_at IS NULL OR f.tracking_checked_at < $3)"
                 "   AND NOT EXISTS (SELECT 1 FROM pending_delivery_confirmations p"
                 "                   WHERE p.fulfillment_gid = f.gid)"
                 "   AND NOT EXISTS (SELECT 1 FROM outbound_messages m"
-                "                   WHERE m.dedupe_key = $5 || f.gid)"
+                "                   WHERE m.dedupe_key = $4 || f.gid)"
                 " ORDER BY f.tracking_checked_at ASC NULLS FIRST, f.created_at ASC"
-                " LIMIT $6",
-                shipped_after, shipped_before, list(TRANSIT_SWEEP_EXCLUDED_STATES),
+                " LIMIT $5",
+                shipped_after, list(TRANSIT_SWEEP_EXCLUDED_STATES),
                 checked_before, DELAYED_DEDUPE_PREFIX, limit,
             )
         return [

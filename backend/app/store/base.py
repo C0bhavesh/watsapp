@@ -373,14 +373,15 @@ class IngestStore(Protocol):
     ) -> FulfillmentNotifyState | None: ...
 
     # Shipped, not-yet-delivered fulfillments the proactive-shipping sweep should re-check:
-    # fulfillments shipped (created) in [shipped_after, shipped_before], with a tracking number,
-    # order not cancelled, shipment_status NULL or not in TRANSIT_SWEEP_EXCLUDED_STATES, never
-    # checked or last checked before checked_before, with no pending_delivery_confirmations row and
-    # no fulfillment_delayed_in_transit: outbound row; never-checked first, then oldest check, then
-    # oldest shipment; capped at limit.
+    # fulfillments shipped (created) at or after shipped_after (the 15-day lookback upper bound on
+    # age), with a tracking number, order not cancelled, shipment_status NULL or not in
+    # TRANSIT_SWEEP_EXCLUDED_STATES, never checked or last checked before checked_before, with no
+    # pending_delivery_confirmations row and no fulfillment_delayed_in_transit: outbound row;
+    # never-checked first, then oldest check, then oldest shipment; capped at limit. There is NO
+    # lower ship-age bound: out-for-delivery is driven by status change, so a freshly shipped
+    # fulfillment is a candidate too -- the delay window applies only in is_delayed_in_transit.
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
-        limit: int,
+        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
     ) -> list[TransitCandidate]: ...
 
     # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before

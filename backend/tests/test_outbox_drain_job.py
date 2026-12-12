@@ -1016,3 +1016,123 @@ def test_gid_from_dedupe_key_accepts_the_proactive_prefixes(prefix: str) -> None
 
     gid = "gid://shopify/Fulfillment/9"
     assert _gid_from_dedupe_key(f"{prefix}{gid}") == gid
+
+
+# ---------------------------------------------------------------------------
+# Drain honours the proactive_shipping switch (security finding 2026-12-12).
+# The webhook queues proactive rows (send_inline=False) for the drain, and a Meta 5xx / connect
+# error / stale_check_error can bump a proactive row back to 'queued' -- so the drain itself must
+# re-check the switch, or a proactive row still goes out after the owner turned the feature off.
+# ---------------------------------------------------------------------------
+from app.shopify.models import Fulfillment, Order  # noqa: E402
+
+_PROACTIVE_PAYLOAD = {
+    "template": "order_out_for_delivery", "language": "en",
+    "body_params": ["Suman", "tavas3733"],
+}
+
+
+async def _seed_proactive_row(fgid: str, kind: str = "fulfillment_out_for_delivery") -> int:
+    row_id = await get_container().ingest.enqueue_outbound(OutboundDraft(
+        dedupe_key=f"{kind}:{fgid}", kind=kind, phone_e164=PHONE,
+        payload_json=json.dumps(_PROACTIVE_PAYLOAD),
+    ))
+    assert row_id is not None
+    return row_id
+
+
+async def _mirror_in_transit_fulfillment(order_gid: str, fgid: str, status: str) -> None:
+    store = get_container().ingest
+    await store.upsert_order_mirror(Order(
+        gid=order_gid, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
+        billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
+        cancelled_at=None, tags=(), payment_gateway_names=(), total=None, customer_locale=None,
+    ))
+    await store.upsert_fulfillment(order_gid, Fulfillment(
+        gid=fgid, status="success", tracking_company="Delhivery", tracking_number="AWB1",
+        tracking_url=None,
+    ))
+    await store.set_fulfillment_shipment_status(fgid, status)
+
+
+async def test_proactive_row_suppressed_when_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    # send_mode live, but proactive_shipping defaults off.
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    order_gid = "gid://shopify/Order/8001"
+    fgid = "gid://shopify/Fulfillment/8001"
+    # Mirror a non-stale out_for_delivery state, so the stale guard would NOT suppress it: without
+    # the switch re-check the row WOULD be sent. The switch-off suppression must win regardless.
+    await _mirror_in_transit_fulfillment(order_gid, fgid, "out_for_delivery")
+    await _seed_proactive_row(fgid)
+    sender = FakeSender([])
+    _install_sender(monkeypatch, sender)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    outcome = await send_one_outbound(c, cfg, controls, row)
+
+    assert outcome == "suppressed"
+    assert sender.calls == []
+    views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
+    view = views[f"fulfillment_out_for_delivery:{fgid}"]
+    assert view.state == "suppressed"
+    assert view.last_error_code == "proactive_off"
+
+
+async def test_proactive_row_sends_when_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live", proactive_shipping="on"))
+    order_gid = "gid://shopify/Order/8002"
+    fgid = "gid://shopify/Fulfillment/8002"
+    await _mirror_in_transit_fulfillment(order_gid, fgid, "out_for_delivery")
+    await _seed_proactive_row(fgid)
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
+    _install_sender(monkeypatch, sender)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    outcome = await send_one_outbound(c, cfg, controls, row)
+
+    assert outcome == "sent"
+    assert sender.calls[0]["template"] == "order_out_for_delivery"
+
+
+async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))  # proactive_shipping off
+    fgid = "gid://shopify/Fulfillment/8003"
+    await get_container().ingest.enqueue_outbound(OutboundDraft(
+        dedupe_key=f"fulfillment_shipped:{fgid}", kind="fulfillment_shipped", phone_e164=PHONE,
+        payload_json=json.dumps({
+            "template": "order_shipped", "language": "en",
+            "body_params": ["Suman", "tavas3733", "Delhivery", "https://t.example/AWB1"],
+        }),
+    ))
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
+    _install_sender(monkeypatch, sender)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    outcome = await send_one_outbound(c, cfg, controls, row)
+
+    assert outcome == "sent"
+    assert sender.calls[0]["template"] == "order_shipped"

@@ -108,7 +108,7 @@ async def test_claim_sql_is_atomic_transactional_and_skip_locked() -> None:
         "WHERE state = 'queued'"
         "   AND created_at >= now() - interval '60 minutes'"
     ) in sql
-    assert "RETURNING id, dedupe_key, phone_e164, payload_json, attempts" in sql
+    assert "RETURNING id, dedupe_key, phone_e164, payload_json, attempts, retry_count" in sql
     assert args == (25,)
     assert claims == [
         OutboundClaim(

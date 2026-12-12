@@ -110,7 +110,8 @@ async def test_eligible_sends_a_confirm_button_not_text(
 async def test_out_of_stock_opens_a_case_with_the_generic_ack(
     h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
 ) -> None:
-    await _arm(h, monkeypatch, _order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
+    await _arm(h, monkeypatch, _order(),
+               variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s2"))
     assert buttons == []
     assert h.sent == [copy_for("case_opened", "en")]

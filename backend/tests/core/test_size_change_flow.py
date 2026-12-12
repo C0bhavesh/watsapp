@@ -1,5 +1,3 @@
-import pytest
-
 from app.channels.copy import copy_for
 from app.core.size_change import SizeChangeFacts, encode_size_payload
 from app.core.size_change_flow import evaluate_size_change, prior_size_edit
@@ -21,7 +19,9 @@ def _variant(vid: str, size: str, *, price: str = "1099.00", available: bool = T
     return ProductVariantInfo(vid, size, price, (("Color", colour), ("Size", size)), available)
 
 
-VARIANTS = [_variant(OLD, "M"), _variant(NEW, "L"), _variant("gid://shopify/ProductVariant/3", "XL")]
+VARIANTS = [
+    _variant(OLD, "M"), _variant(NEW, "L"), _variant("gid://shopify/ProductVariant/3", "XL"),
+]
 
 
 def _line(**kw: object) -> LineItem:
@@ -85,7 +85,8 @@ async def test_eligible_builds_two_buttons_and_names_the_change() -> None:
     assert outcome.buttons is not None and len(outcome.buttons) == 2
     assert outcome.buttons[0] == (
         encode_size_payload(GID, LINE_GID, OLD, NEW), copy_for("size_change_confirm_title", "en"))
-    assert outcome.buttons[1] == (f"order:size:keep:{GID}", copy_for("size_change_keep_title", "en"))
+    assert outcome.buttons[1] == (
+        f"order:size:keep:{GID}", copy_for("size_change_keep_title", "en"))
     assert "tavas6220" in outcome.text and "Kurta (Black)" in outcome.text
     assert "M" in outcome.text and "L" in outcome.text
     assert shopify.get_calls == [GID]  # the order is re-fetched live

@@ -6,7 +6,7 @@ import pytest
 from app.agents.exchange import run
 from app.core.size_change import SizeChangeFacts
 from app.shopify.models import AuthorizedOrder
-from tests.agents.test_exchange import _CapturingProvider, _FakeExchangeStore, _context
+from tests.agents.test_exchange import _CapturingProvider, _context, _FakeExchangeStore
 from tests.agents.test_exchange import _order as _delivered_order
 
 GID = "gid://o/1"

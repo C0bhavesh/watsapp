@@ -12,19 +12,20 @@ import logging
 import pytest
 
 from app.channels.copy import copy_for
+from app.channels.whatsapp_sender import SendResult
 from app.core import order_actions
 from app.core.order_actions import dispatch_button
 from app.core.size_change import encode_size_payload
 from app.shopify.errors import ShopifyGraphQLError, ShopifyUnavailable, SizeEditError
 from app.shopify.models import LineItem, Money, Order, ProductVariantInfo
-from tests.core.test_button_dispatch import (  # noqa: F401
+from tests.core.test_button_dispatch import (
     GID,
     OWNER,
     FakeShopify,
+    Sends,
     _button,
     _container,
     _order,
-    sends,
 )
 
 OLD = "gid://shopify/ProductVariant/1"
@@ -35,8 +36,26 @@ CONFIRM = encode_size_payload(GID, LINE_GID, OLD, NEW)
 KEEP = f"order:size:keep:{GID}"
 
 
-def _variant(vid: str, size: str, *, price: str = "1099.00", available: bool = True) -> ProductVariantInfo:
+def _variant(vid: str, size: str, *, price: str = "1099.00",
+             available: bool = True) -> ProductVariantInfo:
     return ProductVariantInfo(vid, size, price, (("Color", "Black"), ("Size", size)), available)
+
+
+@pytest.fixture
+def sends(monkeypatch: pytest.MonkeyPatch) -> Sends:
+    captured = Sends()
+
+    async def _send_text(http, cfg, to, body, timeout=20.0) -> SendResult:  # type: ignore[no-untyped-def]
+        captured.texts.append((to, body))
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    async def _send_buttons(http, cfg, to, body_text, buttons, timeout=20.0) -> SendResult:  # type: ignore[no-untyped-def]
+        captured.buttons.append((to, body_text, list(buttons)))
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    monkeypatch.setattr(order_actions, "send_text", _send_text)
+    monkeypatch.setattr(order_actions, "send_buttons", _send_buttons)
+    return captured
 
 
 _VARIANTS = [_variant(OLD, "M"), _variant(NEW, "L")]
@@ -157,7 +176,8 @@ async def test_cancelled_between_offer_and_tap(master_key: str, sends, handovers
 
 
 async def test_stock_gone_opens_a_case(master_key: str, sends, handovers) -> None:
-    shopify = SizeShopify(_size_order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
+    shopify = SizeShopify(
+        _size_order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
     c = await _container_on(master_key, shopify)
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("size_change_unavailable", "en").format(new="L")
@@ -169,7 +189,8 @@ async def test_stock_gone_opens_a_case(master_key: str, sends, handovers) -> Non
 
 
 async def test_price_changed_opens_a_case(master_key: str, sends, handovers) -> None:
-    shopify = SizeShopify(_size_order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", price="1299.00")])
+    shopify = SizeShopify(
+        _size_order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", price="1299.00")])
     c = await _container_on(master_key, shopify)
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("size_change_failed", "en")

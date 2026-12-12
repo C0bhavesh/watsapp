@@ -60,6 +60,9 @@ async def test_unknown_order_gid_drops_the_facts() -> None:
     {"order_gid": GID, "line": None, "size": "   "},     # blank size
     {"order_gid": GID, "line": None, "size": "x" * 21},  # too long
     {"order_gid": GID, "line": None, "size": "L|XL"},    # payload delimiter
+    {"order_gid": GID, "line": None, "size": "http://evil.com/x"},  # URL (':' disallowed)
+    {"order_gid": GID, "line": None, "size": "<b>L</b>"},           # markup (angle brackets)
+    {"order_gid": GID, "line": None, "size": "L\nXL"},             # newline
     {"order_gid": GID, "line": None, "size": 5},         # not a string
     {"order_gid": 5, "line": None, "size": "L"},         # gid not a string
     "L",                                                 # not an object
@@ -67,6 +70,12 @@ async def test_unknown_order_gid_drops_the_facts() -> None:
 async def test_malformed_facts_are_dropped(raw: object) -> None:
     reply, _, _ = await _run(_reply(raw))
     assert reply.size_change is None
+
+
+@pytest.mark.parametrize("size", ["L", "XL", "2XL", "38", "M/L", "Free Size", "XS-S", "L+"])
+async def test_safe_sizes_with_allowed_characters_are_accepted(size: str) -> None:
+    reply, _, _ = await _run(_reply({"order_gid": GID, "line": None, "size": size}))
+    assert reply.size_change == SizeChangeFacts(GID, None, size)
 
 
 async def test_facts_are_ignored_when_the_reply_is_the_fallback() -> None:

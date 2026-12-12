@@ -14,6 +14,7 @@ shared contract; this agent follows the same precedent, one level further.
 """
 
 import logging
+import re
 from datetime import UTC, datetime
 
 from app.agents.base import (
@@ -158,6 +159,12 @@ def _existing_requests_block(requests: list[ExchangeRequest]) -> str:
 
 _MAX_SIZE_LENGTH = 20
 
+# A size is echoed verbatim back to the customer (size_change_same / size_change_unavailable), so
+# the size_change size field is restricted to a conservative charset -- letters, digits, space and
+# . + / - (covers "XL", "2XL", "38", "M/L", "Free Size") -- 1..20 chars. This blocks URLs, markup
+# and the payload '|' delimiter so customer free text cannot smuggle a link or tag into the reply.
+_SIZE_CHANGE_SIZE_RE = re.compile(r"[A-Za-z0-9 .+/-]{1,20}\Z")
+
 
 def _validated_create_exchange(
     data: dict[str, object] | None,
@@ -243,9 +250,10 @@ def _validated_size_change(
         logger.warning("exchange size_change rejected for order %s: size not a string", order_gid)
         return None
     stripped = size.strip()
-    if not stripped or len(stripped) > _MAX_SIZE_LENGTH or "|" in stripped:
+    if not _SIZE_CHANGE_SIZE_RE.fullmatch(stripped):
         logger.warning(
-            "exchange size_change rejected for order %s: size blank, too long or has '|'",
+            "exchange size_change rejected for order %s: size blank, too long or has "
+            "disallowed characters",
             order_gid,
         )
         return None

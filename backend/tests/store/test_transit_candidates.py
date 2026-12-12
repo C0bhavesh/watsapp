@@ -54,7 +54,7 @@ class Harness:
 
     async def find(self) -> list[str]:
         found = await self.store.find_transit_candidates(
-            shipped_after=NOW - timedelta(days=15), shipped_before=NOW - timedelta(days=3),
+            shipped_after=NOW - timedelta(days=15),
             checked_before=NOW - timedelta(hours=6), limit=500,
         )
         return [c.fulfillment_gid for c in found]
@@ -90,7 +90,9 @@ async def h(request: pytest.FixtureRequest) -> AsyncIterator[Harness]:
 async def test_only_eligible_in_transit_fulfillments_are_returned(h: Harness) -> None:
     eligible = await h.seed(5)
     in_transit = await h.seed(6, status="in_transit", checked_hours_ago=12)
-    too_new = await h.seed(1)
+    # Shipped only 1 day ago: NO age floor anymore, so it is eligible -- out-for-delivery is driven
+    # by status change, not ship age (the delay window applies only in is_delayed_in_transit).
+    recent = await h.seed(1)
     too_old = await h.seed(20)
     no_tracking = await h.seed(5, tracking=None)
     cancelled = await h.seed(5, cancelled=True)
@@ -111,16 +113,18 @@ async def test_only_eligible_in_transit_fulfillments_are_returned(h: Harness) ->
     ))
     found = await h.find()
     mine = [g for g in found if g in {
-        eligible, in_transit, too_new, too_old, no_tracking, cancelled, delivered,
+        eligible, in_transit, recent, too_old, no_tracking, cancelled, delivered,
         out_for_delivery, recently_checked, parked, messaged,
     }]
-    assert mine == [eligible, in_transit]  # never-checked first, then the oldest check
+    # never-checked first ordered by created_at ASC (eligible 5d, then recent 1d), then the oldest
+    # check (in_transit). The 1-day-old `recent` now appears -- the 3-day age floor is gone.
+    assert mine == [eligible, recent, in_transit]
 
 
 async def test_candidate_carries_tracking_and_ship_time(h: Harness) -> None:
     fgid = await h.seed(4)
     found = await h.store.find_transit_candidates(
-        shipped_after=NOW - timedelta(days=15), shipped_before=NOW - timedelta(days=3),
+        shipped_after=NOW - timedelta(days=15),
         checked_before=NOW - timedelta(hours=6), limit=500,
     )
     mine = [c for c in found if c.fulfillment_gid == fgid]

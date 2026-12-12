@@ -1011,8 +1011,10 @@
   tracking_number, shipped_at: datetime)`; `TRANSIT_SWEEP_EXCLUDED_STATES = ("delivered","failure",
   "rto","undelivered","cancelled","out_for_delivery","attempted_delivery")`;
   `DELAYED_DEDUPE_PREFIX = "fulfillment_delayed_in_transit:"`; `IngestStore.find_transit_candidates(
-  *, shipped_after, shipped_before, checked_before, limit) -> list[TransitCandidate]` — created in
-  `[shipped_after, shipped_before]`, has a tracking number, order not cancelled, `shipment_status`
+  *, shipped_after, checked_before, limit) -> list[TransitCandidate]` — created at/after
+  `shipped_after` (NO lower ship-age bound since 2026-12-12: out-for-delivery is status-driven, so a
+  freshly shipped fulfillment is a candidate too; the delay window applies only in
+  `is_delayed_in_transit`), has a tracking number, order not cancelled, `shipment_status`
   NULL or not excluded, never-checked or checked before `checked_before`, no
   `pending_delivery_confirmations` row, no `fulfillment_delayed_in_transit:` outbound row; ordered
   never-checked first (NULLS FIRST), then oldest check, then oldest shipment; capped at `limit`.

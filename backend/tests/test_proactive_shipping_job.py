@@ -128,6 +128,29 @@ async def test_out_for_delivery_found_by_the_sweep_is_sent(
     assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
 
 
+async def test_out_for_delivery_newer_than_delay_window_is_notified(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    # A 1-day-old shipment is well inside the 3-day delay window, but out-for-delivery is driven by
+    # status change, not ship age: it must still be notified (the old shipped_before floor hid it).
+    fgid = await _seed(1010, days_ago=1)
+    _ad2ship(monkeypatch, {"AWB1010": _tracking("out_for_delivery", TODAY)})
+    result = await run_proactive_shipping(get_container())
+    assert result["out_for_delivery"] == 1
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
+
+
+async def test_recent_in_transit_newer_than_delay_window_is_not_flagged_delayed(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    # The same 1-day-old shipment, still in transit with a fresh scan, must NOT be flagged delayed:
+    # the delay window lives in is_delayed_in_transit, not in the candidate age bound.
+    await _seed(1011, days_ago=1)
+    _ad2ship(monkeypatch, {"AWB1011": _tracking("in_transit", TODAY)})
+    result = await run_proactive_shipping(get_container())
+    assert result["delayed"] == 0 and sends == []
+
+
 async def test_delivered_or_rto_is_recorded_and_never_messaged(
     monkeypatch: pytest.MonkeyPatch, sends: list[float]
 ) -> None:

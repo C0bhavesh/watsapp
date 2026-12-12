@@ -151,7 +151,7 @@ async def test_buy_tap_sends_the_fixed_reply_with_the_store_link(
     h: Harness, intents: list[str], classified: list[str]
 ) -> None:
     await conv.run_turn(h.c, event("Help choosing or buying", "wamid.t4"), menu_choice="buy")
-    assert h.sent == [buy_reply("en", "https://thetavas.myshopify.com")]
+    assert h.sent == [buy_reply("en", "https://thetavas.com")]
     assert intents == [] and classified == []
 
 

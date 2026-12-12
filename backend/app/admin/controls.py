@@ -18,6 +18,10 @@ from app.config.service import ConfigService
 # "+919111111111\n" would slip past a `$`-anchored pattern.
 _E164_RE = re.compile(r"^\+[0-9]{7,15}\Z")
 
+# A LiteLLM model id: "<provider prefix>/<model>", e.g. "vertex_ai/gemini-2.5-flash". Not a
+# secret (a public model name), so it lives as a plain app_config key like llm:active_provider.
+_MODEL_ID_RE = re.compile(r"^[a-z0-9_]+/[A-Za-z0-9._-]{1,100}\Z")
+
 # "items" reverses the earlier client decision that order items/amounts stay hidden (recorded
 # in docs/superpowers/specs/2026-08-10-order-item-details-design.md) -- default-enabled per
 # that decision, still independently admin-toggleable like every other value here.
@@ -68,6 +72,9 @@ class AdminControls(BaseModel):
     # VIP/repeat-customer threshold (order count, not spend — order_mappings has no amount
     # column; total_spend is a rare on-demand live Shopify lookup, never pre-computed).
     vip_order_count_threshold: int = Field(default=3, ge=1, le=100)
+    # Backup LLM model tried after the primary fails twice (chat quality spec 2026-12-09). Must
+    # share the active provider's prefix (same credentials); "" = no backup step.
+    llm_backup_model: str = Field(default="", max_length=128)
 
     @field_validator("allowlist_phones")
     @classmethod
@@ -99,6 +106,14 @@ class AdminControls(BaseModel):
             raise ValueError("owner_alert_number must be E.164 (+countrycode...) or empty")
         return v
 
+    @field_validator("llm_backup_model")
+    @classmethod
+    def _backup_model_id(cls, v: str) -> str:
+        v = v.strip()
+        if v and not _MODEL_ID_RE.match(v):
+            raise ValueError("llm_backup_model must look like provider/model (or be empty)")
+        return v
+
 
 _STR_KEYS: tuple[str, ...] = (
     "send_mode",
@@ -106,6 +121,7 @@ _STR_KEYS: tuple[str, ...] = (
     "default_language",
     "public_base_url",
     "owner_alert_number",
+    "llm_backup_model",
 )
 _INT_KEYS: tuple[str, ...] = ("push_staleness_hours", "retention_days", "vip_order_count_threshold")
 _JSON_KEYS: tuple[str, ...] = ("allowlist_phones", "reveal_fields", "tags")

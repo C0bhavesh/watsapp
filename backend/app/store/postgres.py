@@ -26,11 +26,13 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
+    DELAYED_DEDUPE_PREFIX,
     INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
     STALE_PROCESSING_CODE,
     STALE_PROCESSING_MINUTES,
+    TRANSIT_SWEEP_EXCLUDED_STATES,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -48,6 +50,7 @@ from app.store.base import (
     StoredInboundImage,
     StoredMessage,
     ThreadActivity,
+    TransitCandidate,
 )
 from app.store.pg_factory import LazyPool
 
@@ -1607,6 +1610,40 @@ class PostgresIngestStore:
             shipment_status=row["shipment_status"],
             delivery_confirmation_state=row["confirmation_state"],
         )
+
+    async def find_transit_candidates(
+        self, *, shipped_after: datetime, shipped_before: datetime, checked_before: datetime,
+        limit: int,
+    ) -> list[TransitCandidate]:
+        # Small table (a few thousand fulfillments): the created_at range + joins need no new
+        # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index.
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT f.gid, f.order_gid, f.tracking_number, f.created_at"
+                " FROM fulfillments f JOIN orders o ON o.gid = f.order_gid"
+                " WHERE f.created_at >= $1 AND f.created_at <= $2"
+                "   AND o.cancelled_at IS NULL"
+                "   AND f.tracking_number IS NOT NULL AND f.tracking_number <> ''"
+                "   AND (f.shipment_status IS NULL OR NOT (f.shipment_status = ANY($3::text[])))"
+                "   AND (f.tracking_checked_at IS NULL OR f.tracking_checked_at < $4)"
+                "   AND NOT EXISTS (SELECT 1 FROM pending_delivery_confirmations p"
+                "                   WHERE p.fulfillment_gid = f.gid)"
+                "   AND NOT EXISTS (SELECT 1 FROM outbound_messages m"
+                "                   WHERE m.dedupe_key = $5 || f.gid)"
+                " ORDER BY f.tracking_checked_at ASC NULLS FIRST, f.created_at ASC"
+                " LIMIT $6",
+                shipped_after, shipped_before, list(TRANSIT_SWEEP_EXCLUDED_STATES),
+                checked_before, DELAYED_DEDUPE_PREFIX, limit,
+            )
+        return [
+            TransitCandidate(
+                fulfillment_gid=str(r["gid"]),
+                order_gid=str(r["order_gid"]),
+                tracking_number=str(r["tracking_number"]),
+                shipped_at=r["created_at"],
+            )
+            for r in rows
+        ]
 
     async def mark_outbound_undeliverable(self, id: int, code: str) -> None:
         async with self._pool.acquire() as conn:

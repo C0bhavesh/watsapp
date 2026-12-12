@@ -71,3 +71,29 @@ Complaint intake and video evidence (separate spec); address-change flow; courie
 - Default N for the delayed message.
 - Backup model identifier and where the owner sets it.
 - Template wording per language.
+
+## Plan decisions
+Decisions taken while writing and building the plan (answers to the open points above, and deviations from this spec found by reading the code). All four phases are merged (PRs #4-#7, 2026-12-12).
+
+**Answers to the open points**
+- **Inline wait:** 2.5 s in the webhook (httpx 2.0 s), 4.0 s in the delivery/proactive sweeps (no Shopify ack). The code used 2.0 s, not the 3 s assumed. Real handler duration was not measured.
+- **Default N:** 3 days without a courier scan (range 2-10, control `delayed_transit_days`), only for shipments 3-15 days old. Production transit p50 3.4 d, p90 6.3 d.
+- **Backup model:** plain `app_config` key `llm_backup_model` set in Controls; recommended `vertex_ai/gemini-2.5-flash`. Enabling it for the Vertex project is an owner gate.
+- **Template wording:** `en` only, like `order_shipped`/`order_delivered`; hi/gu wording supplied for later submission; Hinglish has no Meta language code.
+
+**Deviations**
+1. **Where the retry lives.** Every agent and `classify_intent` catch `ProviderError` themselves, so `core/conversation.py` never sees it. The retry and backup step live in `providers/resilient.py` (`ResilientProvider`), which the turn hands to the agents; conversation.py only creates it and records the event.
+2. **Backup model storage.** A model id is not a secret (the only encrypted LLM value is the api key), so it is the plain `app_config` key `llm_backup_model`, and must share the active provider's prefix so it reuses the same credentials.
+3. **Fallback wording.** `error_fallback` no longer promises a team connection (no case opens): "Something went wrong on our end. Please try again shortly." in all four languages.
+4. **`turn_fallback` event.** None was recorded for provider errors before. `turn_fallback`/`llm_unavailable` is now recorded once per failed batch and feeds the existing `turn_degraded` health rule (3 in 15 minutes), so a sustained outage can page the owner; a single transient error never does and never opens a case.
+5. **"No open intake" (corrected).** Complaint intake has since been built and merged (PR #2, `df1dd2a`). `greeting_allowed` in `core/conversation.py` is still only `existing_case is None`; no separate intake term was needed because a collecting intake is handled earlier in `_answer_batch` (it owns the conversation and returns before the greeting gate is reached).
+6. **Greeting variants.** Beyond "hi", "hello", "hii", "hlo": repeated letters, "hey", and one filler word ("hi there", "hello ji"). Any digit, "?" or non-Latin word is real content.
+7. **"Help choosing or buying".** Fixed copy with the store link (no LLM); the next message reaches the product agent through normal routing.
+8. **"Return or exchange"** routes to the `policy` agent; an actual exchange request next routes to the `exchange` agent as today.
+9. **Inline wait.** See the first answer above; Task 13's live check was meant to measure it.
+10. **Outbox drain schedule (corrected).** At plan time no outbox drain cron existed (`cron.job` held only `delivery-confirm-sweep`, `warmup-ping`, `health-check`, `case-reminders-sweep`). The scheduled outbox retry sweep (2026-12-10) then added the `outbox-retry-sweep` pg_cron job, every 5 minutes, driving `/internal/jobs/outbox_drain`. A requeued resend is therefore picked up within about 5 minutes (the 1-minute cadence assumed here is not needed for the 60-minute expiry). Whether the plan's Task 13 (a separate 1-minute `outbox-drain` job) is still wanted is an open owner question.
+11. **Resend marker and second timeout.** "Not resent before" uses the existing `outbound_messages.retry_count` (shared with the delivery-failure auto-retry). The resend goes through the drain, so its second `inline_timeout` is detected there as `resend_timeout` (terminal, one owner alert). A resend whose connection never opened is retried normally, no alert. The resend branch is layered on top of the retry sweep's connect-phase(retry)/ambiguous(terminal) split, not replacing it.
+12. **Out-for-delivery trigger.** Shopify fulfillment data is too sparse (1,471 fulfillments have no status), so two triggers: the webhook's `shipment_status = out_for_delivery` (queued, sent by the drain) and the sweep's ad2ship check. Whether Shopify sends that value for this store is unverified.
+13. **Delayed definition.** Measured from ad2ship's last scan date (`Ad2shipTracking.last_scan_on`); no scan date, no message.
+14. **Template languages.** `en` only (see above).
+15. **Owner switch.** New control `proactive_shipping` (default off) keeps Phase 4 dark until Meta approves the templates.

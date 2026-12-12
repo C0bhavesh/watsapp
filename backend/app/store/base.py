@@ -435,6 +435,16 @@ class IngestStore(Protocol):
         self, order_gid: str, action: str, limit: int = 100
     ) -> list[OrderActionEntry]: ...
 
+    # Atomic single-edit claim for the pre-dispatch size change (security Medium #1). Inserts the
+    # one `started` order_actions row for this order's size change and returns True ONLY for the
+    # caller that inserted it; a concurrent/second tap gets False. Backed by the partial unique
+    # index ux_order_actions_size_change_started (ON CONFLICT DO NOTHING). RAISES if the claim
+    # cannot be made (e.g. the index is absent on an older DB) so the caller fails closed -- it must
+    # never silently allow a second edit. One automatic size-edit attempt per order, ever.
+    async def claim_size_edit(
+        self, order_gid: str, actor_wa_id: str | None, source_wamid: str | None
+    ) -> bool: ...
+
     # Distinct enumeration for the unified thread LIST: the list unions phones/wa_ids across all
     # three sources (conversations, outbound_messages, order_actions), so a customer who only ever
     # received an order confirmation (no conversation row) still surfaces as a thread. Each entry is

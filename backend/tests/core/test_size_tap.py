@@ -5,6 +5,7 @@ opens a case and says it could not be done automatically; it never claims the ed
 owner size_change switch gates it a second time at tap time.
 """
 
+import asyncio
 import json
 import logging
 
@@ -161,6 +162,48 @@ async def test_double_tap_edits_exactly_once(master_key: str, sends, handovers) 
     assert sends.last_text == copy_for("size_change_already", "en")
 
 
+async def test_concurrent_double_tap_claims_and_edits_exactly_once(
+    master_key: str, sends, handovers
+) -> None:
+    # Two CONCURRENT Confirm taps race on the atomic claim (security Medium #1). Exactly one wins
+    # and edits; the loser must NOT edit, open a case, or send a failure message -- only the
+    # existing already-changed outcome. Exactly one `started` row exists.
+    shopify = SizeShopify(_size_order())
+    c = await _container_on(master_key, shopify)
+    await asyncio.gather(
+        dispatch_button(c, _button(CONFIRM)),
+        dispatch_button(c, _button(CONFIRM, mid="m2")),
+    )
+    assert len(shopify.edit_calls) == 1
+    assert len([r for r in _rows(c) if r[1] == "started"]) == 1
+    bodies = [b for _, b in sends.texts]
+    assert copy_for("size_change_failed", "en") not in bodies
+    assert copy_for("size_change_done", "en").format(
+        order="tavas1", product="Kurta", new="L") in bodies
+    assert copy_for("size_change_already", "en") in bodies
+    assert handovers == []
+
+
+async def test_claim_failure_fails_closed_to_a_case(
+    master_key: str, sends, handovers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # If the atomic claim cannot be made (e.g. the partial index is absent on an older DB), the tap
+    # must fail closed: no edit, open a case -- never a silent double-edit.
+    shopify = SizeShopify(_size_order())
+    c = await _container_on(master_key, shopify)
+
+    async def _boom(order_gid, actor_wa_id, source_wamid):  # type: ignore[no-untyped-def]
+        raise RuntimeError("relation/index missing")
+
+    monkeypatch.setattr(c.ingest, "claim_size_edit", _boom)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_failed", "en")
+    assert handovers == [OWNER] and shopify.edit_calls == []
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "claim_failed" in detail
+
+
 async def test_committed_line_zeroed_without_tag_refuses(
     master_key: str, sends, handovers
 ) -> None:
@@ -273,22 +316,22 @@ async def test_new_variant_missing_from_variants_opens_a_case(
     assert detail is not None and "size_unavailable" in detail
 
 
-async def test_prior_started_row_without_tag_opens_a_case(
+async def test_prior_started_row_without_tag_says_already_changed(
     master_key: str, sends, handovers
 ) -> None:
-    # A started/ok audit row exists for this order but the size-changed tag is absent (tag write
-    # had failed): the tag guard can't catch it, so the prior-edit guard routes it to a case.
+    # A started/ok audit row exists for this order (a prior/concurrent edit owns the one allowed
+    # attempt) but the size-changed tag is not yet on the live order. The prior-edit check must say
+    # already-changed and NOT open a new case or edit -- the first attempt already owns/handled it.
     shopify = SizeShopify(_size_order())
     c = await _container_on(master_key, shopify)
     await c.ingest.record_order_action(
         GID, "size_change_requested", "+919888888888", "earlier", "started", None
     )
     await dispatch_button(c, _button(CONFIRM))
-    assert sends.last_text == copy_for("size_change_failed", "en")
-    assert handovers == [OWNER] and shopify.edit_calls == []
-    action, result, detail = _rows(c)[-1]
-    assert (action, result) == ("size_change_requested", "error")
-    assert detail is not None and "already_changed" in detail
+    assert sends.last_text == copy_for("size_change_already", "en")
+    assert handovers == [] and shopify.edit_calls == []
+    # No new row written: only the pre-seeded started row remains.
+    assert _rows(c) == [("size_change_requested", "started", None)]
 
 
 async def test_same_size_is_idempotent(master_key: str, sends, handovers) -> None:

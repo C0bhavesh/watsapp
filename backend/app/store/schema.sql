@@ -87,6 +87,20 @@ CREATE TABLE IF NOT EXISTS order_actions (
     created_at       timestamptz NOT NULL DEFAULT now()
 );
 
+-- Atomic single-edit claim for the pre-dispatch size change (double-tap race, security Medium #1;
+-- owner-approved 2026-12-12). order_actions stores ONE row per step (a `started` row, then a
+-- separate `ok`/`error` row), so this partial unique index covers ONLY result='started': it lets
+-- exactly one `started` row exist per order_gid for the size-change action, so two concurrent
+-- Confirm taps cannot both begin an edit (IngestStore.claim_size_edit relies on it via
+-- INSERT ... ON CONFLICT DO NOTHING). That also means ONE automatic size-edit attempt per order,
+-- ever -- a failed attempt hands the customer to the team by design, it is not retried.
+-- NOTE: an OWNER-RUN manual migration (add_size_change_claim_index) -- nothing in the app executes
+-- schema.sql automatically; it is applied to the scratch project and MUST be applied to production
+-- BEFORE this code deploys. claim_size_edit fails closed (opens a case, no edit) if it is absent.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_order_actions_size_change_started
+    ON order_actions (order_gid)
+    WHERE action = 'size_change_requested' AND result = 'started';
+
 CREATE TABLE IF NOT EXISTS conversations (
     id              bigserial PRIMARY KEY,
     user_id         text NOT NULL,

@@ -361,6 +361,13 @@ async def _handle_size_confirm(
     if disposition == "same_size":
         await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
+    if decision.reason == "already_changed":
+        # The cheap early check (prior_size_edit) found a started/ok row for this order whose tag
+        # is not yet on the live order -- a prior/concurrent edit already owns the one allowed
+        # attempt. Say it is already changed; do NOT open a new case, claim, or edit again (the
+        # first attempt's own failure path, if any, already handed over). Mirrors a losing claim.
+        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        return
     if (
         decision.reason != "ok"
         or decision.target is None
@@ -374,11 +381,19 @@ async def _handle_size_confirm(
         await _size_change_case(c, cfg, event, controls, gid, lang, reason, requested_size)
         return
 
-    # Eligible. Claim the single allowed edit for this order (records `started`) BEFORE the
-    # mutation so a racing second tap / crash fails closed. Through one function so the deferred
-    # atomic DB claim (security Medium #1) is a one-function swap.
-    if not await _claim_size_edit(c, event, gid):
-        # A started/ok row appeared since the eligibility read -> treat as an idempotent re-tap.
+    # Eligible. Atomically claim the single allowed edit for this order (inserts `started`) BEFORE
+    # the mutation: of two concurrent taps only the claim winner may edit.
+    try:
+        claimed = await _claim_size_edit(c, event, gid)
+    except Exception:
+        # The claim could not be made (e.g. the atomic index is absent on an older DB, or a store
+        # error). Fail closed -- never risk a silent double-edit -- and open a case.
+        logger.exception("size-change tap: claim failed; failing closed to a case")
+        await _size_change_case(c, cfg, event, controls, gid, lang, "claim_failed", None)
+        return
+    if not claimed:
+        # A concurrent/earlier tap already claimed the one edit -> say it is already being applied;
+        # the loser must NOT edit, open a case, or send a failure message.
         await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     try:
@@ -433,21 +448,16 @@ async def _handle_size_confirm(
 
 
 async def _claim_size_edit(c: Container, event: Event, gid: str) -> bool:
-    """Claim the one size edit allowed per order by writing its ``started`` audit row.
+    """Atomically claim the one size edit allowed per order by inserting its ``started`` audit row.
 
-    Today this is a check-then-record: re-read ``prior_size_edit`` and, only if no started/ok
-    row exists yet, write ``started`` and return True (claim won); otherwise return False. This is
-    the narrow seam for the deferred atomic DB claim (security Medium #1, awaiting owner approval):
-    a RESIDUAL RACE remains -- two near-simultaneous taps can both pass the read and both write
-    ``started`` -- so swapping in a single-statement atomic store claim is a one-function change.
-    Fails closed on a store read error (``prior_size_edit`` returns True -> no claim).
+    Backed by the partial unique index ``ux_order_actions_size_change_started`` (one ``started``
+    row per order for the size-change action), so of two concurrent Confirm taps EXACTLY one wins:
+    this returns True only for the caller whose INSERT landed, False for the loser (security
+    Medium #1, owner-approved 2026-12-12). ``prior_size_edit`` remains the cheap early check
+    upstream. RAISES if the claim cannot be made (e.g. the index is absent on an older DB) so the
+    caller fails closed and opens a case -- never a silent double-edit.
     """
-    if await prior_size_edit(c.ingest, gid):
-        return False
-    await c.ingest.record_order_action(
-        gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "started", None
-    )
-    return True
+    return await c.ingest.claim_size_edit(gid, event.wa_id, event.message_id)
 
 
 async def _record_size_change_committed(

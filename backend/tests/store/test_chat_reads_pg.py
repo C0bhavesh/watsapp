@@ -270,6 +270,17 @@ async def test_find_order_actions_by_order_gid_spans_actors_pg(pool: LazyPool) -
     assert all(r.action == "size_change_requested" and r.order_gid == gid for r in rows)
 
 
+async def test_claim_size_edit_allows_one_started_row_per_order_pg(pool: LazyPool) -> None:
+    # Requires the partial unique index ux_order_actions_size_change_started
+    # (owner-run migration add_size_change_claim_index) on the target DB.
+    store = PostgresIngestStore(pool)
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    assert await store.claim_size_edit(gid, "919664290413", "m1") is True
+    assert await store.claim_size_edit(gid, "911111111111", "m2") is False
+    rows = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
+    assert [r.result for r in rows] == ["started"]
+
+
 async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
     # Two phones enqueued oldest-first; the newer one must lead (MAX(created_at) DESC), and each
     # returned pair carries a real ISO recency stamp -- not the identifier-string ordering.

@@ -1011,6 +1011,26 @@ class PostgresIngestStore:
             for r in rows
         ]
 
+    async def claim_size_edit(
+        self, order_gid: str, actor_wa_id: str | None, source_wamid: str | None
+    ) -> bool:
+        # Atomic single-edit claim: the partial unique index ux_order_actions_size_change_started
+        # permits one `started` row per order, so this INSERT ... ON CONFLICT DO NOTHING wins for
+        # exactly one concurrent tap -- RETURNING id is non-null only when THIS call inserted. If
+        # the index is absent (older DB), the ON CONFLICT clause raises -- deliberately NOT caught
+        # here, so the caller fails closed (opens a case, never a silent double-edit).
+        async with self._pool.acquire() as conn:
+            inserted = await conn.fetchval(
+                "INSERT INTO order_actions"
+                " (order_gid, action, actor_wa_id, source_wamid, result)"
+                " VALUES ($1, 'size_change_requested', $2, $3, 'started')"
+                " ON CONFLICT (order_gid)"
+                " WHERE action = 'size_change_requested' AND result = 'started'"
+                " DO NOTHING RETURNING id",
+                order_gid, actor_wa_id, source_wamid,
+            )
+        return inserted is not None
+
     async def distinct_outbound_phones(
         self, limit: int = 100, *, before: str | None = None, phone_like: str | None = None
     ) -> list[tuple[str, str | None]]:

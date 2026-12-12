@@ -20,6 +20,10 @@ _GUARDED_KINDS: Final = REQUEUE_ON_TIMEOUT_KINDS | PROACTIVE_KINDS
 INLINE_TIMEOUT_CODE: Final = "inline_timeout"
 STALE_SUPPRESS_CODE: Final = "stale"
 RESEND_TIMEOUT_CODE: Final = "resend_timeout"
+# last_error_code written when the drain drops a proactive row because the owner switch is off. A
+# free-text marker like STALE_SUPPRESS_CODE / RESEND_TIMEOUT_CODE -- it is shown verbatim in the
+# admin outbox table's last_error_code column and is not part of any enumerated reasons list.
+PROACTIVE_OFF_SUPPRESS_CODE: Final = "proactive_off"
 
 _RETURNED: Final = frozenset({"rto", "failure"})
 _FINISHED: Final = frozenset({"delivered", "rto", "failure"})

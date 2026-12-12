@@ -46,6 +46,8 @@ from app.channels.whatsapp_sender import (
 from app.core.notify_guard import (
     KIND_DELIVERED,
     KIND_SHIPPED,
+    PROACTIVE_KINDS,
+    PROACTIVE_OFF_SUPPRESS_CODE,
     RESEND_TIMEOUT_CODE,
     STALE_SUPPRESS_CODE,
     is_resend,
@@ -351,6 +353,15 @@ async def send_one_outbound(
         return OUTCOME_SUPPRESSED
 
     kind = kind_of(row.dedupe_key)
+    # Proactive shipping kill switch: the webhook only queues proactive rows (send_inline=False)
+    # for the drain, and a Meta 5xx / connect-phase error / stale_check_error can bump one back to
+    # 'queued' -- so the switch must be re-checked HERE too, or a proactive row still goes out after
+    # the owner turned the feature off. Checked before the stale guard so an off switch wins even
+    # for a row the stale guard would have let through. Shipped/delivered rows are unaffected.
+    if kind in PROACTIVE_KINDS and controls.proactive_shipping != "on":
+        logger.info("outbox drain: row %s (%s) suppressed (proactive_shipping off)", row.id, kind)
+        await c.ingest.mark_outbound_suppressed(row.id, PROACTIVE_OFF_SUPPRESS_CODE)
+        return OUTCOME_SUPPRESSED
     if needs_stale_check(kind, row.retry_count):
         # A resend, or a proactive message: drop it if the order moved past it meanwhile.
         try:

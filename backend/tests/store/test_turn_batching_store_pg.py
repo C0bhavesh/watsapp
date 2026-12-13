@@ -10,6 +10,7 @@ import pytest
 
 from app.store.pg_factory import LazyPool
 from app.store.postgres import PostgresConversationStore
+from tests.pg_cleanup import cleanup_pg
 from tests.store.batching_cases import CASES, Case
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
@@ -35,4 +36,10 @@ async def pool() -> AsyncIterator[LazyPool]:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__)
 async def test_parity_postgres(pool: LazyPool, case: Case) -> None:
-    await case(PostgresConversationStore(pool), f"test-batching-{uuid.uuid4().hex}")
+    user_id = f"test-batching-{uuid.uuid4().hex}"
+    try:
+        await case(PostgresConversationStore(pool), user_id)
+    finally:
+        # case_unanswered_is_per_conversation also opens `user_id + "-other"`; deleting a user_id
+        # that a given case never created is a harmless no-op.
+        await cleanup_pg(pool, user_ids=[user_id, f"{user_id}-other"])

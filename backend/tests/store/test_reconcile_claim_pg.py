@@ -7,22 +7,42 @@ double-send cod_cancel. Skipped unless TEST_DATABASE_URL points at a real Postgr
 import asyncio
 import os
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 
 import pytest
 
 from app.store.base import MappingUpsert, OutboundDraft
 from app.store.pg_factory import LazyPool
 from app.store.postgres import PostgresIngestStore
+from tests.pg_cleanup import cleanup_pg
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
-async def pool():
+async def pool() -> AsyncIterator[LazyPool]:
     p = LazyPool(DSN)
     yield p
     await p.close()
+
+
+@dataclass
+class _Tracker:
+    """Collects the per-run keys a test seeds so the fixture can delete exactly those rows."""
+
+    order_gids: list[str] = field(default_factory=list)
+    webhook_ids: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def tracked(pool: LazyPool) -> AsyncIterator[_Tracker]:
+    t = _Tracker()
+    try:
+        yield t
+    finally:
+        await cleanup_pg(pool, order_gids=t.order_gids, webhook_ids=t.webhook_ids)
 
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
@@ -39,17 +59,18 @@ def _mapping(gid: str, phone: str) -> MappingUpsert:
     )
 
 
-async def _seed_cancel_requested(store: PostgresIngestStore, gid: str) -> None:
+async def _seed_cancel_requested(store: PostgresIngestStore, gid: str, tracked: _Tracker) -> None:
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    webhook_id = f"wh-{uuid.uuid4()}"
+    tracked.order_gids.append(gid)
+    tracked.webhook_ids.append(webhook_id)
     draft = OutboundDraft(
         dedupe_key=f"order_created:{gid}",
         kind="order_confirmation",
         phone_e164=phone,
         payload_json="{}",
     )
-    await store.ingest_order_created(
-        f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft
-    )
+    await store.ingest_order_created(webhook_id, "orders/create", _mapping(gid, phone), draft)
     await store.set_mapping_status(gid, "cancel_requested")
 
 
@@ -60,10 +81,12 @@ async def _status(pool: LazyPool, gid: str) -> str:
         )
 
 
-async def test_reconcile_claim_flips_to_transient_and_returns_gid(pool: LazyPool) -> None:
+async def test_reconcile_claim_flips_to_transient_and_returns_gid(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await _seed_cancel_requested(store, gid)
+    await _seed_cancel_requested(store, gid, tracked)
 
     claimed = await store.orders_awaiting_cancel_reconcile(limit=50)
 
@@ -73,13 +96,15 @@ async def test_reconcile_claim_flips_to_transient_and_returns_gid(pool: LazyPool
     assert gid not in await store.orders_awaiting_cancel_reconcile(limit=50)
 
 
-async def test_concurrent_reconcile_claims_never_return_the_same_gid(pool: LazyPool) -> None:
+async def test_concurrent_reconcile_claims_never_return_the_same_gid(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     tag = uuid.uuid4()
     seeded: list[str] = []
     for i in range(10):
         gid = f"gid://shopify/Order/{tag}-{i}"
-        await _seed_cancel_requested(store, gid)
+        await _seed_cancel_requested(store, gid, tracked)
         seeded.append(gid)
 
     batches = await asyncio.gather(
@@ -94,12 +119,14 @@ async def test_concurrent_reconcile_claims_never_return_the_same_gid(pool: LazyP
         assert await _status(pool, gid) == "cancel_reconciling"
 
 
-async def test_stale_reconciling_row_reclaimed_recent_is_not(pool: LazyPool) -> None:
+async def test_stale_reconciling_row_reclaimed_recent_is_not(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     stale_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     recent_gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await _seed_cancel_requested(store, stale_gid)
-    await _seed_cancel_requested(store, recent_gid)
+    await _seed_cancel_requested(store, stale_gid, tracked)
+    await _seed_cancel_requested(store, recent_gid, tracked)
     # Both into the transient state, then age only one past the 10-minute reclaim threshold.
     await store.orders_awaiting_cancel_reconcile(limit=200)
     async with pool.acquire() as conn:

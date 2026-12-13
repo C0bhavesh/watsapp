@@ -1,5 +1,7 @@
 import os
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,16 +14,46 @@ from app.store.postgres import (
     PostgresConversationStore,
     PostgresIngestStore,
 )
+from tests.pg_cleanup import cleanup_pg
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
-async def pool():
+async def pool() -> AsyncIterator[LazyPool]:
     p = LazyPool(DSN)
     yield p
     await p.close()
+
+
+@dataclass
+class _Keys:
+    """Per-run keys a test created, deleted (scoped to exactly these) when the fixture tears down.
+
+    ``order_gids`` covers order_mappings / orders (+ cascaded fulfillments /
+    pending_delivery_confirmations) and the derived ``order_created:<gid>`` outbound rows;
+    ``user_ids`` covers conversations (+ cascaded support_cases) and their messages."""
+
+    order_gids: list[str] = field(default_factory=list)
+    webhook_ids: list[str] = field(default_factory=list)
+    user_ids: list[str] = field(default_factory=list)
+    config_keys: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def keys(pool: LazyPool) -> AsyncIterator[_Keys]:
+    k = _Keys()
+    try:
+        yield k
+    finally:
+        await cleanup_pg(
+            pool,
+            order_gids=k.order_gids,
+            webhook_ids=k.webhook_ids,
+            user_ids=k.user_ids,
+            config_keys=k.config_keys,
+        )
 
 
 def mapping(gid: str) -> MappingUpsert:
@@ -38,19 +70,23 @@ def mapping(gid: str) -> MappingUpsert:
     )
 
 
-async def test_config_repo_roundtrip_upsert(pool: LazyPool) -> None:
+async def test_config_repo_roundtrip_upsert(pool: LazyPool, keys: _Keys) -> None:
     repo = PostgresConfigRepo(pool)
     key = f"test:{uuid.uuid4()}"
+    keys.config_keys.append(key)
     assert await repo.get(key) is None
     await repo.set(key, "v1")
     await repo.set(key, "v2")
     assert await repo.get(key) == "v2"
 
 
-async def test_ingest_atomic_and_idempotent(pool: LazyPool) -> None:
+async def test_ingest_atomic_and_idempotent(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     wh = f"wh-{uuid.uuid4()}"
+    other_wh = f"wh-{uuid.uuid4()}"
+    keys.order_gids.append(gid)
+    keys.webhook_ids.extend([wh, other_wh])
     draft = OutboundDraft(
         dedupe_key=f"order_created:{gid}",
         kind="order_confirmation",
@@ -61,18 +97,19 @@ async def test_ingest_atomic_and_idempotent(pool: LazyPool) -> None:
     assert (first.duplicate, first.queued) == (False, True)
     again = await store.ingest_order_created(wh, "orders/create", mapping(gid), draft)
     assert (again.duplicate, again.queued) == (True, False)
-    other = await store.ingest_order_created(
-        f"wh-{uuid.uuid4()}", "orders/create", mapping(gid), draft
-    )
+    other = await store.ingest_order_created(other_wh, "orders/create", mapping(gid), draft)
     assert (other.duplicate, other.queued) == (False, False)  # dedupe_key already used
 
 
-async def test_delete_by_phone_purges_that_number(pool: LazyPool) -> None:
+async def test_delete_by_phone_purges_that_number(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     keep_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     keep_gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    # delete_by_phone removes the erased number's rows, but the kept order's mapping and BOTH
+    # processed_webhooks rows (an age-only dedupe table erasure never touches) survive.
+    keys.order_gids.extend([gid, keep_gid])
     m = MappingUpsert(
         order_gid=gid,
         order_name="tavas1",
@@ -101,8 +138,11 @@ async def test_delete_by_phone_purges_that_number(pool: LazyPool) -> None:
         phone_e164=phone,
         payload_json="{}",
     )
-    await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", m, draft)
-    await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", keep, None)
+    wh = f"wh-{uuid.uuid4()}"
+    keep_wh = f"wh-{uuid.uuid4()}"
+    keys.webhook_ids.extend([wh, keep_wh])
+    await store.ingest_order_created(wh, "orders/create", m, draft)
+    await store.ingest_order_created(keep_wh, "orders/create", keep, None)
     # Seed the two additional phone-bearing tables for this number.
     async with pool.acquire() as conn:
         await conn.execute(
@@ -193,12 +233,16 @@ async def test_purge_older_than_deletes_an_aged_conversation_with_its_case(
 
 async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     # Client Q15 (2026-08-06): order_mappings / outbound_messages are kept indefinitely.
     store = PostgresIngestStore(pool)
     old_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     new_gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.extend([old_gid, new_gid])
     for gid in (old_gid, new_gid):
+        webhook_id = f"wh-{uuid.uuid4()}"
+        keys.webhook_ids.append(webhook_id)
         m = MappingUpsert(
             order_gid=gid,
             order_name="tavas1",
@@ -210,12 +254,13 @@ async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
             financial_status_at_create="PENDING",
             is_cod=True,
         )
-        await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", m, None)
+        await store.ingest_order_created(webhook_id, "orders/create", m, None)
 
     convs = PostgresConversationStore(pool)
     cases = PostgresCaseStore(pool)
     old_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     new_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.extend([old_phone, new_phone])
     old_conv = await convs.get_or_create(old_phone)
     new_conv = await convs.get_or_create(new_phone)
     await cases.open_case(old_conv, old_phone, "courier", "normal", datetime.now(UTC))
@@ -284,9 +329,10 @@ def _pg_order(gid: str) -> Order:
     )
 
 
-async def test_pending_confirmation_idempotent_pg(pool: LazyPool) -> None:
+async def test_pending_confirmation_idempotent_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
     fgid = f"gid://shopify/Fulfillment/{uuid.uuid4()}"
     await store.upsert_order_mirror(_pg_order(gid))
     now = datetime.now(UTC)
@@ -310,9 +356,10 @@ async def test_pending_confirmation_idempotent_pg(pool: LazyPool) -> None:
     assert mine[0].order_gid == gid
 
 
-async def test_pending_confirmation_due_threshold_and_state_pg(pool: LazyPool) -> None:
+async def test_pending_confirmation_due_threshold_and_state_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
     fgid = f"gid://shopify/Fulfillment/{uuid.uuid4()}"
     await store.upsert_order_mirror(_pg_order(gid))
     now = datetime.now(UTC)
@@ -334,9 +381,10 @@ async def test_pending_confirmation_due_threshold_and_state_pg(pool: LazyPool) -
     assert fgid not in [r.fulfillment_gid for r in gone]
 
 
-async def test_set_fulfillment_shipment_status_monotonic_pg(pool: LazyPool) -> None:
+async def test_set_fulfillment_shipment_status_monotonic_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
     fgid = f"gid://shopify/Fulfillment/{uuid.uuid4()}"
     await store.upsert_order_mirror(_pg_order(gid))
     await store.upsert_fulfillment(

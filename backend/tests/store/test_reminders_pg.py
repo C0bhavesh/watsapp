@@ -4,22 +4,45 @@ TEST_DATABASE_URL (confirmed UNSET in this environment; never point it at produc
 import json
 import os
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 
 import pytest
 
 from app.store.base import MappingUpsert, OutboundDraft
 from app.store.pg_factory import LazyPool
 from app.store.postgres import PostgresIngestStore
+from tests.pg_cleanup import cleanup_pg
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
-async def pool():
+async def pool() -> AsyncIterator[LazyPool]:
     p = LazyPool(DSN)
     yield p
     await p.close()
+
+
+@dataclass
+class _Tracker:
+    """Collects the per-run keys a test seeds so the fixture can delete exactly those rows."""
+
+    order_gids: list[str] = field(default_factory=list)
+    webhook_ids: list[str] = field(default_factory=list)
+    dedupe_keys: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def tracked(pool: LazyPool) -> AsyncIterator[_Tracker]:
+    t = _Tracker()
+    try:
+        yield t
+    finally:
+        await cleanup_pg(
+            pool, order_gids=t.order_gids, webhook_ids=t.webhook_ids, dedupe_keys=t.dedupe_keys
+        )
 
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
@@ -36,16 +59,19 @@ def _mapping(gid: str, phone: str) -> MappingUpsert:
     )
 
 
-async def _seed(store: PostgresIngestStore, gid: str, phone: str, payload: dict[str, str]) -> None:
+async def _seed(
+    store: PostgresIngestStore, gid: str, phone: str, payload: dict[str, str], tracked: _Tracker
+) -> None:
+    webhook_id = f"wh-{uuid.uuid4()}"
+    tracked.order_gids.append(gid)
+    tracked.webhook_ids.append(webhook_id)
     draft = OutboundDraft(
         dedupe_key=f"order_created:{gid}",
         kind="order_confirmation",
         phone_e164=phone,
         payload_json=json.dumps(payload),
     )
-    await store.ingest_order_created(
-        f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft
-    )
+    await store.ingest_order_created(webhook_id, "orders/create", _mapping(gid, phone), draft)
 
 
 _CEILING = 24 * 60  # 24h, matching the reminder job's ceiling
@@ -73,7 +99,9 @@ async def _backdate_created_only(pool: LazyPool, gid: str, minutes: int) -> None
         )
 
 
-async def test_find_stale_template_sent_age_and_status_filter(pool: LazyPool) -> None:
+async def test_find_stale_template_sent_age_and_status_filter(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     payload = {"template": "order_confirmation_cod", "language": "hi"}
@@ -82,7 +110,7 @@ async def test_find_stale_template_sent_age_and_status_filter(pool: LazyPool) ->
     too_old = f"gid://shopify/Order/{uuid.uuid4()}"  # 30h past -> ceiling excludes
     old_confirmed = f"gid://shopify/Order/{uuid.uuid4()}"  # old but tapped -> excluded
     for gid in (in_window, recent_ts, too_old, old_confirmed):
-        await _seed(store, gid, phone, payload)
+        await _seed(store, gid, phone, payload, tracked)
     await store.set_mapping_status(in_window, "template_sent")
     await store.set_mapping_status(recent_ts, "template_sent")
     await store.set_mapping_status(too_old, "template_sent")
@@ -105,12 +133,14 @@ async def test_find_stale_template_sent_age_and_status_filter(pool: LazyPool) ->
     assert old_confirmed not in stale_gids
 
 
-async def test_find_stale_anchors_on_template_sent_not_created_at(pool: LazyPool) -> None:
+async def test_find_stale_anchors_on_template_sent_not_created_at(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # HIGH #1: created 10h ago but template only just SENT (updated_at = now) -> NOT stale yet.
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await _seed(store, gid, phone, {"template": "order_confirmation_cod"})
+    await _seed(store, gid, phone, {"template": "order_confirmation_cod"}, tracked)
     await _backdate_created_only(pool, gid, minutes=600)
     await store.set_mapping_status(gid, "template_sent")  # updated_at = now
 
@@ -124,12 +154,14 @@ async def test_find_stale_anchors_on_template_sent_not_created_at(pool: LazyPool
     assert gid not in stale_gids
 
 
-async def test_find_outbound_by_dedupe_key_roundtrips_payload(pool: LazyPool) -> None:
+async def test_find_outbound_by_dedupe_key_roundtrips_payload(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     payload = {"template": "order_confirmation_cod", "customer_name": "Suman", "amount": "949"}
-    await _seed(store, gid, phone, payload)
+    await _seed(store, gid, phone, payload, tracked)
 
     original = await store.find_outbound_by_dedupe_key(f"order_created:{gid}")
 
@@ -140,13 +172,13 @@ async def test_find_outbound_by_dedupe_key_roundtrips_payload(pool: LazyPool) ->
     assert await store.find_outbound_by_dedupe_key(f"order_created:{uuid.uuid4()}") is None
 
 
-async def test_find_outbound_by_dedupe_keys_batches(pool: LazyPool) -> None:
+async def test_find_outbound_by_dedupe_keys_batches(pool: LazyPool, tracked: _Tracker) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     a = f"gid://shopify/Order/{uuid.uuid4()}"
     b = f"gid://shopify/Order/{uuid.uuid4()}"
-    await _seed(store, a, phone, {"template": "order_confirmation_cod"})
-    await _seed(store, b, phone, {"template": "order_confirmation_cod"})
+    await _seed(store, a, phone, {"template": "order_confirmation_cod"}, tracked)
+    await _seed(store, b, phone, {"template": "order_confirmation_cod"}, tracked)
 
     found = await store.find_outbound_by_dedupe_keys(
         [f"order_created:{a}", f"order_created:{b}", f"order_created:{uuid.uuid4()}"]
@@ -156,7 +188,7 @@ async def test_find_outbound_by_dedupe_keys_batches(pool: LazyPool) -> None:
     assert await store.find_outbound_by_dedupe_keys([]) == {}
 
 
-async def test_enqueue_outbound_on_conflict_do_nothing(pool: LazyPool) -> None:
+async def test_enqueue_outbound_on_conflict_do_nothing(pool: LazyPool, tracked: _Tracker) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
@@ -166,6 +198,7 @@ async def test_enqueue_outbound_on_conflict_do_nothing(pool: LazyPool) -> None:
         phone_e164=phone,
         payload_json="{}",
     )
+    tracked.dedupe_keys.append(reminder.dedupe_key)
     first_id = await store.enqueue_outbound(reminder)
     assert isinstance(first_id, int)
     assert await store.enqueue_outbound(reminder) is None  # UNIQUE dedupe_key = exactly-once

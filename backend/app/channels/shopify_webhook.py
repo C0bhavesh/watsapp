@@ -70,6 +70,7 @@ _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS = 2.5
 # protect, only the function's 300 s limit across a batch.
 SWEEP_SEND_TIMEOUT_SECONDS = 4.0
 
+
 def _topic_header_name(topic: str) -> str:
     """GraphQL subscription enum -> the X-Shopify-Topic header form.
 
@@ -105,9 +106,7 @@ async def _mirror_order(c: Container, order: Order) -> bool:
         # Log only the exception TYPE, never the rendered exception/traceback (2026-08-13
         # error_learning): now that upsert_order_mirror writes fulfillment rows, asyncpg's error
         # text can echo a tracking number/URL, which must not reach the logs.
-        logger.error(
-            "order mirror sync failed: gid=%s type=%s", order.gid, type(exc).__name__
-        )
+        logger.error("order mirror sync failed: gid=%s type=%s", order.gid, type(exc).__name__)
         await record_event(c, classify_failure(exc), "shopify_mirror_upsert")
         return False
     return True
@@ -132,9 +131,7 @@ async def _mirror_customer(c: Container, customer: Customer) -> bool:
     return True
 
 
-async def _mirror_fulfillment(
-    c: Container, order_gid: str, fulfillment: Fulfillment
-) -> bool:
+async def _mirror_fulfillment(c: Container, order_gid: str, fulfillment: Fulfillment) -> bool:
     """Sync one fulfillment's tracking into the mirror. Never fatal to the ack (see
     ``_mirror_order`` on why a signed-delivery 500 must be avoided).
 
@@ -159,7 +156,10 @@ async def _mirror_fulfillment(
 
 
 async def _notify_fulfillment_events(
-    c: Container, order_gid: str, fulfillment: Fulfillment, raw_payload: dict  # type: ignore[type-arg]
+    c: Container,
+    order_gid: str,
+    fulfillment: Fulfillment,
+    raw_payload: dict,  # type: ignore[type-arg]
 ) -> None:
     """Best-effort: enqueue+inline-send order_shipped/order_delivered when newly triggered by this
     event. Never raises, never blocks the webhook ack -- any failure here degrades to "notification
@@ -225,9 +225,7 @@ async def _notify_fulfillment_events(
                 name,
                 order.name,
                 fulfillment.tracking_company or EMPTY_PARAM_PLACEHOLDER,
-                fulfillment.tracking_url
-                or fulfillment.tracking_number
-                or EMPTY_PARAM_PLACEHOLDER,
+                fulfillment.tracking_url or fulfillment.tracking_number or EMPTY_PARAM_PLACEHOLDER,
             ],
         )
     if is_out_for_delivery and not order.is_cancelled() and await _proactive_enabled(c):
@@ -271,7 +269,9 @@ def _log_notify_failure(order_gid: str, exc: BaseException) -> None:
     location = f"{frames[-1].filename}:{frames[-1].lineno}" if frames else "unknown"
     logger.error(
         "fulfillment notify failed: gid=%s type=%s at=%s",
-        order_gid, type(exc).__name__, location,
+        order_gid,
+        type(exc).__name__,
+        location,
     )
 
 
@@ -286,9 +286,15 @@ async def _proactive_enabled(c: Container) -> bool:
 
 
 async def _enqueue_and_send_fulfillment_notification(
-    c: Container, order_gid: str, dedupe_key: str, phone: str, template: str,
+    c: Container,
+    order_gid: str,
+    dedupe_key: str,
+    phone: str,
+    template: str,
     body_params: list[str],
-    *, send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS, send_inline: bool = True,
+    *,
+    send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS,
+    send_inline: bool = True,
 ) -> bool:
     """Enqueue + inline-send ONE fulfillment notification. Self-contained and failure-isolated:
     it NEVER raises past this call, so one notification failing never prevents a sibling (shipped
@@ -311,8 +317,11 @@ async def _enqueue_and_send_fulfillment_notification(
             kind=dedupe_key.split(":", 1)[0],
             phone_e164=phone,
             payload_json=json.dumps(
-                {"template": template, "language": FULFILLMENT_TEMPLATE_LANGUAGE,
-                 "body_params": body_params}
+                {
+                    "template": template,
+                    "language": FULFILLMENT_TEMPLATE_LANGUAGE,
+                    "body_params": body_params,
+                }
             ),
         )
         outbound_id = await c.ingest.enqueue_outbound(draft)
@@ -548,9 +557,7 @@ async def shopify_webhook(request: Request) -> Response:
         # cod_confirmation with a live-looking Cancel button (security review 2026-08-22). This is
         # a DIFFERENT, higher-stakes decision than is_eligible_for_push (which stays on the
         # tag-inclusive is_cod() -- whether to push at all, not whether to show a cancel button).
-        template_name = (
-            TEMPLATE_NAME_COD if incoming.is_cod_by_gateway() else TEMPLATE_NAME_PREPAID
-        )
+        template_name = TEMPLATE_NAME_COD if incoming.is_cod_by_gateway() else TEMPLATE_NAME_PREPAID
         template_params: dict[str, object] = {
             "template": template_name,
             "language": TEMPLATE_LANGUAGE,
@@ -572,7 +579,8 @@ async def shopify_webhook(request: Request) -> Response:
         # than derived at send time from a template-name string check.
         if template_name == TEMPLATE_NAME_COD:
             template_params["buttons"] = [
-                f"order:confirm:{incoming.gid}", f"order:cancel:{incoming.gid}",
+                f"order:confirm:{incoming.gid}",
+                f"order:cancel:{incoming.gid}",
             ]
         outbound = OutboundDraft(
             dedupe_key=f"order_created:{incoming.gid}",

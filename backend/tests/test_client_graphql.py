@@ -75,10 +75,13 @@ async def test_http_401_refreshes_once_then_raises(settings, master_key) -> None
 
 async def test_throttled_maps_to_typed_error(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}],
-            "data": None,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}],
+                "data": None,
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -102,10 +105,13 @@ async def test_errors_with_null_data_raise_graphql_error(settings, master_key) -
 
 async def test_partial_data_with_errors_returns_data(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "errors": [{"message": "Access denied for customer field."}],
-            "data": {"orders": {"edges": []}},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "errors": [{"message": "Access denied for customer field."}],
+                "data": {"orders": {"edges": []}},
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)

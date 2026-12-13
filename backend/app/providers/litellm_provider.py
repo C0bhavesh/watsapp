@@ -122,13 +122,15 @@ class LiteLLMProvider:
 
         litellm.disable_aiohttp_transport = True
         b64 = base64.b64encode(image_bytes).decode("ascii")
-        msg_dicts = [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": _VISION_PROMPT},
-                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
-            ],
-        }]
+        msg_dicts = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": _VISION_PROMPT},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                ],
+            }
+        ]
         call_kwargs: dict[str, object] = dict(extra_params or {})
         call_kwargs.update(self._auth_kwargs(model, api_key))
         try:

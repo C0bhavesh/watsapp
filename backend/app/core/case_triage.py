@@ -64,14 +64,54 @@ _STRONG_THREAT_PATTERNS = tuple(
     )
 )
 
-_DAMAGED = ("damaged", "damage", "broken", "torn", "defective", "wrong item", "wrong product",
-            "stained", "kharab", "faata", "फटा", "खराब")
-_REFUND = ("refund", "money back", "charged twice", "double charged", "deducted", "paisa wapas",
-           "पैसे वापस", "रिफंड")
-_COURIER = ("courier", "not picked", "pickup", "pick up", "lost", "rto", "returned to origin",
-            "returned to sender", "reship", "stuck", "not delivered", "parcel")
-_PERSON = ("human", "real person", "talk to someone", "speak to someone", "agent", "customer care",
-           "insaan", "manager")
+_DAMAGED = (
+    "damaged",
+    "damage",
+    "broken",
+    "torn",
+    "defective",
+    "wrong item",
+    "wrong product",
+    "stained",
+    "kharab",
+    "faata",
+    "फटा",
+    "खराब",
+)
+_REFUND = (
+    "refund",
+    "money back",
+    "charged twice",
+    "double charged",
+    "deducted",
+    "paisa wapas",
+    "पैसे वापस",
+    "रिफंड",
+)
+_COURIER = (
+    "courier",
+    "not picked",
+    "pickup",
+    "pick up",
+    "lost",
+    "rto",
+    "returned to origin",
+    "returned to sender",
+    "reship",
+    "stuck",
+    "not delivered",
+    "parcel",
+)
+_PERSON = (
+    "human",
+    "real person",
+    "talk to someone",
+    "speak to someone",
+    "agent",
+    "customer care",
+    "insaan",
+    "manager",
+)
 _WORD_BOUNDED = frozenset({"agent", "human", "lost", "rto", "stuck", "pickup"})
 
 

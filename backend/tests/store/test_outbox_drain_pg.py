@@ -21,16 +21,24 @@ async def pool():
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A", email="a@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
 async def _seed(store: PostgresIngestStore, gid: str, phone: str) -> None:
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
     await store.ingest_order_created(
         f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft
@@ -164,8 +172,10 @@ async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(pool: LazyPo
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     other_phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{mine_gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_created:{mine_gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
     result = await store.ingest_order_created(
         f"wh-{uuid.uuid4()}", "orders/create", _mapping(mine_gid, phone), draft
@@ -195,7 +205,8 @@ async def test_bump_reaches_failed_at_cap(pool: LazyPool) -> None:
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     await _seed(store, gid, phone)
     claim = next(
-        c for c in await store.claim_queued_outbound(limit=50)
+        c
+        for c in await store.claim_queued_outbound(limit=50)
         if c.dedupe_key == f"order_created:{gid}"
     )
     states = [await store.bump_outbound_attempt(claim.id, "500", max_attempts=3) for _ in range(3)]
@@ -241,7 +252,8 @@ async def test_fail_outbound_if_processing_is_state_guarded(pool: LazyPool) -> N
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     await _seed(store, gid, phone)
     claim = next(
-        c for c in await store.claim_queued_outbound(limit=50)
+        c
+        for c in await store.claim_queued_outbound(limit=50)
         if c.dedupe_key == f"order_created:{gid}"
     )  # -> 'processing'
 
@@ -302,7 +314,5 @@ async def test_set_mapping_status_reconcile_and_action(pool: LazyPool) -> None:
     assert gid in awaiting
     await store.record_order_action(gid, "cancel_requested", phone, "wamid.x", "ok", None)
     async with pool.acquire() as conn:
-        count = await conn.fetchval(
-            "SELECT count(*) FROM order_actions WHERE order_gid = $1", gid
-        )
+        count = await conn.fetchval("SELECT count(*) FROM order_actions WHERE order_gid = $1", gid)
     assert count == 1

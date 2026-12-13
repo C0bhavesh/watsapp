@@ -363,7 +363,7 @@ def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> No
     # internally) -- Enter still sends, Shift+Enter inserts a newline instead.
     html = client.get("/admin/ui/chats.html").text
     assert '<textarea id="reply-input"' in html
-    assert "<input id=\"reply-input\"" not in html
+    assert '<input id="reply-input"' not in html
     js = client.get("/admin/ui/chats.js").text
     assert "autoGrowReplyInput" in js
     assert "e.shiftKey" in js

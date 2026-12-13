@@ -39,8 +39,16 @@ class FakeSender:
         self._results = results
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
         self.calls.append(
             {
@@ -63,27 +71,43 @@ class FakeSender:
         return result
 
 
-async def _seed_row(gid: str, phone: str = PHONE, payload: dict[str, object] | None = None,
-                    dedupe_key: str | None = None) -> int | None:
+async def _seed_row(
+    gid: str,
+    phone: str = PHONE,
+    payload: dict[str, object] | None = None,
+    dedupe_key: str | None = None,
+) -> int | None:
     c = get_container()
     payload = payload or {
-        "template": "cod_confirmation", "language": "en",
+        "template": "cod_confirmation",
+        "language": "en",
         "body_params": {
-            "customer_name": "Suman", "order_id": "tavas3733",
-            "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+            "customer_name": "Suman",
+            "order_id": "tavas3733",
+            "product_name": "Blue Kurti",
+            "product_color": "Blue",
+            "product_size": "M",
             "product_amount": "949",
         },
         "image_url": "https://cdn.shopify.com/s/files/1/x.jpg",
         "buttons": [f"order:confirm:{gid}", f"order:cancel:{gid}"],
     }
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavas3733", order_number_int=3733, phone_e164=phone,
-        customer_name="Suman", email=None, language="hi",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas3733",
+        order_number_int=3733,
+        phone_e164=phone,
+        customer_name="Suman",
+        email=None,
+        language="hi",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=dedupe_key or f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json=json.dumps(payload),
+        dedupe_key=dedupe_key or f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json=json.dumps(payload),
     )
     result = await c.ingest.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
     return result.outbound_id
@@ -103,10 +127,15 @@ async def test_positional_body_params_send_without_parameter_name(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Fulfillment/1"
-    await _seed_row(gid, payload={
-        "template": "order_shipped", "language": "en",
-        "body_params": ["Bhavesh", "tavas4119", "Delhivery", "https://track/AWB1"],
-    }, dedupe_key=f"fulfillment_shipped:{gid}")
+    await _seed_row(
+        gid,
+        payload={
+            "template": "order_shipped",
+            "language": "en",
+            "body_params": ["Bhavesh", "tavas4119", "Delhivery", "https://track/AWB1"],
+        },
+        dedupe_key=f"fulfillment_shipped:{gid}",
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
     controls = await load_controls(c.config)
@@ -118,7 +147,10 @@ async def test_positional_body_params_send_without_parameter_name(
 
     assert outcome == "sent"
     assert sender.calls[0]["body_params"] == [
-        "Bhavesh", "tavas4119", "Delhivery", "https://track/AWB1",
+        "Bhavesh",
+        "tavas4119",
+        "Delhivery",
+        "https://track/AWB1",
     ]
     assert sender.calls[0]["button_payloads"] == []
 
@@ -133,10 +165,15 @@ async def test_row_without_buttons_field_sends_no_buttons(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Fulfillment/2"
-    await _seed_row(gid, payload={
-        "template": "order_delivered", "language": "en",
-        "body_params": ["Bhavesh", "tavas4120"],
-    }, dedupe_key=f"fulfillment_delivered:{gid}")
+    await _seed_row(
+        gid,
+        payload={
+            "template": "order_delivered",
+            "language": "en",
+            "body_params": ["Bhavesh", "tavas4120"],
+        },
+        dedupe_key=f"fulfillment_delivered:{gid}",
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
     controls = await load_controls(c.config)
@@ -168,11 +205,15 @@ async def test_cod_confirmation_buttons_now_come_from_the_payload_not_a_template
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/1"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en",
-        "body_params": {"customer_name": "Suman", "order_id": "tavas1"},
-        "buttons": [f"order:confirm:{gid}", f"order:cancel:{gid}"],
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {"customer_name": "Suman", "order_id": "tavas1"},
+            "buttons": [f"order:confirm:{gid}", f"order:cancel:{gid}"],
+        },
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
     controls = await load_controls(c.config)
@@ -223,15 +264,22 @@ async def test_prepaid_order_row_sends_with_no_buttons(monkeypatch: pytest.Monke
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/2"
-    await _seed_row(gid, payload={
-        "template": "prepaid_order", "language": "en",
-        "body_params": {
-            "customer_name": "Suman", "order_id": "tavas3734",
-            "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
-            "product_amount": "949",
+    await _seed_row(
+        gid,
+        payload={
+            "template": "prepaid_order",
+            "language": "en",
+            "body_params": {
+                "customer_name": "Suman",
+                "order_id": "tavas3734",
+                "product_name": "Blue Kurti",
+                "product_color": "Blue",
+                "product_size": "M",
+                "product_amount": "949",
+            },
+            # No "buttons" key at all -- prepaid_order has no Confirm/Cancel component on the WABA.
         },
-        # No "buttons" key at all -- prepaid_order has no Confirm/Cancel component on the WABA.
-    })
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="wamid.2", error=None))
     _install_sender(monkeypatch, sender)
 
@@ -516,8 +564,11 @@ async def test_live_sends_marks_sent_and_status(monkeypatch: pytest.MonkeyPatch)
     assert call["template"] == "cod_confirmation"
     assert call["language"] == "en"
     assert call["body_params"] == {
-        "customer_name": "Suman", "order_id": "tavas3733",
-        "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+        "customer_name": "Suman",
+        "order_id": "tavas3733",
+        "product_name": "Blue Kurti",
+        "product_color": "Blue",
+        "product_size": "M",
         "product_amount": "949",
     }
     assert call["header_image_url"] == "https://cdn.shopify.com/s/files/1/x.jpg"
@@ -537,13 +588,21 @@ async def test_payload_without_image_url_sends_no_header(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/9"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en",
-        "body_params": {
-            "customer_name": "A", "order_id": "tavas1", "product_name": "P",
-            "product_color": "C", "product_size": "S", "product_amount": "10",
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {
+                "customer_name": "A",
+                "order_id": "tavas1",
+                "product_name": "P",
+                "product_color": "C",
+                "product_size": "S",
+                "product_amount": "10",
+            },
         },
-    })
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
 
@@ -559,14 +618,22 @@ async def test_non_https_image_url_is_dropped(monkeypatch: pytest.MonkeyPatch) -
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/8"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en",
-        "body_params": {
-            "customer_name": "A", "order_id": "tavas1", "product_name": "P",
-            "product_color": "C", "product_size": "S", "product_amount": "10",
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {
+                "customer_name": "A",
+                "order_id": "tavas1",
+                "product_name": "P",
+                "product_color": "C",
+                "product_size": "S",
+                "product_amount": "10",
+            },
+            "image_url": "http://insecure/x.jpg",
         },
-        "image_url": "http://insecure/x.jpg",
-    })
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
 
@@ -585,10 +652,16 @@ async def test_legacy_old_shape_payload_is_undeliverable(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/7"
-    await _seed_row(gid, payload={
-        "template": "order_confirmation_cod", "language": "hi",
-        "customer_name": "Suman", "order_name": "tavas3733", "amount": "949",
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "order_confirmation_cod",
+            "language": "hi",
+            "customer_name": "Suman",
+            "order_name": "tavas3733",
+            "amount": "949",
+        },
+    )
     sender = FakeSender([])
     _install_sender(monkeypatch, sender)
 
@@ -602,7 +675,8 @@ async def test_legacy_old_shape_payload_is_undeliverable(
     # Observability: a bad/legacy payload marked undeliverable is logged (row id only, no PII) so a
     # post-deploy undeliverable spike is grep-able in Vercel logs.
     undeliverable_logs = [
-        r for r in caplog.records
+        r
+        for r in caplog.records
         if "undeliverable" in r.getMessage() and "payload" in r.getMessage()
     ]
     assert len(undeliverable_logs) == 1
@@ -619,9 +693,14 @@ async def test_empty_dict_body_params_is_undeliverable(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/71"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en", "body_params": {},
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {},
+        },
+    )
     sender = FakeSender([])
     _install_sender(monkeypatch, sender)
 
@@ -633,7 +712,8 @@ async def test_empty_dict_body_params_is_undeliverable(
     views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
     assert views[f"order_created:{gid}"].state == "undeliverable"
     undeliverable_logs = [
-        r for r in caplog.records
+        r
+        for r in caplog.records
         if "undeliverable" in r.getMessage() and "payload" in r.getMessage()
     ]
     assert len(undeliverable_logs) == 1
@@ -649,9 +729,14 @@ async def test_empty_list_body_params_is_undeliverable(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/72"
-    await _seed_row(gid, payload={
-        "template": "order_shipped", "language": "en", "body_params": [],
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "order_shipped",
+            "language": "en",
+            "body_params": [],
+        },
+    )
     sender = FakeSender([])
     _install_sender(monkeypatch, sender)
 
@@ -663,7 +748,8 @@ async def test_empty_list_body_params_is_undeliverable(
     views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
     assert views[f"order_created:{gid}"].state == "undeliverable"
     undeliverable_logs = [
-        r for r in caplog.records
+        r
+        for r in caplog.records
         if "undeliverable" in r.getMessage() and "payload" in r.getMessage()
     ]
     assert len(undeliverable_logs) == 1
@@ -680,9 +766,14 @@ async def test_dict_body_params_non_string_value_is_undeliverable(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/73"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en", "body_params": {"x": 1},
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {"x": 1},
+        },
+    )
     sender = FakeSender([])
     _install_sender(monkeypatch, sender)
 
@@ -694,7 +785,8 @@ async def test_dict_body_params_non_string_value_is_undeliverable(
     views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
     assert views[f"order_created:{gid}"].state == "undeliverable"
     undeliverable_logs = [
-        r for r in caplog.records
+        r
+        for r in caplog.records
         if "undeliverable" in r.getMessage() and "payload" in r.getMessage()
     ]
     assert len(undeliverable_logs) == 1
@@ -710,9 +802,14 @@ async def test_list_body_params_non_string_entry_is_undeliverable(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/74"
-    await _seed_row(gid, payload={
-        "template": "order_shipped", "language": "en", "body_params": [1, 2],
-    })
+    await _seed_row(
+        gid,
+        payload={
+            "template": "order_shipped",
+            "language": "en",
+            "body_params": [1, 2],
+        },
+    )
     sender = FakeSender([])
     _install_sender(monkeypatch, sender)
 
@@ -724,7 +821,8 @@ async def test_list_body_params_non_string_entry_is_undeliverable(
     views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
     assert views[f"order_created:{gid}"].state == "undeliverable"
     undeliverable_logs = [
-        r for r in caplog.records
+        r
+        for r in caplog.records
         if "undeliverable" in r.getMessage() and "payload" in r.getMessage()
     ]
     assert len(undeliverable_logs) == 1
@@ -741,10 +839,12 @@ async def test_media_error_131052_retries_image_less(
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/1"
     await _seed_row(gid)
-    sender = FakeSender([
-        SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
-        SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
-    ])
+    sender = FakeSender(
+        [
+            SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
+            SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     result = await run_outbox_drain(c)
@@ -767,10 +867,12 @@ async def test_media_error_131053_retries_image_less(
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/2"
     await _seed_row(gid)
-    sender = FakeSender([
-        SendResult(ok=False, status_code=400, wamid=None, error="code=131053; message=media"),
-        SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
-    ])
+    sender = FakeSender(
+        [
+            SendResult(ok=False, status_code=400, wamid=None, error="code=131053; message=media"),
+            SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     result = await run_outbox_drain(c)
@@ -787,16 +889,26 @@ async def test_media_error_without_image_does_not_retry(
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/3"
-    await _seed_row(gid, payload={
-        "template": "cod_confirmation", "language": "en",
-        "body_params": {
-            "customer_name": "A", "order_id": "tavas1", "product_name": "P",
-            "product_color": "C", "product_size": "S", "product_amount": "10",
+    await _seed_row(
+        gid,
+        payload={
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {
+                "customer_name": "A",
+                "order_id": "tavas1",
+                "product_name": "P",
+                "product_color": "C",
+                "product_size": "S",
+                "product_amount": "10",
+            },
         },
-    })
-    sender = FakeSender([
-        SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
-    ])
+    )
+    sender = FakeSender(
+        [
+            SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     await run_outbox_drain(c)
@@ -818,10 +930,12 @@ async def test_media_error_retry_still_failing_bumps_normally(
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/4"
     await _seed_row(gid)
-    sender = FakeSender([
-        SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
-        SendResult(ok=False, status_code=503, wamid=None, error=None),
-    ])
+    sender = FakeSender(
+        [
+            SendResult(ok=False, status_code=400, wamid=None, error="code=131052; message=media"),
+            SendResult(ok=False, status_code=503, wamid=None, error=None),
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     result = await run_outbox_drain(c)
@@ -899,7 +1013,9 @@ async def test_error_subcode_not_misread_as_undeliverable(
     await _seed_row(gid)
     sender = FakeSender(
         SendResult(
-            ok=False, status_code=400, wamid=None,
+            ok=False,
+            status_code=400,
+            wamid=None,
             error="type=OAuthException; error_subcode=131026; message=x",
         )
     )
@@ -1027,31 +1143,54 @@ def test_gid_from_dedupe_key_accepts_the_proactive_prefixes(prefix: str) -> None
 from app.shopify.models import Fulfillment, Order  # noqa: E402
 
 _PROACTIVE_PAYLOAD = {
-    "template": "order_out_for_delivery", "language": "en",
+    "template": "order_out_for_delivery",
+    "language": "en",
     "body_params": ["Suman", "tavas3733"],
 }
 
 
 async def _seed_proactive_row(fgid: str, kind: str = "fulfillment_out_for_delivery") -> int:
-    row_id = await get_container().ingest.enqueue_outbound(OutboundDraft(
-        dedupe_key=f"{kind}:{fgid}", kind=kind, phone_e164=PHONE,
-        payload_json=json.dumps(_PROACTIVE_PAYLOAD),
-    ))
+    row_id = await get_container().ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"{kind}:{fgid}",
+            kind=kind,
+            phone_e164=PHONE,
+            payload_json=json.dumps(_PROACTIVE_PAYLOAD),
+        )
+    )
     assert row_id is not None
     return row_id
 
 
 async def _mirror_in_transit_fulfillment(order_gid: str, fgid: str, status: str) -> None:
     store = get_container().ingest
-    await store.upsert_order_mirror(Order(
-        gid=order_gid, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None, customer_locale=None,
-    ))
-    await store.upsert_fulfillment(order_gid, Fulfillment(
-        gid=fgid, status="success", tracking_company="Delhivery", tracking_number="AWB1",
-        tracking_url=None,
-    ))
+    await store.upsert_order_mirror(
+        Order(
+            gid=order_gid,
+            name="tavas3733",
+            email=None,
+            phone=PHONE,
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="PENDING",
+            fulfillment_status="FULFILLED",
+            cancelled_at=None,
+            tags=(),
+            payment_gateway_names=(),
+            total=None,
+            customer_locale=None,
+        )
+    )
+    await store.upsert_fulfillment(
+        order_gid,
+        Fulfillment(
+            gid=fgid,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number="AWB1",
+            tracking_url=None,
+        ),
+    )
     await store.set_fulfillment_shipment_status(fgid, status)
 
 
@@ -1118,13 +1257,20 @@ async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPa
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))  # proactive_shipping off
     fgid = "gid://shopify/Fulfillment/8003"
-    await get_container().ingest.enqueue_outbound(OutboundDraft(
-        dedupe_key=f"fulfillment_shipped:{fgid}", kind="fulfillment_shipped", phone_e164=PHONE,
-        payload_json=json.dumps({
-            "template": "order_shipped", "language": "en",
-            "body_params": ["Suman", "tavas3733", "Delhivery", "https://t.example/AWB1"],
-        }),
-    ))
+    await get_container().ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"fulfillment_shipped:{fgid}",
+            kind="fulfillment_shipped",
+            phone_e164=PHONE,
+            payload_json=json.dumps(
+                {
+                    "template": "order_shipped",
+                    "language": "en",
+                    "body_params": ["Suman", "tavas3733", "Delhivery", "https://t.example/AWB1"],
+                }
+            ),
+        )
+    )
     sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     _install_sender(monkeypatch, sender)
     controls = await load_controls(c.config)

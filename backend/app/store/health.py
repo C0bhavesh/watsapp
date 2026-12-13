@@ -81,8 +81,9 @@ class InMemoryHealthStore:
     ) -> None:
         """Register an age-aware outbound row so the count_* helpers model the real SQL windows."""
         self._outbound.append(
-            _OutboundRow(state, created_at, updated_at or created_at, last_error_code,
-                         delivery_status)
+            _OutboundRow(
+                state, created_at, updated_at or created_at, last_error_code, delivery_status
+            )
         )
 
     async def add_event(
@@ -100,14 +101,16 @@ class InMemoryHealthStore:
 
     async def count_stuck_outbound(self, older_than: datetime, created_after: datetime) -> int:
         rows = sum(
-            1 for r in self._outbound
+            1
+            for r in self._outbound
             if r.state in _STUCK_STATES and created_after <= r.created_at < older_than
         )
         return self.stuck_outbound + rows
 
     async def count_outbound_failures(self, since: datetime) -> int:
         rows = sum(
-            1 for r in self._outbound
+            1
+            for r in self._outbound
             if r.updated_at >= since
             and (r.state in _FAILURE_STATES or r.delivery_status == "failed")
             and (r.last_error_code or "") != "never_sent_expired"
@@ -116,7 +119,8 @@ class InMemoryHealthStore:
 
     async def count_never_sent_expired(self, since: datetime) -> int:
         return sum(
-            1 for r in self._outbound
+            1
+            for r in self._outbound
             if r.updated_at >= since and (r.last_error_code or "") == "never_sent_expired"
         )
 
@@ -137,7 +141,8 @@ class InMemoryHealthStore:
         # rejections (delivery_status='failed' with state unchanged). The cursor is NOT advanced
         # here -- the caller commits it only after a successful send (at-least-once).
         matched = [
-            r.updated_at for r in self._outbound
+            r.updated_at
+            for r in self._outbound
             if r.updated_at > cursor
             and (r.state in _FAILURE_STATES or r.delivery_status == "failed")
             and (r.last_error_code or "") in codes
@@ -201,7 +206,10 @@ class PostgresHealthStore:
             await conn.execute(
                 "INSERT INTO health_events (kind, severity, detail, created_at) "
                 "VALUES ($1, $2, $3, COALESCE($4, now()))",
-                kind, severity, detail, created_at,
+                kind,
+                severity,
+                detail,
+                created_at,
             )
 
     async def count_events(self, kinds: Sequence[str], since: datetime) -> int:
@@ -209,7 +217,8 @@ class PostgresHealthStore:
             value = await conn.fetchval(
                 "SELECT count(*) FROM health_events WHERE kind = ANY($1::text[]) "
                 "AND created_at >= $2",
-                list(kinds), since,
+                list(kinds),
+                since,
             )
         return int(value or 0)
 
@@ -223,7 +232,8 @@ class PostgresHealthStore:
             value = await conn.fetchval(
                 "SELECT count(*) FROM outbound_messages "
                 "WHERE state IN ('queued', 'processing') AND created_at < $1 AND created_at >= $2",
-                older_than, created_after,
+                older_than,
+                created_after,
             )
         return int(value or 0)
 
@@ -288,7 +298,8 @@ class PostgresHealthStore:
                 "WHERE updated_at > $1 "
                 "AND (state IN ('failed', 'undeliverable') OR delivery_status = 'failed') "
                 "AND last_error_code = ANY($2::text[])",
-                cursor, list(codes),
+                cursor,
+                list(codes),
             )
         count = int(row["n"] or 0)
         return (count, row["mx"]) if count else (0, None)
@@ -303,7 +314,9 @@ class PostgresHealthStore:
                 "UPDATE alert_state SET last_alerted_at = $2 "
                 "WHERE rule_key = $1 AND last_alerted_at IS NOT DISTINCT FROM $3 "
                 "RETURNING rule_key",
-                rule_key, new, old,
+                rule_key,
+                new,
+                old,
             )
         return won is not None
 
@@ -352,7 +365,10 @@ class PostgresHealthStore:
             status = await conn.execute(
                 "UPDATE alert_state SET state = $3::text, last_changed_at = $4 "
                 "WHERE rule_key = $1 AND state = $2",
-                rule_key, expected, new, now,
+                rule_key,
+                expected,
+                new,
+                now,
             )
         return bool(status == "UPDATE 1")
 
@@ -364,7 +380,9 @@ class PostgresHealthStore:
                 "WHERE rule_key = $1 AND state = 'firing' "
                 "AND (last_alerted_at IS NULL OR last_alerted_at <= $3) "
                 "RETURNING rule_key",
-                rule_key, now, cutoff,
+                rule_key,
+                now,
+                cutoff,
             )
         return row is not None
 

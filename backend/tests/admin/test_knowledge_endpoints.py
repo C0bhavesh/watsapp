@@ -51,8 +51,7 @@ def test_put_faq_rejects_malformed(client: TestClient) -> None:
 def test_put_brand_voice_roundtrip(client: TestClient) -> None:
     login(client)
     assert (
-        client.put("/admin/knowledge/brand_voice", json={"content": "New voice"}).status_code
-        == 200
+        client.put("/admin/knowledge/brand_voice", json={"content": "New voice"}).status_code == 200
     )
     assert client.get("/admin/knowledge/brand_voice").json()["content"] == "New voice"
 
@@ -104,8 +103,16 @@ def test_put_size_chart_validates(client: TestClient) -> None:
     ok = {
         "unit": "inches",
         "rows": [
-            {"size": "M", "bust": "38", "waist": "36", "hip": "40", "kurta_length": "44",
-             "pant_waist": "30-32", "pant_length": "38", "available": True},
+            {
+                "size": "M",
+                "bust": "38",
+                "waist": "36",
+                "hip": "40",
+                "kurta_length": "44",
+                "pant_waist": "30-32",
+                "pant_length": "38",
+                "available": True,
+            },
         ],
         "note": "Size up if between sizes.",
     }
@@ -127,8 +134,17 @@ def test_put_size_chart_row_defaults_available_true(client: TestClient) -> None:
     # row without touching the checkbox should not accidentally hide it from customers.
     payload = {
         "unit": "inches",
-        "rows": [{"size": "L", "bust": "40", "waist": "38", "hip": "42",
-                   "kurta_length": "44", "pant_waist": "32-34", "pant_length": "38"}],
+        "rows": [
+            {
+                "size": "L",
+                "bust": "40",
+                "waist": "38",
+                "hip": "42",
+                "kurta_length": "44",
+                "pant_waist": "32-34",
+                "pant_length": "38",
+            }
+        ],
         "note": "",
     }
     assert client.put("/admin/knowledge/size_chart", json=payload).status_code == 200

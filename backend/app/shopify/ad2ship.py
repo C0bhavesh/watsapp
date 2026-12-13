@@ -25,23 +25,15 @@ _TRACK_URL = "https://ad2ship.com/track-order/{awb}"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 _BADGE_RE = re.compile(r'class="status-badge ([a-z_]+)"')
-_BADGE_LABEL_RE = re.compile(
-    r'class="status-badge [a-z_]+">\s*(?:<i[^>]*></i>\s*)?([^<]+)'
-)
+_BADGE_LABEL_RE = re.compile(r'class="status-badge [a-z_]+">\s*(?:<i[^>]*></i>\s*)?([^<]+)')
 _HISTORY_ITEM_MARKER = '<div class="history-item">'
-_LAST_SCAN_RE = re.compile(
-    r'<div class="h-status"><strong>(?:<i[^>]*></i>\s*)?([^<]+)</strong>'
-)
+_LAST_SCAN_RE = re.compile(r'<div class="h-status"><strong>(?:<i[^>]*></i>\s*)?([^<]+)</strong>')
 _REMARK_RE = re.compile(r'<div class="h-remarks">([^<]*)</div>')
-_LOCATION_RE = re.compile(
-    r'<div class="h-location">(?:<i[^>]*></i>\s*)?([^<]*)'
-)
+_LOCATION_RE = re.compile(r'<div class="h-location">(?:<i[^>]*></i>\s*)?([^<]*)')
 _LOCATION_CITY_RE = re.compile(r"^(.*?)\s*\(([^)]+)\)\s*$")
 _SCAN_AT_RE = re.compile(r'<span class="h-time">([^<]*)</span>')
 _SCAN_DATE_RE = re.compile(r'<div class="h-date"><strong>([^<]*)</strong>')
-_DATE_BOX_RE = re.compile(
-    r'<div class="date-box"><span>([^<]*)</span><strong>([^<]*)</strong>'
-)
+_DATE_BOX_RE = re.compile(r'<div class="date-box"><span>([^<]*)</span><strong>([^<]*)</strong>')
 _EXPECTED_LABEL_RE = re.compile(r"expected|estimated", re.IGNORECASE)
 
 

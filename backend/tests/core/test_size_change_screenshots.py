@@ -41,13 +41,21 @@ WA_ID = "919999999999"
 
 # ----- chat 1: amount disclosure (real order_tracking agent) -------------------------------------
 
+
 async def test_amount_chat_states_the_cod_amount_to_pay_when_enabled() -> None:
     provider = _CapturingProvider(text='{"reply": "Your order total is Rs 1099, pay on delivery."}')
-    order = replace(_ot_order("tavas6220", PHONE, fulfillment_status="UNFULFILLED"),
-                    total=Money("1099.00", "INR"), financial_status="PENDING")
+    order = replace(
+        _ot_order("tavas6220", PHONE, fulfillment_status="UNFULFILLED"),
+        total=Money("1099.00", "INR"),
+        financial_status="PENDING",
+    )
     authorized = AuthorizedOrder(order=order, verified_phone=PHONE)
-    context = _context(provider, "Kitna payment karna hai cod mai", [authorized],
-                       reveal_fields=("order_number", "status", "amount"))
+    context = _context(
+        provider,
+        "Kitna payment karna hai cod mai",
+        [authorized],
+        reveal_fields=("order_number", "status", "amount"),
+    )
     await order_tracking_run(context)
     assert provider.captured_messages is not None
     prompt = provider.captured_messages[0].content
@@ -56,11 +64,15 @@ async def test_amount_chat_states_the_cod_amount_to_pay_when_enabled() -> None:
 
 async def test_amount_chat_withholds_the_amount_when_not_enabled() -> None:
     provider = _CapturingProvider(text='{"reply": "ok"}')
-    order = replace(_ot_order("tavas6220", PHONE, fulfillment_status="UNFULFILLED"),
-                    total=Money("1099.00", "INR"), financial_status="PENDING")
+    order = replace(
+        _ot_order("tavas6220", PHONE, fulfillment_status="UNFULFILLED"),
+        total=Money("1099.00", "INR"),
+        financial_status="PENDING",
+    )
     authorized = AuthorizedOrder(order=order, verified_phone=PHONE)
-    context = _context(provider, "Kitna payment karna hai", [authorized],
-                       reveal_fields=DEFAULT_REVEAL_FIELDS)
+    context = _context(
+        provider, "Kitna payment karna hai", [authorized], reveal_fields=DEFAULT_REVEAL_FIELDS
+    )
     await order_tracking_run(context)
     assert provider.captured_messages is not None
     prompt = provider.captured_messages[0].content
@@ -71,19 +83,36 @@ async def test_amount_chat_withholds_the_amount_when_not_enabled() -> None:
 
 # ----- chat 2 + 3: size change end to end --------------------------------------------------------
 
+
 def _variant(vid: str, size: str, *, available: bool = True) -> ProductVariantInfo:
     return ProductVariantInfo(vid, size, "1099.00", (("Color", "Black"), ("Size", size)), available)
 
 
 def _order() -> Order:
-    line = LineItem(title="Kurta", quantity=1, variant_title="Black / M",
-                    price=Money("1099.00", "INR"), gid=LINE_GID, variant_gid=OLD,
-                    product_gid=PRODUCT)
+    line = LineItem(
+        title="Kurta",
+        quantity=1,
+        variant_title="Black / M",
+        price=Money("1099.00", "INR"),
+        gid=LINE_GID,
+        variant_gid=OLD,
+        product_gid=PRODUCT,
+    )
     return Order(
-        gid=GID, name="tavas6220", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="UNFULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=("Cash on Delivery",),
-        total=Money("1099.00", "INR"), customer_locale=None, line_items=(line,),
+        gid=GID,
+        name="tavas6220",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery",),
+        total=Money("1099.00", "INR"),
+        customer_locale=None,
+        line_items=(line,),
     )
 
 
@@ -106,8 +135,15 @@ class _ReplayShopify:
     async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
         return list(self.variants)
 
-    async def edit_order_variant(self, auth, *, old_variant_gid, new_variant_gid, quantity,  # type: ignore[no-untyped-def]
-                                 expected_total) -> None:
+    async def edit_order_variant(
+        self,
+        auth,
+        *,
+        old_variant_gid,
+        new_variant_gid,
+        quantity,  # type: ignore[no-untyped-def]
+        expected_total,
+    ) -> None:
         self.edit_calls.append((old_variant_gid, new_variant_gid))
 
     async def add_tags(self, auth, tags) -> None:  # type: ignore[no-untyped-def]
@@ -130,8 +166,10 @@ def replay_buttons(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list
 async def _arm(h: Harness, monkeypatch: pytest.MonkeyPatch, shopify: _ReplayShopify) -> None:
     from app.core import order_actions
 
-    await save_controls(h.c.config, AdminControls(
-        send_mode="live", size_change="on", owner_alert_number="+919925491610"))
+    await save_controls(
+        h.c.config,
+        AdminControls(send_mode="live", size_change="on", owner_alert_number="+919925491610"),
+    )
     monkeypatch.setattr(h.c, "shopify", shopify)
 
     async def _exchange(*a: object, **k: object) -> str:
@@ -150,9 +188,12 @@ async def _arm(h: Harness, monkeypatch: pytest.MonkeyPatch, shopify: _ReplayShop
 
 def _confirm_button() -> InboundButton:
     return InboundButton(
-        message_id="wamid.tap1", wa_id=WA_ID,
-        payload=encode_size_payload(GID, LINE_GID, OLD, NEW), button_text="",
-        context_message_id=None, timestamp="",
+        message_id="wamid.tap1",
+        wa_id=WA_ID,
+        payload=encode_size_payload(GID, LINE_GID, OLD, NEW),
+        button_text="",
+        context_message_id=None,
+        timestamp="",
     )
 
 
@@ -164,8 +205,11 @@ async def test_size_chat_offer_then_confirm_tap_edits_and_is_idempotent(
 
     shopify = _ReplayShopify(_order(), [_variant(OLD, "M"), _variant(NEW, "L"), _variant(XL, "XL")])
     await _arm(h, monkeypatch, shopify)
-    h.replies.append(AgentReply(text="Let me check that size for you.",
-                                size_change=SizeChangeFacts(GID, None, "L")))
+    h.replies.append(
+        AgentReply(
+            text="Let me check that size for you.", size_change=SizeChangeFacts(GID, None, "L")
+        )
+    )
 
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s1"))
     assert len(replay_buttons) == 1 and len(replay_buttons[0][2]) == 2
@@ -177,9 +221,12 @@ async def test_size_chat_offer_then_confirm_tap_edits_and_is_idempotent(
     assert shopify.tag_calls == [(GID, ["size-changed"])]
     rows = await h.c.ingest.find_order_actions_by_wa_ids([WA_ID])
     assert [(r.action, r.result) for r in rows] == [
-        ("size_change_requested", "started"), ("size_change_requested", "ok")]
-    assert h.sent == [copy_for("size_change_done", "en").format(
-        order="tavas6220", product="Kurta", new="L")]
+        ("size_change_requested", "started"),
+        ("size_change_requested", "ok"),
+    ]
+    assert h.sent == [
+        copy_for("size_change_done", "en").format(order="tavas6220", product="Kurta", new="L")
+    ]
 
     # A second Confirm tap is idempotent: no second edit.
     await dispatch_button(h.c, replace(_confirm_button(), message_id="wamid.tap2"))
@@ -194,8 +241,11 @@ async def test_size_chat_out_of_stock_opens_a_case(
 
     shopify = _ReplayShopify(_order(), [_variant(OLD, "M"), _variant(NEW, "L", available=False)])
     await _arm(h, monkeypatch, shopify)
-    h.replies.append(AgentReply(text="Let me check that size for you.",
-                                size_change=SizeChangeFacts(GID, None, "L")))
+    h.replies.append(
+        AgentReply(
+            text="Let me check that size for you.", size_change=SizeChangeFacts(GID, None, "L")
+        )
+    )
 
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s2"))
     assert replay_buttons == []

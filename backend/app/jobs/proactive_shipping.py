@@ -48,7 +48,9 @@ def _log_row_failure(fulfillment_gid: str, exc: BaseException) -> None:
     location = f"{frames[-1].filename}:{frames[-1].lineno}" if frames else "unknown"
     logger.error(
         "proactive shipping: row failed gid=%s type=%s at=%s",
-        fulfillment_gid, type(exc).__name__, location,
+        fulfillment_gid,
+        type(exc).__name__,
+        location,
     )
 
 
@@ -97,10 +99,13 @@ async def run_proactive_shipping(c: Container) -> dict[str, Any]:
             normalized = normalized_shipment_status(tracking)
             if normalized is not None:
                 await c.ingest.set_fulfillment_shipment_status(
-                    cand.fulfillment_gid, normalized,
-                    tracking_city=tracking.current_city, tracking_hub=tracking.current_hub,
+                    cand.fulfillment_gid,
+                    normalized,
+                    tracking_city=tracking.current_city,
+                    tracking_hub=tracking.current_hub,
                     last_scan=tracking.last_scan_remark or tracking.last_scan,
-                    expected_date=tracking.expected_date, checked_at=now,
+                    expected_date=tracking.expected_date,
+                    checked_at=now,
                 )
             if tracking.is_terminal():
                 settled += 1
@@ -114,6 +119,10 @@ async def run_proactive_shipping(c: Container) -> dict[str, Any]:
             errors += 1
             _log_row_failure(cand.fulfillment_gid, exc)
     return {
-        "checked": len(candidates), "out_for_delivery": out_for_delivery, "delayed": delayed,
-        "settled": settled, "unreadable": unreadable, "errors": errors,
+        "checked": len(candidates),
+        "out_for_delivery": out_for_delivery,
+        "delayed": delayed,
+        "settled": settled,
+        "unreadable": unreadable,
+        "errors": errors,
     }

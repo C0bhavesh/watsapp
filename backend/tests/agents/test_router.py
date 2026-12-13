@@ -62,7 +62,9 @@ async def test_classify_intent_size_exchange_request_still_routes_to_exchange() 
     assert result == "exchange"
 
 
-async def test_classify_intent_damage_confirmation_after_policy_question_routes_to_customer_support() -> None:  # noqa: E501
+async def test_classify_intent_damage_confirmation_after_policy_question_routes_to_customer_support() -> (  # noqa: E501
+    None
+):
     """Second half of the fix: once the bot has asked whether the item is damaged/defective/
     incorrect, a customer confirming damage on their next message must route to
     customer_support (existing exchange-bullet exclusion + existing 2-message history window --
@@ -80,9 +82,7 @@ async def test_classify_intent_damage_confirmation_after_policy_question_routes_
         ),
     ]
     provider = _FixedProvider(text='{"intent": "customer_support"}')
-    result = await classify_intent(
-        provider, "m", "k", "yes it's damaged", history=history
-    )
+    result = await classify_intent(provider, "m", "k", "yes it's damaged", history=history)
     assert result == "customer_support"
 
 
@@ -127,8 +127,7 @@ async def test_classify_intent_uses_history_to_resolve_a_bare_number_reply() -> 
         Message(
             role="assistant",
             content=(
-                "It looks like there isn't an order linked yet. Could you share your "
-                "order number?"
+                "It looks like there isn't an order linked yet. Could you share your order number?"
             ),
         ),
     ]

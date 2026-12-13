@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def _seed(pool: LazyPool, phone: str) -> int:
     sql = _SCHEMA.read_text()
     async with pool.acquire() as conn:
-        await conn.execute(sql[sql.index("-- Support cases"):])
+        await conn.execute(sql[sql.index("-- Support cases") :])
     now = datetime.now(UTC)
     conv = await PostgresConversationStore(pool).get_or_create(phone)
     case, _ = await PostgresCaseStore(pool).open_case(conv, phone, "damaged", "normal", now)

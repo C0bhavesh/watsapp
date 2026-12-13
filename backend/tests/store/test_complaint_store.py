@@ -57,7 +57,7 @@ async def _postgres_harness() -> AsyncIterator[Harness]:
     pool = LazyPool(DSN)
     sql = _SCHEMA.read_text()
     async with pool.acquire() as conn:
-        await conn.execute(sql[sql.index("-- Support cases"):])
+        await conn.execute(sql[sql.index("-- Support cases") :])
     conversations = PostgresConversationStore(pool)
     phones: list[str] = []
 
@@ -65,21 +65,30 @@ async def _postgres_harness() -> AsyncIterator[Harness]:
         phones.append(phone)
         return await conversations.get_or_create(phone)
 
-    h = Harness(PostgresIntakeStore(pool), PostgresMediaStore(pool), PostgresCaseStore(pool),
-                new_conversation, _unique_phone(), _unique_phone(), is_postgres=True)
+    h = Harness(
+        PostgresIntakeStore(pool),
+        PostgresMediaStore(pool),
+        PostgresCaseStore(pool),
+        new_conversation,
+        _unique_phone(),
+        _unique_phone(),
+        is_postgres=True,
+    )
     try:
         yield h
     finally:
         async with pool.acquire() as conn:
             for phone in [h.phone, h.other_phone, *phones]:
                 owned = "(SELECT id FROM conversations WHERE user_id = $1)"
-                await conn.execute(f"DELETE FROM complaint_media WHERE conversation_id IN {owned}",
-                                   phone)
+                await conn.execute(
+                    f"DELETE FROM complaint_media WHERE conversation_id IN {owned}", phone
+                )
                 await conn.execute(
                     f"DELETE FROM complaint_intakes WHERE conversation_id IN {owned}", phone
                 )
-                await conn.execute(f"DELETE FROM support_cases WHERE conversation_id IN {owned}",
-                                   phone)
+                await conn.execute(
+                    f"DELETE FROM support_cases WHERE conversation_id IN {owned}", phone
+                )
                 await conn.execute(f"DELETE FROM messages WHERE conversation_id IN {owned}", phone)
                 await conn.execute("DELETE FROM conversations WHERE user_id = $1", phone)
         await pool.close()
@@ -130,14 +139,27 @@ async def test_save_progress_only_while_collecting(h: Harness) -> None:
     conv = await h.new_conversation(h.phone)
     intake, _ = await h.intakes.start(conv, h.phone, "damaged", True, None, None, T0)
     later = T0 + timedelta(minutes=3)
-    progressed = replace(intake, order_gid="g2", order_name="tavas1002", product_text="kurta",
-                         photo_count=1, video_count=0, order_asks=1, product_asks=1,
-                         photo_asks=0, video_asks=0, last_customer_msg_at=later)
+    progressed = replace(
+        intake,
+        order_gid="g2",
+        order_name="tavas1002",
+        product_text="kurta",
+        photo_count=1,
+        video_count=0,
+        order_asks=1,
+        product_asks=1,
+        photo_asks=0,
+        video_asks=0,
+        last_customer_msg_at=later,
+    )
     assert await h.intakes.save_progress(progressed) is True
     got = await h.intakes.get(intake.id)
     assert got is not None
     assert (got.order_gid, got.product_text, got.photo_count, got.order_asks) == (
-        "g2", "kurta", 1, 1
+        "g2",
+        "kurta",
+        1,
+        1,
     )
     assert got.last_customer_msg_at == later
     await h.intakes.mark_handed_over(intake.id, "complete")
@@ -154,8 +176,9 @@ async def test_declined_items_round_trip(h: Harness) -> None:
     conv = await h.new_conversation(h.phone)
     intake, _ = await h.intakes.start(conv, h.phone, "damaged", True, None, None, T0)
     assert intake.declined == ()
-    progressed = replace(intake, declined=("photo", "video"),
-                         last_customer_msg_at=T0 + timedelta(minutes=1))
+    progressed = replace(
+        intake, declined=("photo", "video"), last_customer_msg_at=T0 + timedelta(minutes=1)
+    )
     assert await h.intakes.save_progress(progressed) is True
     got = await h.intakes.get(intake.id)
     assert got is not None and got.declined == ("photo", "video")
@@ -201,8 +224,9 @@ async def test_list_stalled_returns_only_old_collecting_intakes(h: Harness) -> N
     conv_a = await h.new_conversation(h.phone)
     conv_b = await h.new_conversation(h.other_phone)
     old = await _start(h, conv_a, T0)
-    fresh, _ = await h.intakes.start(conv_b, h.other_phone, "damaged", False, None, None,
-                                     T0 + timedelta(hours=5))
+    fresh, _ = await h.intakes.start(
+        conv_b, h.other_phone, "damaged", False, None, None, T0 + timedelta(hours=5)
+    )
     cutoff = T0 + timedelta(hours=6) - timedelta(hours=6)  # == T0: boundary is inclusive
     stalled_ids = {i.id for i in await h.intakes.list_stalled(cutoff)}
     assert old in stalled_ids and fresh.id not in stalled_ids
@@ -241,8 +265,9 @@ async def test_delete_by_phone_removes_intakes_and_media_of_that_phone_only(h: H
     await _start(h, conv)
     await h.intakes.start(other, h.other_phone, "damaged", False, None, None, T0)
     await h.media.record(conv, h.phone, None, "video", f"M-{uuid.uuid4().hex}", "video/mp4", T0)
-    await h.media.record(other, h.other_phone, None, "video", f"M-{uuid.uuid4().hex}",
-                         "video/mp4", T0)
+    await h.media.record(
+        other, h.other_phone, None, "video", f"M-{uuid.uuid4().hex}", "video/mp4", T0
+    )
     assert await h.media.delete_by_phone(h.phone) == 1
     assert await h.intakes.delete_by_phone(h.phone) == 1
     assert await h.media.list_for_conversation(conv) == []
@@ -268,7 +293,8 @@ async def test_delete_by_phone_also_covers_rows_whose_own_phone_differs(h: Harne
         pytest.skip("in-memory stores have no conversation->phone link")
     conv = await h.new_conversation(h.phone)
     await h.intakes.start(conv, h.other_phone, "damaged", False, None, None, T0)
-    await h.media.record(conv, h.other_phone, None, "video", f"M-{uuid.uuid4().hex}",
-                         "video/mp4", T0)
+    await h.media.record(
+        conv, h.other_phone, None, "video", f"M-{uuid.uuid4().hex}", "video/mp4", T0
+    )
     assert await h.media.delete_by_phone(h.phone) == 1
     assert await h.intakes.delete_by_phone(h.phone) == 1

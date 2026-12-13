@@ -76,6 +76,7 @@ def _fulfillment_update_wins(existing: Fulfillment, incoming: Fulfillment) -> bo
         return False
     return incoming_ts >= stored
 
+
 # A 'processing' row older than this is treated as abandoned by a dead invocation and expired to
 # TERMINAL 'failed'/'stale_processing' (NOT re-claimed — an abandoned row's send outcome is unknown,
 # so it must never be resent; mirrors the Postgres claim's `interval '10 minutes'`). There is no
@@ -349,31 +350,38 @@ class InMemoryIngestStore:
         if fulfillment_gid in self._pending_confirmations:
             return
         self._pending_confirmations[fulfillment_gid] = PendingDeliveryConfirmation(
-            fulfillment_gid=fulfillment_gid, order_gid=order_gid,
-            phone_e164=phone_e164, due_at=due_at, state="pending",
+            fulfillment_gid=fulfillment_gid,
+            order_gid=order_gid,
+            phone_e164=phone_e164,
+            due_at=due_at,
+            state="pending",
         )
 
     async def due_delivery_confirmations(
         self, now: datetime, limit: int = 50
     ) -> list[PendingDeliveryConfirmation]:
         due = [
-            row for row in self._pending_confirmations.values()
+            row
+            for row in self._pending_confirmations.values()
             if row.state == "pending" and row.due_at <= now
         ]
         due.sort(key=lambda r: r.due_at)  # earliest first, mirroring ORDER BY due_at
         return due[:limit]
 
-    async def set_delivery_confirmation_state(
-        self, fulfillment_gid: str, state: str
-    ) -> None:
+    async def set_delivery_confirmation_state(self, fulfillment_gid: str, state: str) -> None:
         row = self._pending_confirmations.get(fulfillment_gid)
         if row is not None:
             self._pending_confirmations[fulfillment_gid] = replace(row, state=state)
 
     async def set_fulfillment_shipment_status(
-        self, fulfillment_gid: str, shipment_status: str,
-        *, tracking_city: str | None = None, tracking_hub: str | None = None,
-        last_scan: str | None = None, expected_date: str | None = None,
+        self,
+        fulfillment_gid: str,
+        shipment_status: str,
+        *,
+        tracking_city: str | None = None,
+        tracking_hub: str | None = None,
+        last_scan: str | None = None,
+        expected_date: str | None = None,
         checked_at: datetime | None = None,
     ) -> None:
         # Locate the mirrored fulfillment by its gid across all orders (no-op if absent). The
@@ -395,18 +403,16 @@ class InMemoryIngestStore:
                 tracking_city=(
                     tracking_city if tracking_city is not None else existing.tracking_city
                 ),
-                tracking_hub=(
-                    tracking_hub if tracking_hub is not None else existing.tracking_hub
-                ),
+                tracking_hub=(tracking_hub if tracking_hub is not None else existing.tracking_hub),
                 tracking_last_scan=(
                     last_scan if last_scan is not None else existing.tracking_last_scan
                 ),
                 tracking_expected_date=(
-                    expected_date if expected_date is not None
-                    else existing.tracking_expected_date
+                    expected_date if expected_date is not None else existing.tracking_expected_date
                 ),
                 tracking_checked_at=(
-                    checked_at.isoformat() if checked_at is not None
+                    checked_at.isoformat()
+                    if checked_at is not None
                     else existing.tracking_checked_at
                 ),
             )
@@ -444,14 +450,10 @@ class InMemoryIngestStore:
         # different safety directions.
         # Cap matches the Postgres impl (10) so the two do not silently diverge; no ordering
         # requirement here since this store is test/dev-only.
-        matches = [
-            o for o in self.orders.values() if phone_e164 in (o.phone, o.shipping_phone)
-        ]
+        matches = [o for o in self.orders.values() if phone_e164 in (o.phone, o.shipping_phone)]
         return [self._with_fulfillments(o) or o for o in matches[:10]]
 
-    async def find_mirrored_orders_by_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[Order]]:
+    async def find_mirrored_orders_by_phones(self, phones: list[str]) -> dict[str, list[Order]]:
         # Batched sibling of find_mirrored_orders_by_phone for the admin thread LIST. Groups by the
         # queried phone (an order is listed under BOTH its o.phone and o.shipping_phone when either
         # is in `phones`, matching the single-phone OR predicate), capped at 10 per phone. Returned
@@ -542,7 +544,8 @@ class InMemoryIngestStore:
         self, phone_e164: str, limit: int = 100
     ) -> list[OutboundEntry]:
         matches = [
-            (dedupe_key, draft) for dedupe_key, draft in self.outbound.items()
+            (dedupe_key, draft)
+            for dedupe_key, draft in self.outbound.items()
             if draft.phone_e164 == phone_e164
         ]
         return [
@@ -563,7 +566,11 @@ class InMemoryIngestStore:
         image_id = self._inbound_images_next_id
         self._inbound_images_next_id += 1
         self._inbound_images[image_id] = (
-            phone_e164, wamid, mime_type, image_bytes, datetime.now(UTC)
+            phone_e164,
+            wamid,
+            mime_type,
+            image_bytes,
+            datetime.now(UTC),
         )
         return image_id
 
@@ -572,8 +579,13 @@ class InMemoryIngestStore:
     ) -> list[InboundImageEntry]:
         matches = [
             (image_id, mime_type, created_at)
-            for image_id, (phone, _wamid, mime_type, _bytes, created_at)
-            in self._inbound_images.items()
+            for image_id, (
+                phone,
+                _wamid,
+                mime_type,
+                _bytes,
+                created_at,
+            ) in self._inbound_images.items()
             if phone == phone_e164
         ]
         return [
@@ -607,7 +619,8 @@ class InMemoryIngestStore:
         self, order_gid: str, action: str, limit: int = 100
     ) -> list[OrderActionEntry]:
         matches = [
-            row for row in self.order_actions
+            row
+            for row in self.order_actions
             if row.get("order_gid") == order_gid and row.get("action") == action
         ]
         return [
@@ -667,7 +680,8 @@ class InMemoryIngestStore:
                 latest[draft.phone_e164] = created
         ordered = sorted(
             (kv for kv in latest.items() if cursor is None or kv[1] < cursor),
-            key=lambda kv: kv[1], reverse=True,
+            key=lambda kv: kv[1],
+            reverse=True,
         )
         return [(phone, ts.isoformat()) for phone, ts in ordered[:limit]]
 
@@ -692,7 +706,8 @@ class InMemoryIngestStore:
                 latest[wa_id] = created
         ordered = sorted(
             (kv for kv in latest.items() if cursor is None or kv[1] < cursor),
-            key=lambda kv: kv[1], reverse=True,
+            key=lambda kv: kv[1],
+            reverse=True,
         )
         return [(wa_id, ts.isoformat()) for wa_id, ts in ordered[:limit]]
 
@@ -794,16 +809,12 @@ class InMemoryIngestStore:
         return self._enqueue(outbound)
 
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult:
-        removed_mappings = [
-            gid for gid, m in self.mappings.items() if m.phone_e164 == phone_e164
-        ]
+        removed_mappings = [gid for gid, m in self.mappings.items() if m.phone_e164 == phone_e164]
         for gid in removed_mappings:
             del self.mappings[gid]
             self._mapping_created_at.pop(gid, None)
             self._mapping_updated_at.pop(gid, None)
-        removed_outbound = [
-            key for key, o in self.outbound.items() if o.phone_e164 == phone_e164
-        ]
+        removed_outbound = [key for key, o in self.outbound.items() if o.phone_e164 == phone_e164]
         for key in removed_outbound:
             meta = self._outbound_meta.pop(key, None)
             if meta is not None:
@@ -1063,7 +1074,11 @@ class InMemoryIngestStore:
         return None
 
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
+        self,
+        *,
+        shipped_after: datetime,
+        checked_before: datetime,
+        limit: int,
     ) -> list[TransitCandidate]:
         found: list[tuple[tuple[datetime, datetime], TransitCandidate]] = []
         for order_gid, fmap in self.fulfillments.items():
@@ -1256,9 +1271,7 @@ class InMemoryConversationStore:
             result[user_id] = await self.get_or_create(user_id)
         return result
 
-    async def last_messages_by_user_ids(
-        self, user_ids: list[str]
-    ) -> dict[str, StoredMessage]:
+    async def last_messages_by_user_ids(self, user_ids: list[str]) -> dict[str, StoredMessage]:
         # Most-recent message per user_id (the single-row analogue of find_messages(..., limit=1)).
         # A user with no messages is absent from the dict; never creates a row.
         result: dict[str, StoredMessage] = {}
@@ -1437,9 +1450,7 @@ class InMemoryConversationStore:
                 return conversation_id
         return None
 
-    async def find_messages_by_user_id(
-        self, user_id: str, limit: int = 100
-    ) -> list[StoredMessage]:
+    async def find_messages_by_user_id(self, user_id: str, limit: int = 100) -> list[StoredMessage]:
         conversation_id = self._conversations.get(user_id)
         if conversation_id is None:
             return []
@@ -1460,10 +1471,7 @@ class InMemoryConversationStore:
             and (needle is None or needle in user_id.lower())
             and (
                 cursor is None
-                or (
-                    (active := self._last_active_at.get(conv_id)) is not None
-                    and active < cursor
-                )
+                or ((active := self._last_active_at.get(conv_id)) is not None and active < cursor)
             )
         ]
         ordered = sorted(
@@ -1528,12 +1536,8 @@ class InMemoryConversationStore:
                 count += 1
         return count
 
-    async def count_unread_messages_batch(
-        self, conversation_ids: list[int]
-    ) -> dict[int, int]:
-        return {
-            cid: await self.count_unread_messages(cid) for cid in conversation_ids
-        }
+    async def count_unread_messages_batch(self, conversation_ids: list[int]) -> dict[int, int]:
+        return {cid: await self.count_unread_messages(cid) for cid in conversation_ids}
 
 
 class InMemoryExchangeStore:
@@ -1542,13 +1546,23 @@ class InMemoryExchangeStore:
         self._next_id = 1
 
     async def create(
-        self, order_gid: str, order_name: str, phone_e164: str, requested_size: str,
+        self,
+        order_gid: str,
+        order_name: str,
+        phone_e164: str,
+        requested_size: str,
     ) -> ExchangeRequest:
         now = datetime.now(UTC).isoformat()
         row = ExchangeRequest(
-            id=self._next_id, order_gid=order_gid, order_name=order_name,
-            phone_e164=phone_e164, requested_size=requested_size, status="requested",
-            requested_at=now, return_tracking_url=None, replacement_tracking_url=None,
+            id=self._next_id,
+            order_gid=order_gid,
+            order_name=order_name,
+            phone_e164=phone_e164,
+            requested_size=requested_size,
+            status="requested",
+            requested_at=now,
+            return_tracking_url=None,
+            replacement_tracking_url=None,
             updated_at=now,
         )
         self._rows[row.id] = row
@@ -1558,9 +1572,7 @@ class InMemoryExchangeStore:
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]:
         return [r for r in self._rows.values() if r.phone_e164 == phone_e164]
 
-    async def list_for_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[ExchangeRequest]]:
+    async def list_for_phones(self, phones: list[str]) -> dict[str, list[ExchangeRequest]]:
         wanted = set(phones)
         result: dict[str, list[ExchangeRequest]] = {}
         for r in self._rows.values():
@@ -1570,9 +1582,7 @@ class InMemoryExchangeStore:
 
     async def latest_activity_for_phone(self, phone_e164: str) -> datetime | None:
         stamps = [
-            _parse_iso(r.updated_at)
-            for r in self._rows.values()
-            if r.phone_e164 == phone_e164
+            _parse_iso(r.updated_at) for r in self._rows.values() if r.phone_e164 == phone_e164
         ]
         present = [s for s in stamps if s is not None]
         return max(present) if present else None
@@ -1604,7 +1614,9 @@ class InMemoryExchangeStore:
 
 
 _NOTIFY_FIELD: dict[str, str] = {
-    "alert": "alert_sent_at", "1h": "reminder_1h_at", "4h": "reminder_4h_at",
+    "alert": "alert_sent_at",
+    "1h": "reminder_1h_at",
+    "4h": "reminder_4h_at",
     "36h": "reminder_36h_at",
 }
 
@@ -1615,23 +1627,43 @@ class InMemoryCaseStore:
         self._next_id = 1
 
     def _new(
-        self, conversation_id: int, phone_e164: str, category: CaseCategory,
-        urgency: CaseUrgency, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        category: CaseCategory,
+        urgency: CaseUrgency,
+        now: datetime,
     ) -> SupportCase:
         case = SupportCase(
-            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164,
-            category=category, urgency=urgency, status="open", opened_at=now,
-            awaiting_human_since=now, last_customer_msg_at=now, last_human_reply_at=None,
-            last_ack_at=None, alert_sent_at=None, reminder_1h_at=None, reminder_4h_at=None,
-            reminder_36h_at=None, resolved_at=None, resolved_by=None,
+            id=self._next_id,
+            conversation_id=conversation_id,
+            phone_e164=phone_e164,
+            category=category,
+            urgency=urgency,
+            status="open",
+            opened_at=now,
+            awaiting_human_since=now,
+            last_customer_msg_at=now,
+            last_human_reply_at=None,
+            last_ack_at=None,
+            alert_sent_at=None,
+            reminder_1h_at=None,
+            reminder_4h_at=None,
+            reminder_36h_at=None,
+            resolved_at=None,
+            resolved_by=None,
         )
         self._cases[case.id] = case
         self._next_id += 1
         return case
 
     async def open_case(
-        self, conversation_id: int, phone_e164: str, category: CaseCategory,
-        urgency: CaseUrgency, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        category: CaseCategory,
+        urgency: CaseUrgency,
+        now: datetime,
     ) -> tuple[SupportCase, bool]:
         existing = await self.get_open(conversation_id)
         if existing is not None:
@@ -1650,8 +1682,12 @@ class InMemoryCaseStore:
             return
         if complaint and case.awaiting_human_since is None:
             self._cases[case_id] = replace(
-                case, last_customer_msg_at=now, awaiting_human_since=now,
-                reminder_1h_at=None, reminder_4h_at=None, reminder_36h_at=None,
+                case,
+                last_customer_msg_at=now,
+                awaiting_human_since=now,
+                reminder_1h_at=None,
+                reminder_4h_at=None,
+                reminder_36h_at=None,
             )
         else:
             self._cases[case_id] = replace(case, last_customer_msg_at=now)
@@ -1721,18 +1757,39 @@ class InMemoryIntakeStore:
         self._next_id = 1
 
     async def start(
-        self, conversation_id: int, phone_e164: str, kind: ComplaintKind, order_needed: bool,
-        order_gid: str | None, order_name: str | None, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        kind: ComplaintKind,
+        order_needed: bool,
+        order_gid: str | None,
+        order_name: str | None,
+        now: datetime,
     ) -> tuple[ComplaintIntake, bool]:
         existing = await self.get_collecting(conversation_id)
         if existing is not None:
             return existing, False
         intake = ComplaintIntake(
-            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164, kind=kind,
-            order_needed=order_needed, order_gid=order_gid, order_name=order_name,
-            product_text=None, photo_count=0, video_count=0, order_asks=0, product_asks=0,
-            photo_asks=0, video_asks=0, started_at=now, last_customer_msg_at=now,
-            status="collecting", handed_over_reason=None, case_id=None, declined=(),
+            id=self._next_id,
+            conversation_id=conversation_id,
+            phone_e164=phone_e164,
+            kind=kind,
+            order_needed=order_needed,
+            order_gid=order_gid,
+            order_name=order_name,
+            product_text=None,
+            photo_count=0,
+            video_count=0,
+            order_asks=0,
+            product_asks=0,
+            photo_asks=0,
+            video_asks=0,
+            started_at=now,
+            last_customer_msg_at=now,
+            status="collecting",
+            handed_over_reason=None,
+            case_id=None,
+            declined=(),
         )
         self._rows[intake.id] = intake
         self._next_id += 1
@@ -1752,11 +1809,17 @@ class InMemoryIntakeStore:
         if current is None or current.status != "collecting":
             return False
         self._rows[intake.id] = replace(
-            current, order_gid=intake.order_gid, order_name=intake.order_name,
-            product_text=intake.product_text, photo_count=intake.photo_count,
-            video_count=intake.video_count, order_asks=intake.order_asks,
-            product_asks=intake.product_asks, photo_asks=intake.photo_asks,
-            video_asks=intake.video_asks, last_customer_msg_at=intake.last_customer_msg_at,
+            current,
+            order_gid=intake.order_gid,
+            order_name=intake.order_name,
+            product_text=intake.product_text,
+            photo_count=intake.photo_count,
+            video_count=intake.video_count,
+            order_asks=intake.order_asks,
+            product_asks=intake.product_asks,
+            photo_asks=intake.photo_asks,
+            video_asks=intake.video_asks,
+            last_customer_msg_at=intake.last_customer_msg_at,
             declined=intake.declined,
         )
         return True
@@ -1789,8 +1852,11 @@ class InMemoryIntakeStore:
     async def list_stalled(self, last_msg_before: datetime) -> list[ComplaintIntake]:
         # LIMIT 50 mirrors PostgresIntakeStore.list_stalled so both stores sweep the same batch.
         return sorted(
-            (i for i in self._rows.values()
-             if i.status == "collecting" and i.last_customer_msg_at <= last_msg_before),
+            (
+                i
+                for i in self._rows.values()
+                if i.status == "collecting" and i.last_customer_msg_at <= last_msg_before
+            ),
             key=lambda i: i.id,
         )[:50]
 
@@ -1818,16 +1884,31 @@ class InMemoryMediaStore:
         self._cases = cases
 
     async def record(
-        self, conversation_id: int, phone_e164: str, intake_id: int | None, kind: MediaKind,
-        wa_media_id: str, mime: str, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        intake_id: int | None,
+        kind: MediaKind,
+        wa_media_id: str,
+        mime: str,
+        now: datetime,
     ) -> int | None:
         if any(m.wa_media_id == wa_media_id for m in self._rows.values()):
             return None
         media = ComplaintMedia(
-            id=self._next_id, conversation_id=conversation_id, phone_e164=phone_e164,
-            intake_id=intake_id, kind=kind, wa_media_id=wa_media_id, mime=mime,
-            size_bytes=None, storage_path=None, status="pending", attempts=0,
-            claimed_until=None, created_at=now,
+            id=self._next_id,
+            conversation_id=conversation_id,
+            phone_e164=phone_e164,
+            intake_id=intake_id,
+            kind=kind,
+            wa_media_id=wa_media_id,
+            mime=mime,
+            size_bytes=None,
+            storage_path=None,
+            status="pending",
+            attempts=0,
+            claimed_until=None,
+            created_at=now,
         )
         self._rows[media.id] = media
         self._next_id += 1

@@ -50,12 +50,20 @@ def test_repr_does_not_leak_secrets() -> None:
 
 def test_frozen_equality_still_works() -> None:
     a = WhatsAppConfig(
-        access_token="tok", app_secret="sec", verify_token="vtok",
-        phone_number_id="123", waba_id="456", api_version="v23.0",
+        access_token="tok",
+        app_secret="sec",
+        verify_token="vtok",
+        phone_number_id="123",
+        waba_id="456",
+        api_version="v23.0",
     )
     b = WhatsAppConfig(
-        access_token="tok", app_secret="sec", verify_token="vtok",
-        phone_number_id="123", waba_id="456", api_version="v23.0",
+        access_token="tok",
+        app_secret="sec",
+        verify_token="vtok",
+        phone_number_id="123",
+        waba_id="456",
+        api_version="v23.0",
     )
     assert a == b
 
@@ -75,8 +83,12 @@ async def test_missing_any_field_returns_none(master_key: str, missing_key: str)
     service = ConfigService(InMemoryConfigRepo(), SecretVault(master_key))
     seeded = await _seeded_service(master_key)
     for key in (
-        "whatsapp:access_token", "whatsapp:app_secret", "whatsapp:verify_token",
-        "whatsapp:phone_number_id", "whatsapp:waba_id", "whatsapp:api_version",
+        "whatsapp:access_token",
+        "whatsapp:app_secret",
+        "whatsapp:verify_token",
+        "whatsapp:phone_number_id",
+        "whatsapp:waba_id",
+        "whatsapp:api_version",
     ):
         if key == missing_key:
             continue

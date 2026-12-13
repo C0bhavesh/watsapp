@@ -18,8 +18,12 @@ from app.channels.whatsapp_sender import (
 )
 
 CFG = WhatsAppConfig(
-    access_token="tok", app_secret="sec", verify_token="vtok",
-    phone_number_id="123", waba_id="456", api_version="v23.0",
+    access_token="tok",
+    app_secret="sec",
+    verify_token="vtok",
+    phone_number_id="123",
+    waba_id="456",
+    api_version="v23.0",
 )
 
 
@@ -33,8 +37,10 @@ async def test_send_text_success() -> None:
         assert request.headers["Authorization"] == "Bearer tok"
         body = json.loads(request.read())
         assert body == {
-            "messaging_product": "whatsapp", "to": "919999999999",
-            "type": "text", "text": {"body": "hi there"},
+            "messaging_product": "whatsapp",
+            "to": "919999999999",
+            "type": "text",
+            "text": {"body": "hi there"},
         }
         return httpx.Response(200, json={"messages": [{"id": "wamid.123"}]})
 
@@ -152,7 +158,11 @@ async def test_send_template_builds_named_body_and_button_components() -> None:
         return httpx.Response(200, json={"messages": [{"id": "wamid.T1"}]})
 
     await send_template(
-        client_with(handler), CFG, "919999999999", "cod_confirmation", "en",
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "cod_confirmation",
+        "en",
         body_params={"customer_name": "Suman", "order_id": "tavas3733", "product_amount": "949"},
         button_payloads=["order:confirm:gid://1", "order:cancel:gid://1"],
     )
@@ -182,7 +192,11 @@ async def test_send_template_builds_positional_body_params() -> None:
         return httpx.Response(200, json={"messages": [{"id": "wamid.T2"}]})
 
     await send_template(
-        client_with(handler), CFG, "919999999999", "cod_confirmmsg", "en",
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "cod_confirmmsg",
+        "en",
         body_params=["Bhavesh", "tavas3733"],
     )
     template = captured["body"]["template"]
@@ -203,7 +217,11 @@ async def test_send_template_prepends_image_header_when_url_supplied() -> None:
         return httpx.Response(200, json={"messages": [{"id": "wamid.T2"}]})
 
     await send_template(
-        client_with(handler), CFG, "919999999999", "cod_confirmation", "en",
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "cod_confirmation",
+        "en",
         body_params={"customer_name": "Suman"},
         button_payloads=["order:confirm:gid://1"],
         header_image_url="https://cdn.shopify.com/s/files/1/x.jpg",
@@ -228,7 +246,11 @@ async def test_send_template_drops_non_https_header_image() -> None:
         return httpx.Response(200, json={"messages": [{"id": "wamid.T3"}]})
 
     result = await send_template(
-        client_with(handler), CFG, "919999999999", "cod_confirmation", "en",
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "cod_confirmation",
+        "en",
         body_params={"customer_name": "Suman"},
         button_payloads=["order:confirm:gid://1"],
         header_image_url="http://insecure.example/x.jpg",
@@ -265,8 +287,12 @@ async def test_error_body_does_not_leak_bearer_token() -> None:
 
 async def test_error_body_redacts_configured_access_token() -> None:
     cfg = WhatsAppConfig(
-        access_token="my-secret-access-token", app_secret="sec", verify_token="vtok",
-        phone_number_id="123", waba_id="456", api_version="v23.0",
+        access_token="my-secret-access-token",
+        app_secret="sec",
+        verify_token="vtok",
+        phone_number_id="123",
+        waba_id="456",
+        api_version="v23.0",
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -328,7 +354,10 @@ async def test_send_buttons_success() -> None:
         return httpx.Response(200, json={"messages": [{"id": "wamid.B1"}]})
 
     result = await send_buttons(
-        client_with(handler), CFG, "919999999999", "Cancel this order?",
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "Cancel this order?",
         [("order:cancel:confirm:1", "Yes, cancel"), ("order:cancel:abort:1", "No, keep it")],
     )
     assert result.ok is True
@@ -337,7 +366,10 @@ async def test_send_buttons_success() -> None:
 async def test_send_buttons_rejects_too_many() -> None:
     with pytest.raises(ValueError):
         await send_buttons(
-            client_with(lambda r: httpx.Response(200, json={})), CFG, "9199", "x",
+            client_with(lambda r: httpx.Response(200, json={})),
+            CFG,
+            "9199",
+            "x",
             [("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")],
         )
 
@@ -345,7 +377,10 @@ async def test_send_buttons_rejects_too_many() -> None:
 async def test_send_buttons_rejects_long_title() -> None:
     with pytest.raises(ValueError):
         await send_buttons(
-            client_with(lambda r: httpx.Response(200, json={})), CFG, "9199", "x",
+            client_with(lambda r: httpx.Response(200, json={})),
+            CFG,
+            "9199",
+            "x",
             [("a", "This title is definitely way too long")],
         )
 
@@ -395,27 +430,36 @@ async def test_send_list_posts_an_interactive_list() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.read())
         assert body == {
-            "messaging_product": "whatsapp", "to": "919999999999", "type": "interactive",
+            "messaging_product": "whatsapp",
+            "to": "919999999999",
+            "type": "interactive",
             "interactive": {
                 "type": "list",
                 "body": {"text": "How can we help?"},
                 "action": {
                     "button": "Choose an option",
-                    "sections": [{
-                        "title": "Menu",
-                        "rows": [
-                            {"id": "menu:track", "title": "Track my order"},
-                            {"id": "menu:team", "title": "Talk to the team"},
-                        ],
-                    }],
+                    "sections": [
+                        {
+                            "title": "Menu",
+                            "rows": [
+                                {"id": "menu:track", "title": "Track my order"},
+                                {"id": "menu:team", "title": "Talk to the team"},
+                            ],
+                        }
+                    ],
                 },
             },
         }
         return httpx.Response(200, json={"messages": [{"id": "wamid.list"}]})
 
     result = await send_list(
-        client_with(handler), CFG, "919999999999", "How can we help?", "Choose an option",
-        "Menu", ROWS,
+        client_with(handler),
+        CFG,
+        "919999999999",
+        "How can we help?",
+        "Choose an option",
+        "Menu",
+        ROWS,
     )
     assert result == SendResult(ok=True, status_code=200, wamid="wamid.list", error=None)
 

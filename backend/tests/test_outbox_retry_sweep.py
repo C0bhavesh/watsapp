@@ -56,8 +56,16 @@ class FakeSender:
         self._results = results
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
         self.calls.append({"to": to, "template": template_name, "timeout": timeout})
         result = self._results.pop(0) if isinstance(self._results, list) else self._results
@@ -79,9 +87,7 @@ async def _view(c, dedupe_key: str):
 def _wrapped(exc: httpx.HTTPError) -> WhatsAppSendError:
     """Build the WhatsAppSendError exactly as whatsapp_sender._post_message would for this httpx
     transport error: connect_phase set from the exception type, original attached as __cause__."""
-    connect_phase = isinstance(
-        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-    )
+    connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
     err = WhatsAppSendError(str(exc), connect_phase=connect_phase)
     err.__cause__ = exc
     return err
@@ -90,24 +96,34 @@ def _wrapped(exc: httpx.HTTPError) -> WhatsAppSendError:
 async def _seed_row(gid: str, dedupe_key: str | None = None) -> int | None:
     c = get_container()
     payload = {
-        "template": "cod_confirmation", "language": "en",
+        "template": "cod_confirmation",
+        "language": "en",
         "body_params": {"customer_name": "Suman", "order_id": "tavas1"},
         "buttons": [f"order:confirm:{gid}", f"order:cancel:{gid}"],
     }
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=PHONE,
-        customer_name="Suman", email=None, language="hi",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=PHONE,
+        customer_name="Suman",
+        email=None,
+        language="hi",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=dedupe_key or f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=PHONE, payload_json=json.dumps(payload),
+        dedupe_key=dedupe_key or f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=PHONE,
+        payload_json=json.dumps(payload),
     )
     result = await c.ingest.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
     return result.outbound_id
 
 
 # --- retryable failures: sent on a later run -------------------------------------------------
+
 
 async def test_transient_5xx_row_is_retried_and_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     # A row whose last attempt was a Meta 5xx was bumped back to 'queued' by the inline/previous
@@ -117,10 +133,16 @@ async def test_transient_5xx_row_is_retried_and_sent(monkeypatch: pytest.MonkeyP
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/1"
     await _seed_row(gid)
-    sender = FakeSender([
-        SendResult(ok=False, status_code=503, wamid=None, error=None),  # first run: 5xx -> requeue
-        SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),  # next run: delivered
-    ])
+    sender = FakeSender(
+        [
+            SendResult(
+                ok=False, status_code=503, wamid=None, error=None
+            ),  # first run: 5xx -> requeue
+            SendResult(
+                ok=True, status_code=200, wamid="wamid.ok", error=None
+            ),  # next run: delivered
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     first = await run_outbox_drain(c)
@@ -158,6 +180,7 @@ async def test_429_backs_off_stays_queued(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 # --- terminal rejections: never re-sent ------------------------------------------------------
+
 
 async def test_4xx_undeliverable_rejection_is_terminal_not_retried(
     monkeypatch: pytest.MonkeyPatch,
@@ -232,6 +255,7 @@ async def test_order_confirmation_after_unknown_outcome_is_never_resent(
 
 # --- cron transport errors: connect-phase retryable vs ambiguous terminal --------------------
 
+
 async def test_cron_read_timeout_is_terminal_not_resent(monkeypatch: pytest.MonkeyPatch) -> None:
     # A ReadTimeout happens AFTER the request was written: Meta may already have accepted the
     # message, so the outcome is unknown. The owner rule (an outcome-unknown row is never resent)
@@ -304,10 +328,12 @@ async def test_cron_connect_error_stays_retryable_and_sends_next_run(
     await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/23"
     await _seed_row(gid)
-    sender = FakeSender([
-        _wrapped(httpx.ConnectError("connection refused")),
-        SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
-    ])
+    sender = FakeSender(
+        [
+            _wrapped(httpx.ConnectError("connection refused")),
+            SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
+        ]
+    )
     _install_sender(monkeypatch, sender)
 
     first = await run_outbox_drain(c)
@@ -362,6 +388,7 @@ async def test_cron_pool_timeout_stays_retryable(monkeypatch: pytest.MonkeyPatch
 
 
 # --- stale 'processing' rows: terminal, never resent (owner decision 2026-12-11) ------------
+
 
 async def test_sweep_fails_stale_processing_row_never_resent(
     monkeypatch: pytest.MonkeyPatch,
@@ -432,6 +459,7 @@ async def test_budget_skipped_row_is_released_to_queued_and_sent_next_run(
 
 # --- kill switch, attempts cap, concurrency --------------------------------------------------
 
+
 async def test_send_mode_off_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="off"))
@@ -483,6 +511,7 @@ async def test_overlapping_runs_do_not_double_send_the_same_row() -> None:
 
 
 # --- scheduling safety: per-run time budget + bounded per-call timeout ------------------------
+
 
 async def test_cron_send_uses_bounded_per_call_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     # The scheduled sweep passes a bounded per-call send timeout (strictly below send_template's
@@ -565,6 +594,7 @@ async def test_normal_budget_omits_skipped_key(monkeypatch: pytest.MonkeyPatch) 
 
 
 # --- endpoint: secret enforcement (reuses the shared /internal/jobs/{name} router) ------------
+
 
 async def _post(name: str, secret: str | None) -> httpx.Response:
     from app.main import app as fastapi_app

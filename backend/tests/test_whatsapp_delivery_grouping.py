@@ -21,15 +21,31 @@ def _text(sender: str, mid: str, body: str) -> dict[str, object]:
 
 def _button(sender: str, mid: str) -> dict[str, object]:
     return {
-        "from": sender, "id": mid, "timestamp": "1", "type": "button",
+        "from": sender,
+        "id": mid,
+        "timestamp": "1",
+        "type": "button",
         "button": {"text": "Confirm Order", "payload": "order:confirm:gid://1"},
     }
 
 
 async def _deliver(messages: list[dict[str, object]]) -> dict[str, object]:
-    body = json.dumps({"entry": [{"changes": [{"value": {
-        "metadata": {"phone_number_id": PHONE_NUMBER_ID}, "messages": messages,
-    }}]}]}).encode()
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": messages,
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     return resp.json()  # type: ignore[no-any-return]
@@ -40,9 +56,7 @@ def turns(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], dict[st
     calls: list[tuple[str, list[str], dict[str, object]]] = []
 
     async def spy(c, event, budget_seconds=None, **kwargs):  # type: ignore[no-untyped-def]
-        calls.append(
-            (event.message_id, [s.message_id for s in kwargs.get("siblings", ())], kwargs)
-        )
+        calls.append((event.message_id, [s.message_id for s in kwargs.get("siblings", ())], kwargs))
 
     async def dispatch(c, event):  # type: ignore[no-untyped-def]
         calls.append((f"button:{event.message_id}", [], {}))
@@ -53,9 +67,7 @@ def turns(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], dict[st
 
 
 async def test_three_texts_from_one_sender_run_one_turn_with_two_siblings(turns) -> None:  # type: ignore[no-untyped-def]
-    data = await _deliver(
-        [_text(A, "w1", "one"), _text(A, "w2", "two"), _text(A, "w3", "three")]
-    )
+    data = await _deliver([_text(A, "w1", "one"), _text(A, "w2", "two"), _text(A, "w3", "three")])
     assert [(m, s) for m, s, _ in turns] == [("w1", ["w2", "w3"])]
     assert data["processed"] == 3 and len(data["results"]) == 3  # type: ignore[arg-type]
 
@@ -96,7 +108,8 @@ async def test_more_than_ten_siblings_overflow_into_further_turns(turns) -> None
 
 
 async def test_dedupe_failure_on_the_third_event_still_processes_the_first_two_then_raises(
-    turns, monkeypatch: pytest.MonkeyPatch  # type: ignore[no-untyped-def]
+    turns,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
 ) -> None:
     from app.deps import get_container
 
@@ -117,7 +130,8 @@ async def test_dedupe_failure_on_the_third_event_still_processes_the_first_two_t
 
 
 async def test_budget_spent_grouped_delivery_skips_the_whole_group_but_acks(
-    turns, monkeypatch: pytest.MonkeyPatch  # type: ignore[no-untyped-def]
+    turns,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
 ) -> None:
     monkeypatch.setattr("app.channels.whatsapp.TURN_TIMEOUT_SECONDS", -1.0)
     data = await _deliver([_text(A, "w1", "one"), _text(A, "w2", "two")])

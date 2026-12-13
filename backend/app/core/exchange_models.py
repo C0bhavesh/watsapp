@@ -8,8 +8,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 ExchangeStatus = Literal[
-    "requested", "return_picked_up", "qc_passed", "qc_failed",
-    "replacement_dispatched", "delivered",
+    "requested",
+    "return_picked_up",
+    "qc_passed",
+    "qc_failed",
+    "replacement_dispatched",
+    "delivered",
 ]
 
 

@@ -32,14 +32,30 @@ _VARIANTS = [_variant(OLD, "M"), _variant(NEW, "L")]
 
 
 def _order(**kw: object) -> Order:
-    line = LineItem(title="Kurta", quantity=1, variant_title="Black / M",
-                    price=Money("1099.00", "INR"), gid=LINE_GID, variant_gid=OLD,
-                    product_gid=PRODUCT)
+    line = LineItem(
+        title="Kurta",
+        quantity=1,
+        variant_title="Black / M",
+        price=Money("1099.00", "INR"),
+        gid=LINE_GID,
+        variant_gid=OLD,
+        product_gid=PRODUCT,
+    )
     base: dict[str, object] = dict(
-        gid=GID, name="tavas6220", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="UNFULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=("Cash on Delivery",),
-        total=Money("1099.00", "INR"), customer_locale=None, line_items=(line,),
+        gid=GID,
+        name="tavas6220",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery",),
+        total=Money("1099.00", "INR"),
+        customer_locale=None,
+        line_items=(line,),
     )
     base.update(kw)
     return Order(**base)  # type: ignore[arg-type]
@@ -81,18 +97,29 @@ def buttons(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[tuple[
     return recorded
 
 
-async def _arm(h: Harness, monkeypatch: pytest.MonkeyPatch, order: Order, *, variants=_VARIANTS,
-               send_mode: str = "live") -> None:
-    await save_controls(h.c.config, AdminControls(
-        send_mode=send_mode, size_change="on", owner_alert_number="+919925491610"))
+async def _arm(
+    h: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    order: Order,
+    *,
+    variants=_VARIANTS,
+    send_mode: str = "live",
+) -> None:
+    await save_controls(
+        h.c.config,
+        AdminControls(send_mode=send_mode, size_change="on", owner_alert_number="+919925491610"),
+    )
     monkeypatch.setattr(h.c, "shopify", _WiringShopify(order, variants))
 
     async def _exchange_intent(*a: object, **k: object) -> str:
         return "exchange"
 
     monkeypatch.setattr(conv, "classify_intent", _exchange_intent)
-    h.replies.append(AgentReply(text="Let me check that size for you.",
-                                size_change=SizeChangeFacts(GID, None, "L")))
+    h.replies.append(
+        AgentReply(
+            text="Let me check that size for you.", size_change=SizeChangeFacts(GID, None, "L")
+        )
+    )
 
 
 async def test_eligible_sends_a_confirm_button_not_text(
@@ -103,8 +130,10 @@ async def test_eligible_sends_a_confirm_button_not_text(
     assert len(buttons) == 1
     to, body, btns = buttons[0]
     assert "tavas6220" in body and len(btns) == 2
-    assert btns[0] == (encode_size_payload(GID, LINE_GID, OLD, NEW),
-                       copy_for("size_change_confirm_title", "en"))
+    assert btns[0] == (
+        encode_size_payload(GID, LINE_GID, OLD, NEW),
+        copy_for("size_change_confirm_title", "en"),
+    )
     assert h.sent == []  # no plain text went out
     assert await h.unanswered() == []
     cid = await h.conversation_id()
@@ -115,8 +144,9 @@ async def test_eligible_sends_a_confirm_button_not_text(
 async def test_out_of_stock_opens_a_case_with_the_reason_then_the_ack(
     h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list
 ) -> None:
-    await _arm(h, monkeypatch, _order(),
-               variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)])
+    await _arm(
+        h, monkeypatch, _order(), variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)]
+    )
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s2"))
     assert buttons == []
     # Two messages, in order: the specific reason first, then the standard 48-hour case ack.
@@ -183,9 +213,13 @@ async def test_shadow_mode_offer_case_persists_both_messages_sends_neither(
 ) -> None:
     # Two-message case handoff under shadow: NEITHER message is sent and NO case opens, but both
     # the reason and the ack are persisted for the transcript (both-or-neither on sending).
-    await _arm(h, monkeypatch, _order(),
-               variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)],
-               send_mode="shadow")
+    await _arm(
+        h,
+        monkeypatch,
+        _order(),
+        variants=[_variant(OLD, "M"), _variant(NEW, "L", available=False)],
+        send_mode="shadow",
+    )
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s5"))
     assert buttons == [] and h.sent == []
     cid = await h.conversation_id()
@@ -208,8 +242,10 @@ async def test_shadow_mode_offer_case_persists_both_messages_sends_neither(
 async def test_context_size_change_enabled_follows_controls(
     h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list, mode: str, expected: bool
 ) -> None:
-    await save_controls(h.c.config, AdminControls(
-        send_mode="live", size_change=mode, owner_alert_number="+919925491610"))
+    await save_controls(
+        h.c.config,
+        AdminControls(send_mode="live", size_change=mode, owner_alert_number="+919925491610"),
+    )
     monkeypatch.setattr(h.c, "shopify", _WiringShopify(_order()))
 
     async def _exchange_intent(*a: object, **k: object) -> str:
@@ -231,8 +267,10 @@ async def test_switch_on_renders_the_contract_off_is_byte_identical_to_today(
     monkeypatch.setattr(conv, "classify_intent", _exchange_intent)
 
     async def _context_for(mode: str, mid: str) -> object:
-        await save_controls(h.c.config, AdminControls(
-            send_mode="live", size_change=mode, owner_alert_number="+919925491610"))
+        await save_controls(
+            h.c.config,
+            AdminControls(send_mode="live", size_change=mode, owner_alert_number="+919925491610"),
+        )
         monkeypatch.setattr(h.c, "shopify", _WiringShopify(_order()))
         await conv.run_turn(h.c, event("Size m karnii haii", mid))
         return h.contexts[-1]

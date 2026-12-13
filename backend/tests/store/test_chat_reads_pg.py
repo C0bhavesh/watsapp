@@ -48,6 +48,7 @@ async def test_find_messages_by_user_id_unknown_pg(pool: LazyPool) -> None:
 
 # --- ConversationStore wamid + delivery-status tracking (Task 2) ---
 
+
 async def test_append_message_returns_id_pg(pool: LazyPool) -> None:
     store = PostgresConversationStore(pool)
     conv_id = await store.get_or_create(f"+91{uuid.uuid4().int % 10**10:010d}")
@@ -110,6 +111,7 @@ async def test_apply_message_delivery_status_duplicate_failed_pg(pool: LazyPool)
 
 
 # --- ConversationStore message retry-info + retry-record (Task 3) ---
+
 
 async def test_get_message_retry_info_returns_current_state_pg(pool: LazyPool) -> None:
     store = PostgresConversationStore(pool)
@@ -294,13 +296,21 @@ async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
     for phone in (older, newer):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
         mapping = MappingUpsert(
-            order_gid=gid, order_name="tavaspg", order_number_int=1,
-            phone_e164=phone, customer_name="A", email=None, language="en",
-            financial_status_at_create="PENDING", is_cod=True,
+            order_gid=gid,
+            order_name="tavaspg",
+            order_number_int=1,
+            phone_e164=phone,
+            customer_name="A",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
         )
         draft = OutboundDraft(
-            dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-            phone_e164=phone, payload_json="{}",
+            dedupe_key=f"order_created:{gid}",
+            kind="order_confirmation",
+            phone_e164=phone,
+            payload_json="{}",
         )
         await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
 
@@ -325,18 +335,24 @@ async def test_distinct_order_action_wa_ids_recency_pg(pool: LazyPool) -> None:
     assert all(ts is not None for _, ts in seen)
 
 
-async def _send_outbound_pg(
-    store: PostgresIngestStore, phone: str, wamid: str
-) -> None:
+async def _send_outbound_pg(store: PostgresIngestStore, phone: str, wamid: str) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavaspg2", order_number_int=1,
-        phone_e164=phone, customer_name="A", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavaspg2",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json='{"template": "cod_confirmation"}',
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json='{"template": "cod_confirmation"}',
     )
     result = await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
     assert result.outbound_id is not None
@@ -394,6 +410,7 @@ async def test_apply_outbound_delivery_status_duplicate_failed_pg(pool: LazyPool
 
 
 # --- IngestStore outbound retry-info + retry-record (Task 2) ---
+
 
 async def test_get_outbound_retry_info_returns_current_state_pg(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
@@ -462,13 +479,21 @@ async def test_find_outbound_by_phone_pg(pool: LazyPool) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavaspg1", order_number_int=1,
-        phone_e164=phone, customer_name="A", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavaspg1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json='{"template": "cod_confirmation"}',
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json='{"template": "cod_confirmation"}',
     )
     await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
 
@@ -489,13 +514,21 @@ async def test_distinct_outbound_phones_before_and_phone_like_pg(pool: LazyPool)
     for phone in (old, new):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
         mapping = MappingUpsert(
-            order_gid=gid, order_name="tavaspg", order_number_int=1,
-            phone_e164=phone, customer_name="A", email=None, language="en",
-            financial_status_at_create="PENDING", is_cod=True,
+            order_gid=gid,
+            order_name="tavaspg",
+            order_number_int=1,
+            phone_e164=phone,
+            customer_name="A",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
         )
         draft = OutboundDraft(
-            dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-            phone_e164=phone, payload_json="{}",
+            dedupe_key=f"order_created:{gid}",
+            kind="order_confirmation",
+            phone_e164=phone,
+            payload_json="{}",
         )
         await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
 
@@ -530,16 +563,19 @@ async def test_search_order_phones_matches_name_pg(pool: LazyPool) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     order_name = f"tavas{uuid.uuid4().int % 10**7}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": gid,
-        "name": order_name,
-        "phone": phone,
-        "updated_at": "2026-08-15T10:00:00+05:30",
-        "customer": {
-            "admin_graphql_api_id": gid.replace("Order", "Customer"),
-            "first_name": "Amita", "last_name": "Chadha",
-        },
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": gid,
+            "name": order_name,
+            "phone": phone,
+            "updated_at": "2026-08-15T10:00:00+05:30",
+            "customer": {
+                "admin_graphql_api_id": gid.replace("Order", "Customer"),
+                "first_name": "Amita",
+                "last_name": "Chadha",
+            },
+        }
+    )
     assert order is not None
     if order.customer is not None:
         await store.upsert_customer(order.customer)
@@ -591,16 +627,19 @@ async def test_find_mirrored_orders_by_phones_groups_and_caps_pg(pool: LazyPool)
     phone_b = f"+91{uuid.uuid4().int % 10**10:010d}"
     for phone, name in ((phone_a, "amita"), (phone_b, "other")):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
-        order = order_from_webhook_payload({
-            "admin_graphql_api_id": gid,
-            "name": f"tavas{uuid.uuid4().int % 10**7}",
-            "phone": phone,
-            "updated_at": "2026-08-15T10:00:00+05:30",
-            "customer": {
-                "admin_graphql_api_id": gid.replace("Order", "Customer"),
-                "first_name": name, "last_name": "x",
-            },
-        })
+        order = order_from_webhook_payload(
+            {
+                "admin_graphql_api_id": gid,
+                "name": f"tavas{uuid.uuid4().int % 10**7}",
+                "phone": phone,
+                "updated_at": "2026-08-15T10:00:00+05:30",
+                "customer": {
+                    "admin_graphql_api_id": gid.replace("Order", "Customer"),
+                    "first_name": name,
+                    "last_name": "x",
+                },
+            }
+        )
         assert order is not None
         if order.customer is not None:
             await store.upsert_customer(order.customer)
@@ -680,12 +719,14 @@ async def test_ingest_latest_activity_reflects_order_pg(pool: LazyPool) -> None:
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     assert await store.latest_activity_for_phone(phone, [phone]) is None
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": gid,
-        "name": f"tavas{uuid.uuid4().int % 10**7}",
-        "phone": phone,
-        "updated_at": "2026-08-15T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": gid,
+            "name": f"tavas{uuid.uuid4().int % 10**7}",
+            "phone": phone,
+            "updated_at": "2026-08-15T10:00:00+05:30",
+        }
+    )
     assert order is not None
     await store.upsert_order_mirror(order)
 

@@ -39,8 +39,14 @@ def decide_complaint(
 
 
 class _ComplaintStore(Protocol):
-    async def open_case(self, conversation_id: int, phone_e164: str, category: CaseCategory,
-                        urgency: CaseUrgency, now: datetime) -> tuple[SupportCase, bool]: ...
+    async def open_case(
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        category: CaseCategory,
+        urgency: CaseUrgency,
+        now: datetime,
+    ) -> tuple[SupportCase, bool]: ...
     async def touch_customer(self, case_id: int, now: datetime, *, complaint: bool) -> None: ...
     async def mark_acked(self, case_id: int, now: datetime) -> None: ...
 

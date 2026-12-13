@@ -21,8 +21,7 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "en": "Are you sure you want to cancel this order? This cannot be undone.",
         "hi": "क्या आप वाकई यह ऑर्डर कैंसल करना चाहते हैं? इसे बाद में वापस नहीं किया जा सकता।",
         "hinglish": (
-            "Kya aap sach mein yeh order cancel karna chahte hain? "
-            "Yeh baad mein wapas nahi hoga."
+            "Kya aap sach mein yeh order cancel karna chahte hain? Yeh baad mein wapas nahi hoga."
         ),
         "gu": "શું તમે ખરેખર આ ઓર્ડર કેન્સલ કરવા માંગો છો? આ પછીથી પાછું નહીં થાય.",
     },
@@ -64,8 +63,7 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "will reply here as soon as we can."
         ),
         "hi": (
-            "आपकी समस्या अभी भी हमारी सपोर्ट टीम के पास है। हम आपको भूले नहीं हैं और "
-            "जल्द से जल्द यहीं जवाब देंगे।"
+            "आपकी समस्या अभी भी हमारी सपोर्ट टीम के पास है। हम आपको भूले नहीं हैं और जल्द से जल्द यहीं जवाब देंगे।"
         ),
         "hinglish": (
             "Aapki problem abhi bhi hamari support team ke paas hai. Hum aapko bhule nahi hain "
@@ -139,8 +137,7 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "en": "Are you sure you want to cancel this order? This cannot be undone.",
         "hi": "क्या आप वाकई यह ऑर्डर कैंसल करना चाहते हैं? इसे बाद में वापस नहीं किया जा सकता।",
         "hinglish": (
-            "Kya aap sach mein yeh order cancel karna chahte hain? "
-            "Yeh baad mein wapas nahi hoga."
+            "Kya aap sach mein yeh order cancel karna chahte hain? Yeh baad mein wapas nahi hoga."
         ),
         "gu": "શું તમે ખરેખર આ ઓર્ડર કેન્સલ કરવા માંગો છો? આ પછીથી પાછું નહીં થાય.",
     },
@@ -216,18 +213,11 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "We could not cancel your order just now. "
             "Our team will look into it and get back to you."
         ),
-        "hi": (
-            "हम अभी आपका ऑर्डर कैंसल नहीं कर सके। "
-            "हमारी टीम इसे देखकर आपसे संपर्क करेगी।"
-        ),
+        "hi": ("हम अभी आपका ऑर्डर कैंसल नहीं कर सके। हमारी टीम इसे देखकर आपसे संपर्क करेगी।"),
         "hinglish": (
-            "Hum abhi aapka order cancel nahi kar paaye. "
-            "Hamari team ise dekhkar aapse baat karegi."
+            "Hum abhi aapka order cancel nahi kar paaye. Hamari team ise dekhkar aapse baat karegi."
         ),
-        "gu": (
-            "અમે અત્યારે તમારો ઓર્ડર કેન્સલ કરી શક્યા નથી. "
-            "અમારી ટીમ તેને જોઈને તમારો સંપર્ક કરશે."
-        ),
+        "gu": ("અમે અત્યારે તમારો ઓર્ડર કેન્સલ કરી શક્યા નથી. અમારી ટીમ તેને જોઈને તમારો સંપર્ક કરશે."),
     },
     "not_found": {
         "en": (
@@ -263,8 +253,7 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "Option chunne ke liye neeche button dabayein."
         ),
         "gu": (
-            "નમસ્તે! Thetavas માં તમારું સ્વાગત છે. આજે અમે તમારી શું મદદ કરીએ? "
-            "વિકલ્પ પસંદ કરવા નીચેનું બટન દબાવો."
+            "નમસ્તે! Thetavas માં તમારું સ્વાગત છે. આજે અમે તમારી શું મદદ કરીએ? વિકલ્પ પસંદ કરવા નીચેનું બટન દબાવો."
         ),
     },
     "menu_button": {
@@ -348,17 +337,13 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "Happy to help you choose! Tell us what you are looking for, such as a style, "
             "colour or size."
         ),
-        "hi": (
-            "आपकी पसंद में मदद करके हमें खुशी होगी! बताइए आप क्या ढूँढ रहे हैं, जैसे कोई "
-            "स्टाइल, रंग या साइज़।"
-        ),
+        "hi": ("आपकी पसंद में मदद करके हमें खुशी होगी! बताइए आप क्या ढूँढ रहे हैं, जैसे कोई स्टाइल, रंग या साइज़।"),
         "hinglish": (
             "Aapko choose karne mein help karke khushi hogi! Bataiye aap kya dhoondh rahe "
             "hain, jaise koi style, colour ya size."
         ),
         "gu": (
-            "તમને પસંદ કરવામાં મદદ કરીને અમને આનંદ થશે! કહો તમે શું શોધી રહ્યા છો, જેમ કે "
-            "કોઈ સ્ટાઇલ, રંગ કે સાઇઝ."
+            "તમને પસંદ કરવામાં મદદ કરીને અમને આનંદ થશે! કહો તમે શું શોધી રહ્યા છો, જેમ કે કોઈ સ્ટાઇલ, રંગ કે સાઇઝ."
         ),
     },
     # --- Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written. Button titles
@@ -382,11 +367,15 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         ),
     },
     "size_change_confirm_title": {
-        "en": "Confirm change", "hi": "बदलाव करें", "hinglish": "Change karein",
+        "en": "Confirm change",
+        "hi": "बदलाव करें",
+        "hinglish": "Change karein",
         "gu": "બદલો",
     },
     "size_change_keep_title": {
-        "en": "Keep as it is", "hi": "जैसा है रहने दें", "hinglish": "Jaisa hai rehne do",
+        "en": "Keep as it is",
+        "hi": "जैसा है रहने दें",
+        "hinglish": "Jaisa hai rehne do",
         "gu": "જેમ છે તેમ રાખો",
     },
     "size_change_done": {
@@ -446,16 +435,14 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "they will reply here within 48 hours."
         ),
         "hi": (
-            "हम इसे अपने आप नहीं बदल सकते। हमने यह हमारी टीम को दे दिया है और वह 48 घंटे के "
-            "अंदर यहीं जवाब देगी।"
+            "हम इसे अपने आप नहीं बदल सकते। हमने यह हमारी टीम को दे दिया है और वह 48 घंटे के अंदर यहीं जवाब देगी।"
         ),
         "hinglish": (
             "Hum ise apne aap nahi badal sakte. Humne yeh apni team ko de diya hai aur woh "
             "48 ghante ke andar yahin reply karegi."
         ),
         "gu": (
-            "અમે આને આપમેળે બદલી શકતા નથી. અમે આ અમારી ટીમને આપી દીધું છે અને તે 48 કલાકમાં "
-            "અહીં જ જવાબ આપશે."
+            "અમે આને આપમેળે બદલી શકતા નથી. અમે આ અમારી ટીમને આપી દીધું છે અને તે 48 કલાકમાં અહીં જ જવાબ આપશે."
         ),
     },
     "size_change_too_late": {
@@ -491,8 +478,7 @@ _COPY: Final[dict[str, dict[str, str]]] = {
     },
     "size_change_ask_which": {
         "en": (
-            "Your order has more than one item:\n{items}\n"
-            "Which item number do you want to change?"
+            "Your order has more than one item:\n{items}\nWhich item number do you want to change?"
         ),
         "hi": "आपके ऑर्डर में एक से ज़्यादा आइटम हैं:\n{items}\nआप किस नंबर का आइटम बदलना चाहते हैं?",
         "hinglish": (

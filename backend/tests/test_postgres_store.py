@@ -26,9 +26,15 @@ async def pool():
 
 def mapping(gid: str) -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1,
-        phone_e164="+911111111111", customer_name="A", email="a@b.c",
-        language="en", financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164="+911111111111",
+        customer_name="A",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
@@ -46,8 +52,10 @@ async def test_ingest_atomic_and_idempotent(pool: LazyPool) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     wh = f"wh-{uuid.uuid4()}"
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164="+911111111111", payload_json="{}",
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164="+911111111111",
+        payload_json="{}",
     )
     first = await store.ingest_order_created(wh, "orders/create", mapping(gid), draft)
     assert (first.duplicate, first.queued) == (False, True)
@@ -66,18 +74,32 @@ async def test_delete_by_phone_purges_that_number(pool: LazyPool) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     keep_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     m = MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A", email="a@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     keep = MappingUpsert(
-        order_gid=keep_gid, order_name="tavas2", order_number_int=2, phone_e164=keep_phone,
-        customer_name="B", email="b@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=keep_gid,
+        order_name="tavas2",
+        order_number_int=2,
+        phone_e164=keep_phone,
+        customer_name="B",
+        email="b@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
     await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", m, draft)
     await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", keep, None)
@@ -86,12 +108,14 @@ async def test_delete_by_phone_purges_that_number(pool: LazyPool) -> None:
         await conn.execute(
             "INSERT INTO pending_actions (wa_id, order_gid, action, expires_at) "
             "VALUES ($1, $2, 'cancel', now() + interval '1 hour')",
-            phone, gid,
+            phone,
+            gid,
         )
         await conn.execute(
             "INSERT INTO order_actions (order_gid, action, actor_wa_id, result) "
             "VALUES ($1, 'cancel', $2, 'ok')",
-            gid, phone,
+            gid,
+            phone,
         )
 
     result = await store.delete_by_phone(phone)
@@ -153,7 +177,8 @@ async def test_purge_older_than_deletes_an_aged_conversation_with_its_case(
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE conversations SET last_active_at = $1 WHERE id = $2",
-            datetime.now(UTC) - timedelta(days=400), conv_id,
+            datetime.now(UTC) - timedelta(days=400),
+            conv_id,
         )
 
     await PostgresIngestStore(pool).purge_older_than(datetime.now(UTC) - timedelta(days=365))
@@ -175,9 +200,15 @@ async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
     new_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     for gid in (old_gid, new_gid):
         m = MappingUpsert(
-            order_gid=gid, order_name="tavas1", order_number_int=1,
-            phone_e164=f"+91{uuid.uuid4().int % 10**10:010d}", customer_name="A",
-            email="a@b.c", language="en", financial_status_at_create="PENDING", is_cod=True,
+            order_gid=gid,
+            order_name="tavas1",
+            order_number_int=1,
+            phone_e164=f"+91{uuid.uuid4().int % 10**10:010d}",
+            customer_name="A",
+            email="a@b.c",
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
         )
         await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", m, None)
 
@@ -198,11 +229,13 @@ async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
             )
         await conn.execute(
             "UPDATE order_mappings SET created_at = $1 WHERE order_gid = $2",
-            datetime.now(UTC) - timedelta(days=400), old_gid,
+            datetime.now(UTC) - timedelta(days=400),
+            old_gid,
         )
         await conn.execute(
             "UPDATE conversations SET last_active_at = $1 WHERE id = $2",
-            datetime.now(UTC) - timedelta(days=400), old_conv,
+            datetime.now(UTC) - timedelta(days=400),
+            old_conv,
         )
 
     result = await store.purge_older_than(datetime.now(UTC) - timedelta(days=365))
@@ -215,9 +248,7 @@ async def test_purge_older_than_keeps_orders_and_ages_out_conversations(
         old_map = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", old_gid)
         new_map = await conn.fetchval("SELECT 1 FROM order_mappings WHERE order_gid = $1", new_gid)
         old_c = await conn.fetchval("SELECT 1 FROM conversations WHERE id = $1", old_conv)
-        old_m = await conn.fetchval(
-            "SELECT 1 FROM messages WHERE conversation_id = $1", old_conv
-        )
+        old_m = await conn.fetchval("SELECT 1 FROM messages WHERE conversation_id = $1", old_conv)
         old_case = await conn.fetchval(
             "SELECT 1 FROM support_cases WHERE conversation_id = $1", old_conv
         )
@@ -237,10 +268,19 @@ from app.shopify.models import Fulfillment, Order  # noqa: E402
 
 def _pg_order(gid: str) -> Order:
     return Order(
-        gid=gid, name=f"tavas{uuid.uuid4().int % 9000 + 1000}", email=None,
-        phone="+911111111111", shipping_phone=None, billing_phone=None,
-        financial_status="PENDING", fulfillment_status="FULFILLED", cancelled_at=None,
-        tags=(), payment_gateway_names=(), total=None, customer_locale="en",
+        gid=gid,
+        name=f"tavas{uuid.uuid4().int % 9000 + 1000}",
+        email=None,
+        phone="+911111111111",
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="FULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale="en",
     )
 
 
@@ -251,12 +291,16 @@ async def test_pending_confirmation_idempotent_pg(pool: LazyPool) -> None:
     await store.upsert_order_mirror(_pg_order(gid))
     now = datetime.now(UTC)
     await store.record_pending_delivery_confirmation(
-        fulfillment_gid=fgid, order_gid=gid, phone_e164="+911111111111",
+        fulfillment_gid=fgid,
+        order_gid=gid,
+        phone_e164="+911111111111",
         due_at=now + timedelta(hours=1),
     )
     # Second record for the same fulfillment_gid must NOT reset due_at / phone.
     await store.record_pending_delivery_confirmation(
-        fulfillment_gid=fgid, order_gid=gid, phone_e164="+912222222222",
+        fulfillment_gid=fgid,
+        order_gid=gid,
+        phone_e164="+912222222222",
         due_at=now + timedelta(hours=2),
     )
     due = await store.due_delivery_confirmations(now + timedelta(hours=3))
@@ -273,7 +317,9 @@ async def test_pending_confirmation_due_threshold_and_state_pg(pool: LazyPool) -
     await store.upsert_order_mirror(_pg_order(gid))
     now = datetime.now(UTC)
     await store.record_pending_delivery_confirmation(
-        fulfillment_gid=fgid, order_gid=gid, phone_e164="+911111111111",
+        fulfillment_gid=fgid,
+        order_gid=gid,
+        phone_e164="+911111111111",
         due_at=now + timedelta(hours=2),
     )
     # Not yet due.
@@ -293,10 +339,16 @@ async def test_set_fulfillment_shipment_status_monotonic_pg(pool: LazyPool) -> N
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     fgid = f"gid://shopify/Fulfillment/{uuid.uuid4()}"
     await store.upsert_order_mirror(_pg_order(gid))
-    await store.upsert_fulfillment(gid, Fulfillment(
-        gid=fgid, status="success", tracking_company="Delhivery",
-        tracking_number="AWB", tracking_url="https://t/AWB",
-    ))
+    await store.upsert_fulfillment(
+        gid,
+        Fulfillment(
+            gid=fgid,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number="AWB",
+            tracking_url="https://t/AWB",
+        ),
+    )
     await store.set_fulfillment_shipment_status(fgid, "rto")
     # A later non-terminal call must NOT regress shipment_status, but tracking_city still updates.
     await store.set_fulfillment_shipment_status(fgid, "in_transit", tracking_city="Pune")

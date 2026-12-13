@@ -13,9 +13,12 @@ from tests.admin.test_whatsapp_creds import FULL
 
 PHONE = "+919876500090"
 COD = MetaTemplateDef(
-    name="cod_confirmation", language="en",
-    body="Hi {{customer_name}},\n\nConfirm *{{order_id}}*", header_format="IMAGE",
-    footer="Thetavas", buttons=("Confirm Order", "Cancel Order"),
+    name="cod_confirmation",
+    language="en",
+    body="Hi {{customer_name}},\n\nConfirm *{{order_id}}*",
+    header_format="IMAGE",
+    footer="Thetavas",
+    buttons=("Confirm Order", "Cancel Order"),
     named_params=("customer_name", "order_id"),
 )
 
@@ -29,11 +32,15 @@ def _seed_catalog(fetched_ago: timedelta = timedelta(minutes=5)) -> None:
 
 
 def _cod_payload(**extra: object) -> str:
-    return json.dumps({
-        "template": "cod_confirmation", "language": "en",
-        "body_params": {"customer_name": "Suman", "order_id": "tavas7"},
-        "buttons": ["order:confirm:g", "order:cancel:g"], **extra,
-    })
+    return json.dumps(
+        {
+            "template": "cod_confirmation",
+            "language": "en",
+            "body_params": {"customer_name": "Suman", "order_id": "tavas7"},
+            "buttons": ["order:confirm:g", "order:cancel:g"],
+            **extra,
+        }
+    )
 
 
 def _entry(client: TestClient) -> dict[str, object]:
@@ -46,12 +53,18 @@ def _entry(client: TestClient) -> dict[str, object]:
 def test_entry_carries_rendered_fields_when_catalog_known(client: TestClient) -> None:
     login(client)
     _seed_catalog()
-    _seed_outbound_at(PHONE, "gid://shopify/Order/fid1",
-                      _cod_payload(image_url="https://cdn.shopify.com/s/files/1/a.jpg"))
+    _seed_outbound_at(
+        PHONE,
+        "gid://shopify/Order/fid1",
+        _cod_payload(image_url="https://cdn.shopify.com/s/files/1/a.jpg"),
+    )
     e = _entry(client)
     assert e["text"] == "Hi Suman,\n\nConfirm *tavas7*"
-    assert e["header"] == {"format": "IMAGE", "text": None,
-                           "image_url": "https://cdn.shopify.com/s/files/1/a.jpg"}
+    assert e["header"] == {
+        "format": "IMAGE",
+        "text": None,
+        "image_url": "https://cdn.shopify.com/s/files/1/a.jpg",
+    }
     assert e["footer"] == "Thetavas"
     assert e["buttons"] == ["Confirm Order", "Cancel Order"]
     assert e["status"] == "queued"
@@ -67,8 +80,9 @@ def test_old_row_without_image_url_gets_placeholder_shape(client: TestClient) ->
 def test_non_cdn_image_url_is_dropped_server_side(client: TestClient) -> None:
     login(client)
     _seed_catalog()
-    _seed_outbound_at(PHONE, "gid://shopify/Order/fid3",
-                      _cod_payload(image_url="https://evil.example/x.jpg"))
+    _seed_outbound_at(
+        PHONE, "gid://shopify/Order/fid3", _cod_payload(image_url="https://evil.example/x.jpg")
+    )
     assert _entry(client)["header"]["image_url"] is None  # type: ignore[index]
 
 
@@ -122,7 +136,8 @@ def test_refresh_success_populates_cache(client: TestClient, monkeypatch) -> Non
     r = client.post("/admin/templates/refresh")
     assert r.status_code == 200 and r.json() == {"ok": True, "templates": 1}
     stored = tc.CatalogSnapshot.from_json(
-        asyncio.run(get_container().config.get_plain(tc.CATALOG_KEY)))
+        asyncio.run(get_container().config.get_plain(tc.CATALOG_KEY))
+    )
     assert "cod_confirmation" in stored.templates
 
 
@@ -154,13 +169,17 @@ def test_renderer_reads_the_key_the_webhook_actually_stores() -> None:
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
-        ("order_out_for_delivery",
-         "Hi Suman, your Thetavas order tavas3733 is out for delivery today. Please keep your "
-         "phone reachable so the courier can contact you."),
-        ("order_delayed_in_transit",
-         "Hi Suman, your Thetavas order tavas3733 is taking a little longer than usual to "
-         "reach you. It is still on its way with the courier, and we are keeping track of it. "
-         "If you have any questions, just reply to this message."),
+        (
+            "order_out_for_delivery",
+            "Hi Suman, your Thetavas order tavas3733 is out for delivery today. Please keep your "
+            "phone reachable so the courier can contact you.",
+        ),
+        (
+            "order_delayed_in_transit",
+            "Hi Suman, your Thetavas order tavas3733 is taking a little longer than usual to "
+            "reach you. It is still on its way with the courier, and we are keeping track of it. "
+            "If you have any questions, just reply to this message.",
+        ),
     ],
 )
 def test_proactive_templates_render_their_approved_wording(template: str, expected: str) -> None:

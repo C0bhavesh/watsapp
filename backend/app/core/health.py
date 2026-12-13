@@ -62,9 +62,7 @@ async def _flush(c: Container) -> None:
             raise
 
 
-async def record_event(
-    c: Container, kind: str, detail: str = "", severity: str = "error"
-) -> None:
+async def record_event(c: Container, kind: str, detail: str = "", severity: str = "error") -> None:
     event: _Event = (kind, severity, safe_detail(detail), datetime.now(UTC))
     try:
         async with asyncio.timeout(_RECORD_TIMEOUT_SECONDS):

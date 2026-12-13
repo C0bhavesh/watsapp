@@ -38,10 +38,11 @@ async def test_image_1_pure_acknowledgements_after_a_closing_line_get_no_reply(
 ) -> None:
     cid = await h.conversation_id()
     await h.c.conversations.append_message(
-        cid, "assistant",
+        cid,
+        "assistant",
         "Agar aapko size ya kisi cheez mein confusion ho to batana. Happy shopping!",
     )
-    for n, text in enumerate(["Ok didi", "Hm \U0001F60B", "\U0001F44D"]):
+    for n, text in enumerate(["Ok didi", "Hm \U0001f60b", "\U0001f44d"]):
         await conv.run_turn(h.c, event(text, f"wamid.ack{n}"))
     assert h.sent == []
     assert h.contexts == []
@@ -76,16 +77,31 @@ async def test_image_3_cancel_reason_question_is_answered_from_our_records_witho
     ingest = h.c.ingest
     assert isinstance(ingest, InMemoryIngestStore)
     order = Order(
-        gid=CANCELLED_GID, name="tavas6026", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status=None,
-        cancelled_at="2026-12-06T16:41:00Z", tags=(),
-        payment_gateway_names=("cash_on_delivery",), total=None, customer_locale=None,
+        gid=CANCELLED_GID,
+        name="tavas6026",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status=None,
+        cancelled_at="2026-12-06T16:41:00Z",
+        tags=(),
+        payment_gateway_names=("cash_on_delivery",),
+        total=None,
+        customer_locale=None,
     )
     await ingest.upsert_order_mirror(order)
     ingest.mappings[CANCELLED_GID] = MappingUpsert(
-        order_gid=CANCELLED_GID, order_name="tavas6026", order_number_int=6026,
-        phone_e164=PHONE, customer_name=None, email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=CANCELLED_GID,
+        order_name="tavas6026",
+        order_number_int=6026,
+        phone_e164=PHONE,
+        customer_name=None,
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     await ingest.record_order_action(CANCELLED_GID, "cancel_requested", WA_ID, None, "ok", None)
 

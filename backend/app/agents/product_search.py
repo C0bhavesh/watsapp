@@ -100,7 +100,10 @@ async def run(context: AgentContext, shopify: ProductSource) -> AgentReply:
     ]
     try:
         result = await context.provider.complete(
-            context.model, messages, context.api_key, context.timeout,
+            context.model,
+            messages,
+            context.api_key,
+            context.timeout,
             extra_params=context.extra_params,
         )
     except ProviderError:

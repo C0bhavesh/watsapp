@@ -33,15 +33,22 @@ MAX_LISTED_ORDERS = 5
 IntakeAction = Literal["ask_order", "ask_product", "ask_photo", "ask_video", "hand_over"]
 
 _ACTION: dict[IntakeItem, IntakeAction] = {
-    "order": "ask_order", "product": "ask_product", "photo": "ask_photo", "video": "ask_video",
+    "order": "ask_order",
+    "product": "ask_product",
+    "photo": "ask_photo",
+    "video": "ask_video",
 }
 _ASKS_FIELD: dict[IntakeItem, str] = {
-    "order": "order_asks", "product": "product_asks", "photo": "photo_asks",
+    "order": "order_asks",
+    "product": "product_asks",
+    "photo": "photo_asks",
     "video": "video_asks",
 }
 _ASK_KEY: dict[str, str] = {
-    "ask_order": "intake_ask_order", "ask_product": "intake_ask_product",
-    "ask_photo": "intake_ask_photo", "ask_video": "intake_ask_video",
+    "ask_order": "intake_ask_order",
+    "ask_product": "intake_ask_product",
+    "ask_photo": "intake_ask_photo",
+    "ask_video": "intake_ask_video",
 }
 
 
@@ -98,7 +105,8 @@ def _merge(intake: ComplaintIntake, facts: IntakeFacts, now: datetime) -> Compla
         order_gid, order_name = facts.order_gid, facts.order_name
     product = intake.product_text if intake.product_text is not None else facts.product_text
     newly_declined = [
-        item for item in _unreceived(intake)
+        item
+        for item in _unreceived(intake)
         if item in facts.declined and item not in intake.declined
     ]
     return replace(

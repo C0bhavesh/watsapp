@@ -41,8 +41,12 @@ class Fetcher:
         return self.result
 
 
-async def _seed(config: ConfigService, fetched_ago: timedelta, attempt_ago: timedelta | None = None,
-                names: tuple[str, ...] = ("order_shipped",)) -> None:
+async def _seed(
+    config: ConfigService,
+    fetched_ago: timedelta,
+    attempt_ago: timedelta | None = None,
+    names: tuple[str, ...] = ("order_shipped",),
+) -> None:
     snap = tc.CatalogSnapshot(
         templates={n: {"en": _def(n)} for n in names},
         fetched_at=NOW - fetched_ago,

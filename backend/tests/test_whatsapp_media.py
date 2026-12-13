@@ -4,8 +4,12 @@ from app.channels.whatsapp_config import WhatsAppConfig
 from app.channels.whatsapp_media import fetch_media
 
 CFG = WhatsAppConfig(
-    access_token="tok", app_secret="sec", verify_token="vtok",
-    phone_number_id="123", waba_id="456", api_version="v23.0",
+    access_token="tok",
+    app_secret="sec",
+    verify_token="vtok",
+    phone_number_id="123",
+    waba_id="456",
+    api_version="v23.0",
 )
 
 
@@ -22,6 +26,7 @@ def _transport(media_response: dict, download_body: bytes, download_status: int 
             assert request.headers["Authorization"] == "Bearer tok"
             return httpx.Response(download_status, content=download_body)
         return httpx.Response(404)
+
     return httpx.MockTransport(handler)
 
 
@@ -71,6 +76,7 @@ async def test_fetch_media_rejects_oversized_download() -> None:
 async def test_fetch_media_returns_none_on_media_lookup_404() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404)
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -79,6 +85,7 @@ async def test_fetch_media_returns_none_on_media_lookup_404() -> None:
 async def test_fetch_media_returns_none_on_resolve_network_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -87,11 +94,15 @@ async def test_fetch_media_returns_none_on_resolve_network_error() -> None:
 async def test_fetch_media_returns_none_on_download_network_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://graph.facebook.com/v23.0/MEDIA123":
-            return httpx.Response(200, json={
-                "url": "https://lookaside.fbsbx.com/x",
-                "mime_type": "image/jpeg",
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "url": "https://lookaside.fbsbx.com/x",
+                    "mime_type": "image/jpeg",
+                },
+            )
         raise httpx.ReadError("connection reset")
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -102,6 +113,7 @@ async def test_fetch_media_returns_none_on_malformed_json() -> None:
         if str(request.url) == "https://graph.facebook.com/v23.0/MEDIA123":
             return httpx.Response(200, content=b"not json")
         return httpx.Response(404)
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -112,6 +124,7 @@ async def test_fetch_media_returns_none_on_non_dict_json() -> None:
         if str(request.url) == "https://graph.facebook.com/v23.0/MEDIA123":
             return httpx.Response(200, json=["a", "list"])
         return httpx.Response(404)
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -122,6 +135,7 @@ async def test_fetch_media_returns_none_on_missing_url_field() -> None:
         if str(request.url) == "https://graph.facebook.com/v23.0/MEDIA123":
             return httpx.Response(200, json={"mime_type": "image/jpeg"})
         return httpx.Response(404)
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -130,11 +144,15 @@ async def test_fetch_media_returns_none_on_missing_url_field() -> None:
 async def test_fetch_media_returns_none_on_url_wrong_type() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://graph.facebook.com/v23.0/MEDIA123":
-            return httpx.Response(200, json={
-                "url": 123,
-                "mime_type": "image/jpeg",
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "url": 123,
+                    "mime_type": "image/jpeg",
+                },
+            )
         return httpx.Response(404)
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
@@ -152,18 +170,14 @@ async def test_fetch_media_returns_none_on_download_non_200() -> None:
 
 
 async def test_fetch_media_returns_none_on_missing_mime_type_field() -> None:
-    transport = _transport(
-        {"url": "https://lookaside.fbsbx.com/x"}, b"data"
-    )
+    transport = _transport({"url": "https://lookaside.fbsbx.com/x"}, b"data")
     async with httpx.AsyncClient(transport=transport) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None
 
 
 async def test_fetch_media_returns_none_on_mime_type_wrong_type() -> None:
-    transport = _transport(
-        {"url": "https://lookaside.fbsbx.com/x", "mime_type": 123}, b"data"
-    )
+    transport = _transport({"url": "https://lookaside.fbsbx.com/x", "mime_type": 123}, b"data")
     async with httpx.AsyncClient(transport=transport) as http:
         result = await fetch_media(http, CFG, "MEDIA123")
     assert result is None

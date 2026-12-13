@@ -65,22 +65,32 @@ def _configure_conversation_engine() -> None:
 
 
 def _post_inbound_text(client: TestClient, wa_id: str, text: str) -> None:
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "messages": [{
-                "from": wa_id,
-                "id": f"wamid.erasure-{wa_id}",
-                "timestamp": "1",
-                "type": "text",
-                "text": {"body": text},
-            }],
-        }}]}],
-    }).encode()
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": [
+                                    {
+                                        "from": wa_id,
+                                        "id": f"wamid.erasure-{wa_id}",
+                                        "timestamp": "1",
+                                        "type": "text",
+                                        "text": {"body": text},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+    ).encode()
     signature = "sha256=" + hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
-    r = client.post(
-        "/webhook/whatsapp", content=body, headers={"X-Hub-Signature-256": signature}
-    )
+    r = client.post("/webhook/whatsapp", content=body, headers={"X-Hub-Signature-256": signature})
     assert r.status_code == 200, r.text
 
 

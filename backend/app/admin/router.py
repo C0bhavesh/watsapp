@@ -878,9 +878,7 @@ async def list_conversations(
         _add(wa, last_active)
     mirror_hits: list[tuple[str, str | None]] = []
     if term is not None:
-        mirror_hits = await c.ingest.search_order_phones(
-            term, limit, before=before_last_active_at
-        )
+        mirror_hits = await c.ingest.search_order_phones(term, limit, before=before_last_active_at)
         for phone, last_active in mirror_hits:
             _add(phone, last_active)
 
@@ -970,16 +968,23 @@ async def list_conversations(
             for r in exchange_requests_for_phone
         )
         exchange_processed = any(
-            r.status != "requested" or r.return_tracking_url
-            for r in exchange_requests_for_phone
+            r.status != "requested" or r.return_tracking_url for r in exchange_requests_for_phone
         )
 
         result.append(
-            {"thread_id": thread_id, "phone": norm, "last_active_at": last_active,
-             "preview": preview, "customer_name": customer_name, "order_names": order_names,
-             "unread_count": unread_count, "ai_paused": ai_paused,
-             "case_open": thread_id in open_case_ids,
-             "exchange_unprocessed": exchange_unprocessed, "exchange_processed": exchange_processed}
+            {
+                "thread_id": thread_id,
+                "phone": norm,
+                "last_active_at": last_active,
+                "preview": preview,
+                "customer_name": customer_name,
+                "order_names": order_names,
+                "unread_count": unread_count,
+                "ai_paused": ai_paused,
+                "case_open": thread_id in open_case_ids,
+                "exchange_unprocessed": exchange_unprocessed,
+                "exchange_processed": exchange_processed,
+            }
         )
 
     result.sort(key=lambda r: str(r["last_active_at"] or ""), reverse=True)
@@ -991,7 +996,8 @@ async def list_conversations(
 
 
 def _order_summary(
-    order: Order, exchange: ExchangeRequest | None = None,
+    order: Order,
+    exchange: ExchangeRequest | None = None,
 ) -> dict[str, object]:
     tracking_company = tracking_number = tracking_url = None
     if order.fulfillments:
@@ -1099,23 +1105,27 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
     # #1 -- the write format in core/order_actions.py is deliberately left untouched).
     candidate_wa_ids = list({user_id, user_id.lstrip("+")})
     for action in await c.ingest.find_order_actions_by_wa_ids(candidate_wa_ids, limit=200):
-        entries.append({
-            "type": "button_tap",
-            "timestamp": action.created_at,
-            "text": _button_tap_text(action.action, action.result),
-        })
+        entries.append(
+            {
+                "type": "button_tap",
+                "timestamp": action.created_at,
+                "text": _button_tap_text(action.action, action.result),
+            }
+        )
 
     # Guarded for the same reason as the exchanges lookup below: a failure here (e.g. the
     # inbound_images table missing before the owner runs its migration) must never sink the
     # whole entries/orders payload -- on failure the thread simply shows no photo bubbles.
     try:
         for img in await c.ingest.find_inbound_images_by_phone(user_id, limit=200):
-            entries.append({
-                "type": "customer_image",
-                "timestamp": img.created_at,
-                "image_id": img.id,
-                "mime_type": img.mime_type,
-            })
+            entries.append(
+                {
+                    "type": "customer_image",
+                    "timestamp": img.created_at,
+                    "image_id": img.id,
+                    "mime_type": img.mime_type,
+                }
+            )
     except Exception as exc:
         logger.warning(
             "failed to load inbound images for thread %s: type=%s", thread_id, type(exc).__name__
@@ -1142,16 +1152,12 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
     # exchange details.
     exchanges_by_order_gid: dict[str, ExchangeRequest] = {}
     try:
-        exchanges_by_order_gid = {
-            e.order_gid: e for e in await c.exchanges.list_for_phone(user_id)
-        }
+        exchanges_by_order_gid = {e.order_gid: e for e in await c.exchanges.list_for_phone(user_id)}
     except Exception as exc:
         logger.warning(
             "failed to load exchanges for thread %s: type=%s", thread_id, type(exc).__name__
         )
-    order_summaries = [
-        _order_summary(o, exchanges_by_order_gid.get(o.gid)) for o in orders_sorted
-    ]
+    order_summaries = [_order_summary(o, exchanges_by_order_gid.get(o.gid)) for o in orders_sorted]
 
     paused_until = await c.conversations.get_paused_until(thread_id)
     # Opening a thread marks it read. Since 2026-08-29 this endpoint fires on click-open and only on
@@ -1188,9 +1194,7 @@ def _newer(current: datetime | None, candidate: datetime | None) -> datetime | N
     return current
 
 
-@admin_router.get(
-    "/conversations/{thread_id}/activity", dependencies=[Depends(require_admin)]
-)
+@admin_router.get("/conversations/{thread_id}/activity", dependencies=[Depends(require_admin)])
 async def get_conversation_activity(thread_id: int) -> dict[str, object]:
     """Cheap "has this thread changed" check for the admin chat poll (2026-08-29 egress work).
 
@@ -1297,9 +1301,7 @@ async def update_exchange(
     return {"ok": True}
 
 
-@admin_router.post(
-    "/conversations/{thread_id}/resume", dependencies=[Depends(require_admin)]
-)
+@admin_router.post("/conversations/{thread_id}/resume", dependencies=[Depends(require_admin)])
 async def resume_conversation(thread_id: int) -> dict[str, object]:
     """Manually clear a conversation's AI handoff pause, putting the AI back in charge.
 
@@ -1321,9 +1323,7 @@ async def resume_conversation(thread_id: int) -> dict[str, object]:
     return {"ok": True}
 
 
-@admin_router.post(
-    "/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)]
-)
+@admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])
 @limiter.limit("30/minute")
 async def send_manual_reply(
     request: Request, thread_id: int, body: ManualReplyRequest, response: Response
@@ -1354,9 +1354,7 @@ async def send_manual_reply(
         _audit("admin_manual_reply", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=400, detail="text must not be empty")
 
-    message_id = await c.conversations.append_message(
-        thread_id, "assistant", text, sender="admin"
-    )
+    message_id = await c.conversations.append_message(thread_id, "assistant", text, sender="admin")
 
     wa_cfg = await load_whatsapp_config(c.config)
     if wa_cfg is None:
@@ -1438,9 +1436,7 @@ def _template_applies_to_order(template_key: str, order: Order) -> bool:
     return True
 
 
-@admin_router.get(
-    "/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)]
-)
+@admin_router.get("/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)])
 async def list_templates(thread_id: int) -> dict[str, object]:
     """List every order for this thread's customer with each catalog template's fields
     pre-filled from that order's current data -- purely a read, no send happens here."""
@@ -1482,9 +1478,7 @@ async def list_templates(thread_id: int) -> dict[str, object]:
     return {"orders": order_payloads}
 
 
-@admin_router.post(
-    "/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)]
-)
+@admin_router.post("/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)])
 @limiter.limit("30/minute")
 async def send_admin_template(
     request: Request, thread_id: int, body: TemplateSendRequest, response: Response
@@ -1522,9 +1516,7 @@ async def send_admin_template(
     try:
         orders = await c.ingest.find_mirrored_orders_by_phone(user_id)
     except Exception as exc:
-        logger.warning(
-            "admin mirror lookup failed (template resend): type=%s", type(exc).__name__
-        )
+        logger.warning("admin mirror lookup failed (template resend): type=%s", type(exc).__name__)
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=503, detail="order store unavailable") from exc
     order = next((o for o in orders if o.name == body.order_name), None)
@@ -1539,9 +1531,7 @@ async def send_admin_template(
     # order) outright, rather than silently emitting a dead order:cancel button.
     if not _template_applies_to_order(body.template, order):
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
-        raise HTTPException(
-            status_code=400, detail="template does not apply to this order"
-        )
+        raise HTTPException(status_code=400, detail="template does not apply to this order")
 
     defaults = resolve_template_defaults(order)
     resolved: dict[str, str] = {
@@ -1567,7 +1557,8 @@ async def send_admin_template(
         body_params = [resolved[f.key] for f in tmpl.fields]
     button_payloads = (
         [f"order:confirm:{order.gid}", f"order:cancel:{order.gid}"]
-        if tmpl.has_confirm_cancel_buttons else []
+        if tmpl.has_confirm_cancel_buttons
+        else []
     )
 
     # Prefix is "admin_resend:" (registered in outbox_drain.py's _DEDUPE_PREFIXES), followed
@@ -1586,8 +1577,12 @@ async def send_admin_template(
         kind="admin_template_resend",
         phone_e164=user_id,
         payload_json=json.dumps(
-            {"template": body.template, "language": tmpl.language, "body_params": body_params,
-             "buttons": button_payloads}
+            {
+                "template": body.template,
+                "language": tmpl.language,
+                "body_params": body_params,
+                "buttons": button_payloads,
+            }
         ),
     )
     outbound_id = await c.ingest.enqueue_outbound(draft)
@@ -1621,7 +1616,9 @@ async def send_admin_template(
     else:  # None -- nothing attempted, row left queued for the backstop drain
         status = "queued"
     _audit(
-        "admin_template_resend", "success",
-        resource=f"thread:{thread_id}", detail=f"outcome={status}",
+        "admin_template_resend",
+        "success",
+        resource=f"thread:{thread_id}",
+        detail=f"outcome={status}",
     )
     return {"ok": True, "status": status}

@@ -10,9 +10,18 @@ from tests.test_client_graphql import grant_or, make_client, seed
 
 def _order(gid: str, phone: str | None) -> Order:
     return Order(
-        gid=gid, name="tavas1", email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+        gid=gid,
+        name="tavas1",
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
         customer_locale=None,
     )
 
@@ -77,22 +86,36 @@ async def test_resolve_by_gid_survives_no_read_fulfillments_scope(settings, mast
     -- a missing scope may withhold tracking, never break order lookup.
     """
     order_node = {
-        "id": "gid://shopify/Order/555", "name": "tavas4062", "email": None,
-        "phone": "+919664290413", "tags": [], "paymentGatewayNames": [],
-        "displayFinancialStatus": "PENDING", "displayFulfillmentStatus": "FULFILLED",
-        "cancelledAt": None, "customerLocale": "en-IN", "updatedAt": "2026-08-14T00:00:00Z",
+        "id": "gid://shopify/Order/555",
+        "name": "tavas4062",
+        "email": None,
+        "phone": "+919664290413",
+        "tags": [],
+        "paymentGatewayNames": [],
+        "displayFinancialStatus": "PENDING",
+        "displayFulfillmentStatus": "FULFILLED",
+        "cancelledAt": None,
+        "customerLocale": "en-IN",
+        "updatedAt": "2026-08-14T00:00:00Z",
         "totalPriceSet": {"shopMoney": {"amount": "949.0", "currencyCode": "INR"}},
-        "shippingAddress": {"phone": None}, "billingAddress": {"phone": None},
-        "customer": None, "lineItems": {"edges": []},
+        "shippingAddress": {"phone": None},
+        "billingAddress": {"phone": None},
+        "customer": None,
+        "lineItems": {"edges": []},
     }
 
     def gql(request: httpx.Request) -> httpx.Response:
         query = json.loads(request.content)["query"]
         if "fulfillments(first: 5)" in query:  # no read_fulfillments scope -> whole query denied
-            return httpx.Response(200, json={
-                "errors": [{"message": "Access denied", "extensions": {"code": "ACCESS_DENIED"}}],
-                "data": None,
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "errors": [
+                        {"message": "Access denied", "extensions": {"code": "ACCESS_DENIED"}}
+                    ],
+                    "data": None,
+                },
+            )
         return httpx.Response(200, json={"data": {"node": order_node}})
 
     client, config = make_client(settings, master_key, grant_or(gql))

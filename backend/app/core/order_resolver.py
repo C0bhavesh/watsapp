@@ -90,9 +90,7 @@ def authorize_own_order(order: Order) -> AuthorizedOrder | None:
         return None
 
 
-async def resolve_by_gid(
-    shopify: OrderSource, wa_id: str, gid: str
-) -> AuthorizedOrder | None:
+async def resolve_by_gid(shopify: OrderSource, wa_id: str, gid: str) -> AuthorizedOrder | None:
     """Re-fetch an order by its gid live and ownership-check it against the tapper's phone.
 
     The deterministic button-dispatch path (Phase 5) calls this for every tap BEFORE any

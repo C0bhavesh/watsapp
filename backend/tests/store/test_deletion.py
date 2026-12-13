@@ -97,17 +97,32 @@ async def test_delete_by_phone_no_match_returns_zeros() -> None:
 
 def _mirror_order(gid: str, phone: str) -> Order:
     return Order(
-        gid=gid, name="tavas1", email="a@b.c", phone=None, shipping_phone=phone,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="UNFULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+        gid=gid,
+        name="tavas1",
+        email="a@b.c",
+        phone=None,
+        shipping_phone=phone,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
         customer_locale="en",
-        line_items=(
-            LineItem(title="Blue Kurti", quantity=1, variant_title=None, price=None),
-        ),
+        line_items=(LineItem(title="Blue Kurti", quantity=1, variant_title=None, price=None),),
         customer=Customer(
-            gid=f"{gid}/customer", first_name="A", last_name="B", email="a@b.c", phone=phone,
-            address_line1="12 MG Road", address_line2=None, city="Pune", state=None,
-            postal_code=None, country="India",
+            gid=f"{gid}/customer",
+            first_name="A",
+            last_name="B",
+            email="a@b.c",
+            phone=phone,
+            address_line1="12 MG Road",
+            address_line2=None,
+            city="Pune",
+            state=None,
+            postal_code=None,
+            country="India",
         ),
     )
 
@@ -138,9 +153,7 @@ async def test_delete_by_phone_removes_a_customer_linked_only_through_the_order(
     store = InMemoryIngestStore()
     order = _mirror_order("gid://shopify/Order/1", "+919111111111")
     assert order.customer is not None
-    await store.upsert_order_mirror(
-        replace(order, customer=replace(order.customer, phone=None))
-    )
+    await store.upsert_order_mirror(replace(order, customer=replace(order.customer, phone=None)))
 
     result = await store.delete_by_phone("+919111111111")
 
@@ -321,11 +334,13 @@ async def test_pg_case_store_delete_by_phone_also_matches_conversation_owner() -
 
     await store.delete_by_phone("+919111111111")
 
-    assert conn.calls == [(
-        "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
-        "(SELECT id FROM conversations WHERE user_id = $1)",
-        ("+919111111111",),
-    )]
+    assert conn.calls == [
+        (
+            "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
+            "(SELECT id FROM conversations WHERE user_id = $1)",
+            ("+919111111111",),
+        )
+    ]
 
 
 async def test_pg_delete_by_phone_returns_new_counts() -> None:

@@ -47,16 +47,31 @@ class _FakeShopify:
 
 def _context(provider: _FixedProvider, user_text: str) -> AgentContext:
     return AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text=user_text, history=[],
-        orders=[], is_vip=False, knowledge={}, provider=provider, model="m", api_key="k",
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text=user_text,
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
         extra_params=None,
     )
 
 
 async def test_run_grounds_reply_in_search_results() -> None:
     products = [
-        Product(gid="1", title="Blue Chikankari Kurti", handle="blue-kurti",
-                price=Money("1299", "INR"), available=True, product_type="Kurti", tags=())
+        Product(
+            gid="1",
+            title="Blue Chikankari Kurti",
+            handle="blue-kurti",
+            price=Money("1299", "INR"),
+            available=True,
+            product_type="Kurti",
+            tags=(),
+        )
     ]
     shopify = _FakeShopify(products=products)
     provider = _FixedProvider('{"reply": "Yes, we have a Blue Chikankari Kurti for 1299 INR."}')
@@ -84,8 +99,13 @@ async def test_run_on_shopify_outage_still_replies_without_crashing() -> None:
 
 def _product(title: str) -> Product:
     return Product(
-        gid="1", title=title, handle="h", price=Money("1299", "INR"), available=True,
-        product_type="Kurti", tags=(),
+        gid="1",
+        title=title,
+        handle="h",
+        price=Money("1299", "INR"),
+        available=True,
+        product_type="Kurti",
+        tags=(),
     )
 
 
@@ -133,14 +153,22 @@ async def test_product_data_rendered_in_system_prompt() -> None:
     """Verify core computation: product data is grounded in system prompt."""
     products = [
         Product(
-            gid="1", title="Red Silk Kurti", handle="red-silk-kurti",
-            price=Money("2500", "INR"), available=True, product_type="Kurti",
-            tags=("silk", "red")
+            gid="1",
+            title="Red Silk Kurti",
+            handle="red-silk-kurti",
+            price=Money("2500", "INR"),
+            available=True,
+            product_type="Kurti",
+            tags=("silk", "red"),
         ),
         Product(
-            gid="2", title="Red Cotton Kurti", handle="red-cotton-kurti",
-            price=Money("1200", "INR"), available=False, product_type="Kurti",
-            tags=("cotton", "red")
+            gid="2",
+            title="Red Cotton Kurti",
+            handle="red-cotton-kurti",
+            price=Money("1200", "INR"),
+            available=False,
+            product_type="Kurti",
+            tags=("cotton", "red"),
         ),
     ]
     shopify = _FakeShopify(products=products)
@@ -164,11 +192,20 @@ async def test_size_chart_rendered_in_system_prompt() -> None:
     shopify = _FakeShopify(products=[])
     provider = _FixedProvider('{"reply": "Size M measurements: ..."}')
     context = AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text="what size is M",
-        history=[], orders=[], is_vip=False,
-        knowledge={"size_chart": '{"unit": "inches", "rows": [{"size": "M", "bust": "38", '
-                                  '"available": true}], "note": "Size up if between sizes."}'},
-        provider=provider, model="m", api_key="k", extra_params=None,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text="what size is M",
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={
+            "size_chart": '{"unit": "inches", "rows": [{"size": "M", "bust": "38", '
+            '"available": true}], "note": "Size up if between sizes."}'
+        },
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
     )
     await run(context, shopify)
 

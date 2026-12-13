@@ -91,13 +91,21 @@ def _send_ai_message(phone_e164: str, user_text: str, ai_text: str) -> None:
 
 def _seed_outbound_at(phone_e164: str, order_gid: str, payload_json: str) -> None:
     mapping = MappingUpsert(
-        order_gid=order_gid, order_name="tavaschat", order_number_int=2,
-        phone_e164=phone_e164, customer_name="Suman", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=order_gid,
+        order_name="tavaschat",
+        order_number_int=2,
+        phone_e164=phone_e164,
+        customer_name="Suman",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{order_gid}", kind="order_confirmation",
-        phone_e164=phone_e164, payload_json=payload_json,
+        dedupe_key=f"order_created:{order_gid}",
+        kind="order_confirmation",
+        phone_e164=phone_e164,
+        payload_json=payload_json,
     )
     asyncio.run(
         get_container().ingest.ingest_order_created(
@@ -214,7 +222,10 @@ def test_conversations_list_reports_exchange_processing_flags(client: TestClient
     phone_no_exchange = "+919000000104"
 
     for phone in (
-        phone_unprocessed, phone_processed_status, phone_processed_tracking, phone_no_exchange,
+        phone_unprocessed,
+        phone_processed_status,
+        phone_processed_tracking,
+        phone_no_exchange,
     ):
         _send_ai_message(phone, "hi", "hello there")
 
@@ -285,13 +296,11 @@ def test_conversations_list_does_not_corrupt_recency_on_reload(client: TestClien
     # `first == second` above/below is what still covers the outbound-only case, via
     # GET /admin/conversations' union of all three sources.
     before = {
-        s.user_id: s.last_active_at
-        for s in asyncio.run(c.conversations.recent_conversations(1000))
+        s.user_id: s.last_active_at for s in asyncio.run(c.conversations.recent_conversations(1000))
     }
     second = client.get("/admin/conversations").json()["threads"]
     after = {
-        s.user_id: s.last_active_at
-        for s in asyncio.run(c.conversations.recent_conversations(1000))
+        s.user_id: s.last_active_at for s in asyncio.run(c.conversations.recent_conversations(1000))
     }
 
     assert first == second
@@ -443,16 +452,19 @@ def test_conversations_list_search_finds_old_thread_by_order_name(client: TestCl
     # Search must run server-side over the FULL order mirror, not just the loaded page -- so a
     # customer whose only footprint is a mirrored order (no chat / no button tap) is still findable.
     login(client)
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/searchme",
-        "name": "tavas4156",
-        "phone": "+919384880222",
-        "updated_at": "2026-08-15T10:00:00+05:30",
-        "customer": {
-            "admin_graphql_api_id": "gid://shopify/Customer/searchme",
-            "first_name": "Amita", "last_name": "Chadha",
-        },
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/searchme",
+            "name": "tavas4156",
+            "phone": "+919384880222",
+            "updated_at": "2026-08-15T10:00:00+05:30",
+            "customer": {
+                "admin_graphql_api_id": "gid://shopify/Customer/searchme",
+                "first_name": "Amita",
+                "last_name": "Chadha",
+            },
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -481,11 +493,15 @@ def test_conversation_thread_merges_all_three_sources(client: TestClient) -> Non
     raw_wa_id = "919664290413"  # how core/order_actions.py writes actor_wa_id (no +)
     _ingest_one("gid://shopify/Order/chat1")  # unrelated order at +919999999999
     _seed_outbound_at(
-        normalized, "gid://shopify/Order/chat2",
-        json.dumps({
-            "template": "cod_confirmation", "language": "en",
-            "body_params": {"customer_name": "Suman", "order_id": "tavaschat"},
-        }),
+        normalized,
+        "gid://shopify/Order/chat2",
+        json.dumps(
+            {
+                "template": "cod_confirmation",
+                "language": "en",
+                "body_params": {"customer_name": "Suman", "order_id": "tavaschat"},
+            }
+        ),
     )
     _send_ai_message(normalized, "where is my order", "let me check for you")
     _record_button_tap("gid://shopify/Order/chat2", raw_wa_id)
@@ -515,12 +531,20 @@ def test_conversation_thread_template_entry_has_clean_text_and_status(
     login(client)
     normalized = "+919876500020"
     _seed_outbound_at(
-        normalized, "gid://shopify/Order/cleanbubble",
-        json.dumps({
-            "template": "order_shipped", "language": "en",
-            "body_params": ["Chiranjiv", "tavas4029", "Delhivery Surface",
-                             "https://ad2ship.com/track-order/57143610408612"],
-        }),
+        normalized,
+        "gid://shopify/Order/cleanbubble",
+        json.dumps(
+            {
+                "template": "order_shipped",
+                "language": "en",
+                "body_params": [
+                    "Chiranjiv",
+                    "tavas4029",
+                    "Delhivery Surface",
+                    "https://ad2ship.com/track-order/57143610408612",
+                ],
+            }
+        ),
     )
 
     thread_id = _thread_id_for(client, normalized)
@@ -543,11 +567,15 @@ def test_conversation_thread_unmapped_template_falls_back_cleanly(
     login(client)
     normalized = "+919876500021"
     _seed_outbound_at(
-        normalized, "gid://shopify/Order/unmapped",
-        json.dumps({
-            "template": "some_future_template", "language": "en",
-            "body_params": ["a", "b"],
-        }),
+        normalized,
+        "gid://shopify/Order/unmapped",
+        json.dumps(
+            {
+                "template": "some_future_template",
+                "language": "en",
+                "body_params": ["a", "b"],
+            }
+        ),
     )
 
     thread_id = _thread_id_for(client, normalized)
@@ -566,11 +594,15 @@ def test_conversation_thread_template_param_count_mismatch_falls_back(
     normalized = "+919876500022"
     # order_shipped's map expects 4 positional params; this payload supplies only 1.
     _seed_outbound_at(
-        normalized, "gid://shopify/Order/mismatch",
-        json.dumps({
-            "template": "order_shipped", "language": "en",
-            "body_params": ["OnlyOneParam"],
-        }),
+        normalized,
+        "gid://shopify/Order/mismatch",
+        json.dumps(
+            {
+                "template": "order_shipped",
+                "language": "en",
+                "body_params": ["OnlyOneParam"],
+            }
+        ),
     )
 
     thread_id = _thread_id_for(client, normalized)
@@ -687,15 +719,23 @@ def test_conversation_thread_template_entry_includes_delivery_status(
     async def _seed_delivered() -> None:
         c = get_container()
         mapping = MappingUpsert(
-            order_gid=order_gid, order_name="tavaschat", order_number_int=2,
-            phone_e164=normalized, customer_name="Suman", email=None, language="en",
-            financial_status_at_create="PENDING", is_cod=True,
+            order_gid=order_gid,
+            order_name="tavaschat",
+            order_number_int=2,
+            phone_e164=normalized,
+            customer_name="Suman",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
         )
         draft = OutboundDraft(
-            dedupe_key=f"order_created:{order_gid}", kind="order_confirmation",
+            dedupe_key=f"order_created:{order_gid}",
+            kind="order_confirmation",
             phone_e164=normalized,
-            payload_json=json.dumps({"template": "order_shipped", "language": "en",
-                                     "body_params": ["A", "B", "C", "D"]}),
+            payload_json=json.dumps(
+                {"template": "order_shipped", "language": "en", "body_params": ["A", "B", "C", "D"]}
+            ),
         )
         result = await c.ingest.ingest_order_created(
             f"wh-{order_gid}", "orders/create", mapping, draft
@@ -820,19 +860,21 @@ def test_conversation_thread_non_dict_payload_degrades_not_500(client: TestClien
 def test_conversation_thread_includes_order_summary(client: TestClient) -> None:
     login(client)
     normalized = "+919876543210"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/orders1",
-        "name": "tavas500",
-        "phone": normalized,
-        "financial_status": "paid",
-        "fulfillment_status": "fulfilled",
-        "cancelled_at": None,
-        "tags": "vip, repeat",
-        "payment_gateway_names": ["Cash on Delivery (COD)"],
-        "total_price": "1299.00",
-        "currency": "INR",
-        "updated_at": "2026-08-17T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/orders1",
+            "name": "tavas500",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": "fulfilled",
+            "cancelled_at": None,
+            "tags": "vip, repeat",
+            "payment_gateway_names": ["Cash on Delivery (COD)"],
+            "total_price": "1299.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -859,25 +901,37 @@ def test_conversation_thread_includes_order_summary(client: TestClient) -> None:
 def test_conversation_thread_order_summary_includes_line_items(client: TestClient) -> None:
     login(client)
     normalized = "+919876500001"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/lineitems1",
-        "name": "tavas600",
-        "phone": normalized,
-        "financial_status": "paid",
-        "fulfillment_status": None,
-        "cancelled_at": None,
-        "tags": "",
-        "payment_gateway_names": [],
-        "total_price": "899.00",
-        "currency": "INR",
-        "updated_at": "2026-08-17T10:00:00+05:30",
-        "line_items": [
-            {"title": "Classic Kurta", "quantity": 2, "variant_title": "Blue / L",
-             "price": "349.50", "sku": "KUR-BLU-L"},
-            {"title": "Cotton Scarf", "quantity": 1, "variant_title": None,
-             "price": None, "sku": None},
-        ],
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/lineitems1",
+            "name": "tavas600",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "899.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+            "line_items": [
+                {
+                    "title": "Classic Kurta",
+                    "quantity": 2,
+                    "variant_title": "Blue / L",
+                    "price": "349.50",
+                    "sku": "KUR-BLU-L",
+                },
+                {
+                    "title": "Cotton Scarf",
+                    "quantity": 1,
+                    "variant_title": None,
+                    "price": None,
+                    "sku": None,
+                },
+            ],
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -888,12 +942,18 @@ def test_conversation_thread_order_summary_includes_line_items(client: TestClien
     line_items = resp.json()["orders"][0]["line_items"]
     assert len(line_items) == 2
     assert line_items[0] == {
-        "title": "Classic Kurta", "quantity": 2, "variant_title": "Blue / L",
-        "price_amount": "349.50", "price_currency": "INR",
+        "title": "Classic Kurta",
+        "quantity": 2,
+        "variant_title": "Blue / L",
+        "price_amount": "349.50",
+        "price_currency": "INR",
     }
     assert line_items[1] == {
-        "title": "Cotton Scarf", "quantity": 1, "variant_title": None,
-        "price_amount": None, "price_currency": None,
+        "title": "Cotton Scarf",
+        "quantity": 1,
+        "variant_title": None,
+        "price_amount": None,
+        "price_currency": None,
     }
 
 
@@ -902,20 +962,22 @@ def test_conversation_thread_includes_exchange_details_when_a_request_exists(
 ) -> None:
     login(client)
     phone = "+919876500099"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/exchange1",
-        "name": "tavas9901",
-        "phone": phone,
-        "financial_status": "paid",
-        "fulfillment_status": "fulfilled",
-        "cancelled_at": None,
-        "tags": "",
-        "payment_gateway_names": [],
-        "total_price": "999.00",
-        "currency": "INR",
-        "updated_at": "2026-08-20T10:00:00+05:30",
-        "line_items": [],
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/exchange1",
+            "name": "tavas9901",
+            "phone": phone,
+            "financial_status": "paid",
+            "fulfillment_status": "fulfilled",
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "999.00",
+            "currency": "INR",
+            "updated_at": "2026-08-20T10:00:00+05:30",
+            "line_items": [],
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
     created = asyncio.run(
@@ -929,8 +991,11 @@ def test_conversation_thread_includes_exchange_details_when_a_request_exists(
     orders = resp.json()["orders"]
     assert len(orders) == 1
     assert orders[0]["exchange"] == {
-        "id": created.id, "requested_size": "M", "status": "requested",
-        "requested_at": created.requested_at, "return_tracking_url": None,
+        "id": created.id,
+        "requested_size": "M",
+        "status": "requested",
+        "requested_at": created.requested_at,
+        "return_tracking_url": None,
         "replacement_tracking_url": None,
     }
 
@@ -940,20 +1005,22 @@ def test_conversation_thread_order_has_no_exchange_key_when_none_exists(
 ) -> None:
     login(client)
     phone = "+919876500098"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/no-exchange1",
-        "name": "tavas9902",
-        "phone": phone,
-        "financial_status": "paid",
-        "fulfillment_status": None,
-        "cancelled_at": None,
-        "tags": "",
-        "payment_gateway_names": [],
-        "total_price": "499.00",
-        "currency": "INR",
-        "updated_at": "2026-08-20T10:00:00+05:30",
-        "line_items": [],
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/no-exchange1",
+            "name": "tavas9902",
+            "phone": phone,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "499.00",
+            "currency": "INR",
+            "updated_at": "2026-08-20T10:00:00+05:30",
+            "line_items": [],
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -971,20 +1038,22 @@ def test_conversation_thread_survives_exchange_lookup_failure(
 ) -> None:
     login(client)
     phone = "+919876500097"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/exch-fail1",
-        "name": "tavas9903",
-        "phone": phone,
-        "financial_status": "paid",
-        "fulfillment_status": None,
-        "cancelled_at": None,
-        "tags": "",
-        "payment_gateway_names": [],
-        "total_price": "599.00",
-        "currency": "INR",
-        "updated_at": "2026-08-20T10:00:00+05:30",
-        "line_items": [],
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/exch-fail1",
+            "name": "tavas9903",
+            "phone": phone,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "599.00",
+            "currency": "INR",
+            "updated_at": "2026-08-20T10:00:00+05:30",
+            "line_items": [],
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -1009,20 +1078,22 @@ def test_conversation_thread_survives_inbound_images_lookup_failure(
 ) -> None:
     login(client)
     phone = "+919876500098"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/img-fail1",
-        "name": "tavas9904",
-        "phone": phone,
-        "financial_status": "paid",
-        "fulfillment_status": None,
-        "cancelled_at": None,
-        "tags": "",
-        "payment_gateway_names": [],
-        "total_price": "599.00",
-        "currency": "INR",
-        "updated_at": "2026-08-20T10:00:00+05:30",
-        "line_items": [],
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/img-fail1",
+            "name": "tavas9904",
+            "phone": phone,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "599.00",
+            "currency": "INR",
+            "updated_at": "2026-08-20T10:00:00+05:30",
+            "line_items": [],
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -1127,13 +1198,20 @@ def test_update_exchange_rejects_invalid_status(client: TestClient) -> None:
 def test_conversation_thread_order_summary_empty_line_items(client: TestClient) -> None:
     login(client)
     normalized = "+919876500002"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/nolineitems",
-        "name": "tavas601", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "100.00", "currency": "INR",
-        "updated_at": "2026-08-17T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/nolineitems",
+            "name": "tavas601",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "100.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -1160,18 +1238,34 @@ def test_conversation_thread_multiple_orders_sorted_most_recent_first(
     login(client)
     normalized = "+919555666777"
 
-    older = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/older",
-        "name": "tavas-older", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "500.00", "currency": "INR", "updated_at": "2026-08-01T00:00:00+05:30",
-    })
-    newer = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/newer",
-        "name": "tavas-newer", "phone": normalized, "financial_status": "pending",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "700.00", "currency": "INR", "updated_at": "2026-08-15T00:00:00+05:30",
-    })
+    older = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/older",
+            "name": "tavas-older",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "500.00",
+            "currency": "INR",
+            "updated_at": "2026-08-01T00:00:00+05:30",
+        }
+    )
+    newer = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/newer",
+            "name": "tavas-newer",
+            "phone": normalized,
+            "financial_status": "pending",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "700.00",
+            "currency": "INR",
+            "updated_at": "2026-08-15T00:00:00+05:30",
+        }
+    )
     assert older is not None and newer is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(older))
     asyncio.run(get_container().ingest.upsert_order_mirror(newer))
@@ -1190,28 +1284,44 @@ def test_conversations_list_includes_customer_name_and_order_names(
 ) -> None:
     login(client)
     normalized = "+919876500010"
-    older = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/listname-older",
-        "name": "tavas700", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "100.00", "currency": "INR",
-        "updated_at": "2026-08-01T00:00:00+05:30",
-        "customer": {
-            "admin_graphql_api_id": "gid://shopify/Customer/1",
-            "first_name": "Priya", "last_name": "Shah",
-        },
-    })
-    newer = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/listname-newer",
-        "name": "tavas701", "phone": normalized, "financial_status": "pending",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "200.00", "currency": "INR",
-        "updated_at": "2026-08-15T00:00:00+05:30",
-        "customer": {
-            "admin_graphql_api_id": "gid://shopify/Customer/1",
-            "first_name": "Priya", "last_name": "Shah",
-        },
-    })
+    older = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/listname-older",
+            "name": "tavas700",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "100.00",
+            "currency": "INR",
+            "updated_at": "2026-08-01T00:00:00+05:30",
+            "customer": {
+                "admin_graphql_api_id": "gid://shopify/Customer/1",
+                "first_name": "Priya",
+                "last_name": "Shah",
+            },
+        }
+    )
+    newer = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/listname-newer",
+            "name": "tavas701",
+            "phone": normalized,
+            "financial_status": "pending",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "200.00",
+            "currency": "INR",
+            "updated_at": "2026-08-15T00:00:00+05:30",
+            "customer": {
+                "admin_graphql_api_id": "gid://shopify/Customer/1",
+                "first_name": "Priya",
+                "last_name": "Shah",
+            },
+        }
+    )
     assert older is not None and newer is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(older))
     asyncio.run(get_container().ingest.upsert_order_mirror(newer))
@@ -1240,13 +1350,20 @@ def test_conversations_list_no_orders_has_null_name_empty_order_names(
 def test_conversations_list_order_with_no_customer_name_parts(client: TestClient) -> None:
     login(client)
     normalized = "+919876500012"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/noname",
-        "name": "tavas702", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "50.00", "currency": "INR",
-        "updated_at": "2026-08-17T00:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/noname",
+            "name": "tavas702",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "50.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T00:00:00+05:30",
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
     _send_ai_message(normalized, "hi", "hello")
@@ -1261,21 +1378,32 @@ def test_conversations_list_order_with_no_customer_name_parts(client: TestClient
 def test_conversation_thread_order_summary_includes_customer_address(client: TestClient) -> None:
     login(client)
     normalized = "+919876500040"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/addr1",
-        "name": "tavas800", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "500.00", "currency": "INR",
-        "updated_at": "2026-08-17T10:00:00+05:30",
-        "customer": {
-            "admin_graphql_api_id": "gid://shopify/Customer/40",
-            "first_name": "Neha", "last_name": "Verma",
-        },
-        "shipping_address": {
-            "address1": "12 MG Road", "address2": "Flat 3B",
-            "city": "Pune", "province": "Maharashtra", "zip": "411001",
-        },
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/addr1",
+            "name": "tavas800",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "500.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+            "customer": {
+                "admin_graphql_api_id": "gid://shopify/Customer/40",
+                "first_name": "Neha",
+                "last_name": "Verma",
+            },
+            "shipping_address": {
+                "address1": "12 MG Road",
+                "address2": "Flat 3B",
+                "city": "Pune",
+                "province": "Maharashtra",
+                "zip": "411001",
+            },
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -1294,13 +1422,20 @@ def test_conversation_thread_order_summary_includes_customer_address(client: Tes
 def test_conversation_thread_order_summary_no_customer_has_null_address(client: TestClient) -> None:
     login(client)
     normalized = "+919876500041"
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/noaddr",
-        "name": "tavas801", "phone": normalized, "financial_status": "paid",
-        "fulfillment_status": None, "tags": "", "payment_gateway_names": [],
-        "total_price": "500.00", "currency": "INR",
-        "updated_at": "2026-08-17T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/noaddr",
+            "name": "tavas801",
+            "phone": normalized,
+            "financial_status": "paid",
+            "fulfillment_status": None,
+            "tags": "",
+            "payment_gateway_names": [],
+            "total_price": "500.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
 
@@ -1335,8 +1470,16 @@ class _FakeTemplateSender:
         self._result = result
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ):
         self.calls.append(
             {
@@ -1638,9 +1781,7 @@ def test_manual_reply_row_visible_to_memory_and_retry(
     )
     monkeypatch.setattr("app.admin.router.send_text", fake)
 
-    resp = client.post(
-        f"/admin/conversations/{thread_id}/messages", json={"text": "shipped today"}
-    )
+    resp = client.post(f"/admin/conversations/{thread_id}/messages", json={"text": "shipped today"})
     assert resp.status_code == 200
 
     # (1) The manually-sent row is replayed into the AI's memory window as an assistant turn.
@@ -1650,9 +1791,7 @@ def test_manual_reply_row_visible_to_memory_and_retry(
 
     # (2) The same row is findable by delivery_retry via its wamid (so a delivery-failure webhook
     # could resend it), proving the endpoint's output is on the standard retry path.
-    info = asyncio.run(
-        get_container().conversations.get_message_retry_info("wamid.MANUAL_E2E")
-    )
+    info = asyncio.run(get_container().conversations.get_message_retry_info("wamid.MANUAL_E2E"))
     assert info is not None
     assert info.content == "shipped today"
 
@@ -1675,9 +1814,11 @@ def test_conversation_thread_reports_sender_on_manual_reply(client: TestClient) 
 
 
 def _seed_order_for_thread(
-    order_name: str = "tavas5001", phone: str = "+919876500050",
+    order_name: str = "tavas5001",
+    phone: str = "+919876500050",
     order_gid: str = "gid://shopify/Order/50001",
-    cancelled_at: str | None = None, fulfilled: bool = False,
+    cancelled_at: str | None = None,
+    fulfilled: bool = False,
     payment_gateway_names: list[str] | None = None,
 ) -> int:
     # NOTE: find_mirrored_orders_by_phone (used by both new endpoints) reads from the order
@@ -1685,23 +1826,25 @@ def _seed_order_for_thread(
     # (the pattern used by _ingest_one/_seed_outbound_at above) would leave the mirror empty and
     # every order lookup 404. Build a real Order via the same order_from_webhook_payload path
     # test_conversation_thread_includes_order_summary already uses, and mirror it directly.
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": order_gid,
-        "name": order_name,
-        "phone": phone,
-        "financial_status": "pending",
-        "fulfillment_status": "fulfilled" if fulfilled else None,
-        "cancelled_at": cancelled_at,
-        "tags": "",
-        "payment_gateway_names": (
-            payment_gateway_names
-            if payment_gateway_names is not None
-            else ["Cash on Delivery (COD)"]
-        ),
-        "total_price": "999.00",
-        "currency": "INR",
-        "updated_at": "2026-08-19T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": order_gid,
+            "name": order_name,
+            "phone": phone,
+            "financial_status": "pending",
+            "fulfillment_status": "fulfilled" if fulfilled else None,
+            "cancelled_at": cancelled_at,
+            "tags": "",
+            "payment_gateway_names": (
+                payment_gateway_names
+                if payment_gateway_names is not None
+                else ["Cash on Delivery (COD)"]
+            ),
+            "total_price": "999.00",
+            "currency": "INR",
+            "updated_at": "2026-08-19T10:00:00+05:30",
+        }
+    )
     assert order is not None
     asyncio.run(get_container().ingest.upsert_order_mirror(order))
     if fulfilled:
@@ -1760,7 +1903,9 @@ def test_list_templates_cancelled_order_excludes_confirmation_templates(
     # not a mutation-safety gate. It is fulfilled, so the shipped/delivered notices still apply.
     login(client)
     thread_id = _seed_order_for_thread(
-        phone="+919876500060", cancelled_at="2026-08-19T09:00:00+05:30", fulfilled=True,
+        phone="+919876500060",
+        cancelled_at="2026-08-19T09:00:00+05:30",
+        fulfilled=True,
     )
     resp = client.get(f"/admin/conversations/{thread_id}/templates")
     assert resp.status_code == 200
@@ -1776,7 +1921,8 @@ def test_list_templates_prepaid_order_excludes_cod_confirmation(client: TestClie
     # to a customer whose order can never be cancelled. Gate it on the gateway-only COD check.
     login(client)
     thread_id = _seed_order_for_thread(
-        phone="+919876500062", payment_gateway_names=["Razorpay"],
+        phone="+919876500062",
+        payment_gateway_names=["Razorpay"],
     )
     resp = client.get(f"/admin/conversations/{thread_id}/templates")
     assert resp.status_code == 200
@@ -1790,7 +1936,8 @@ def test_list_templates_cod_order_still_includes_cod_confirmation(client: TestCl
     # The gateway-only gate must NOT over-trim: a genuine COD order still offers cod_confirmation.
     login(client)
     thread_id = _seed_order_for_thread(
-        phone="+919876500063", payment_gateway_names=["Cash on Delivery (COD)"],
+        phone="+919876500063",
+        payment_gateway_names=["Cash on Delivery (COD)"],
     )
     resp = client.get(f"/admin/conversations/{thread_id}/templates")
     assert resp.status_code == 200
@@ -1853,7 +2000,9 @@ def test_send_template_cod_confirmation_rejected_for_prepaid_order(
     login(client)
     _seed_whatsapp_config()
     thread_id = _seed_order_for_thread(
-        order_name="tavas5090", phone="+919876500090", payment_gateway_names=["Razorpay"],
+        order_name="tavas5090",
+        phone="+919876500090",
+        payment_gateway_names=["Razorpay"],
     )
     resp = client.post(
         f"/admin/conversations/{thread_id}/templates",
@@ -1874,7 +2023,8 @@ def test_send_template_cod_confirmation_still_succeeds_for_cod_order(
     _seed_whatsapp_config()
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
     thread_id = _seed_order_for_thread(
-        order_name="tavas5091", phone="+919876500091",
+        order_name="tavas5091",
+        phone="+919876500091",
         payment_gateway_names=["Cash on Delivery (COD)"],
     )
     fake = _FakeTemplateSender(
@@ -1903,18 +2053,19 @@ def test_send_template_positional_shipped_sends_and_persists(
     # order_shipped only applies once the order is fulfilled (the POST re-applies the same
     # _template_applies_to_order filter as the list endpoint -- security review 2026-08-22).
     thread_id = _seed_order_for_thread(
-        order_name="tavas5002", phone="+919876500053", fulfilled=True,
+        order_name="tavas5002",
+        phone="+919876500053",
+        fulfilled=True,
     )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL1", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL1", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
         f"/admin/conversations/{thread_id}/templates",
         json={
-            "order_name": "tavas5002", "template": "order_shipped",
+            "order_name": "tavas5002",
+            "template": "order_shipped",
             "values": {"tracking_company": "Delhivery"},
         },
     )
@@ -1940,9 +2091,7 @@ def test_send_template_cod_confirmation_uses_server_resolved_gid_for_buttons(
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
     thread_id = _seed_order_for_thread(order_name="tavas5003", phone="+919876500054")
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL2", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL2", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     # Request tries to smuggle an unrelated gid inside `values` -- it must be ignored, since gid
@@ -1950,14 +2099,16 @@ def test_send_template_cod_confirmation_uses_server_resolved_gid_for_buttons(
     resp = client.post(
         f"/admin/conversations/{thread_id}/templates",
         json={
-            "order_name": "tavas5003", "template": "cod_confirmation",
+            "order_name": "tavas5003",
+            "template": "cod_confirmation",
             "values": {"gid": "gid://shopify/Order/ATTACKER"},
         },
     )
     assert resp.status_code == 200
     call = fake.calls[0]
     assert call["button_payloads"] == [
-        "order:confirm:gid://shopify/Order/50001", "order:cancel:gid://shopify/Order/50001",
+        "order:confirm:gid://shopify/Order/50001",
+        "order:cancel:gid://shopify/Order/50001",
     ]
 
 
@@ -1976,18 +2127,23 @@ def test_send_template_kill_switch_off_leaves_it_queued_not_failed(
     _seed_whatsapp_config()
     # order_delivered only applies to a fulfilled order (POST re-applies the filter).
     thread_id = _seed_order_for_thread(
-        order_name="tavas5004", phone="+919876500055", fulfilled=True,
+        order_name="tavas5004",
+        phone="+919876500055",
+        fulfilled=True,
     )
-    asyncio.run(save_controls(
-        get_container().config,
-        AdminControls(
-            send_mode="off", allowlist_phones=[], owner_alert_number="", default_language="en",
-        ),
-    ))
+    asyncio.run(
+        save_controls(
+            get_container().config,
+            AdminControls(
+                send_mode="off",
+                allowlist_phones=[],
+                owner_alert_number="",
+                default_language="en",
+            ),
+        )
+    )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL3", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL3", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
@@ -2012,13 +2168,13 @@ def test_send_template_mirror_read_failure_returns_503_no_send(
     login(client)
     _seed_whatsapp_config()
     thread_id = _seed_order_for_thread(
-        order_name="tavas5006", phone="+919876500057", fulfilled=True,
+        order_name="tavas5006",
+        phone="+919876500057",
+        fulfilled=True,
     )
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL5", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL5", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     async def _boom(phone: str, limit: int = 100) -> list[object]:
@@ -2049,19 +2205,23 @@ def test_send_template_allowlist_miss_reports_success_not_failure(
     _seed_whatsapp_config()
     # order_delivered only applies to a fulfilled order (POST re-applies the filter).
     thread_id = _seed_order_for_thread(
-        order_name="tavas5005", phone="+919876500056", fulfilled=True,
+        order_name="tavas5005",
+        phone="+919876500056",
+        fulfilled=True,
     )
-    asyncio.run(save_controls(
-        get_container().config,
-        AdminControls(
-            send_mode="allowlist", allowlist_phones=[], owner_alert_number="",
-            default_language="en",
-        ),
-    ))
+    asyncio.run(
+        save_controls(
+            get_container().config,
+            AdminControls(
+                send_mode="allowlist",
+                allowlist_phones=[],
+                owner_alert_number="",
+                default_language="en",
+            ),
+        )
+    )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL4", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL4", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
@@ -2090,12 +2250,12 @@ def test_send_template_blank_field_sends_placeholder_not_empty_string(
     # Fulfilled order (order_shipped applies), but the seeded order carries no customer record, so
     # the `name` field (positional index 0) defaults to "" with no admin override.
     thread_id = _seed_order_for_thread(
-        order_name="tavas5006", phone="+919876500057", fulfilled=True,
+        order_name="tavas5006",
+        phone="+919876500057",
+        fulfilled=True,
     )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL5", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL5", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
@@ -2125,15 +2285,14 @@ def test_send_template_order_id_pinned_to_server_value_ignoring_override(
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
     thread_id = _seed_order_for_thread(order_name="tavas5007", phone="+919876500058")
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL6", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL6", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
         f"/admin/conversations/{thread_id}/templates",
         json={
-            "order_name": "tavas5007", "template": "cod_confirmation",
+            "order_name": "tavas5007",
+            "template": "cod_confirmation",
             "values": {"order_id": "some-other-order"},
         },
     )
@@ -2156,17 +2315,17 @@ def test_send_template_drops_values_key_not_in_template_field_list(
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
     thread_id = _seed_order_for_thread(order_name="tavas5008", phone="+919876500059")
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL7", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL7", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
         f"/admin/conversations/{thread_id}/templates",
         json={
-            "order_name": "tavas5008", "template": "cod_confirmation",
+            "order_name": "tavas5008",
+            "template": "cod_confirmation",
             "values": {
-                "customer_name": "Legit", "gid": "gid://shopify/Order/999",
+                "customer_name": "Legit",
+                "gid": "gid://shopify/Order/999",
                 "unexpected_key": "x",
             },
         },
@@ -2194,17 +2353,27 @@ def test_send_template_does_not_touch_order_mappings_status(
     asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
     order_gid = "gid://shopify/Order/50060"
     thread_id = _seed_order_for_thread(
-        order_name="tavas5060", phone="+919876500062", order_gid=order_gid,
+        order_name="tavas5060",
+        phone="+919876500062",
+        order_gid=order_gid,
     )
     # Seed an order_mappings row for the SAME gid with a known status ("pending").
     mapping = MappingUpsert(
-        order_gid=order_gid, order_name="tavas5060", order_number_int=5060,
-        phone_e164="+919876500062", customer_name="Test", email=None, language="en",
-        financial_status_at_create="pending", is_cod=True,
+        order_gid=order_gid,
+        order_name="tavas5060",
+        order_number_int=5060,
+        phone_e164="+919876500062",
+        customer_name="Test",
+        email=None,
+        language="en",
+        financial_status_at_create="pending",
+        is_cod=True,
     )
     outbound = OutboundDraft(
-        dedupe_key=f"order_created:{order_gid}", kind="order_confirmation",
-        phone_e164="+919876500062", payload_json="{}",
+        dedupe_key=f"order_created:{order_gid}",
+        kind="order_confirmation",
+        phone_e164="+919876500062",
+        payload_json="{}",
     )
     asyncio.run(
         get_container().ingest.ingest_order_created(
@@ -2212,9 +2381,7 @@ def test_send_template_does_not_touch_order_mappings_status(
         )
     )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL8", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL8", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(
@@ -2240,20 +2407,25 @@ def test_queued_admin_resend_row_drains_via_backstop_job(
 
     login(client)
     _seed_whatsapp_config()
-    asyncio.run(save_controls(
-        get_container().config,
-        AdminControls(
-            send_mode="off", allowlist_phones=[], owner_alert_number="", default_language="en",
-        ),
-    ))
+    asyncio.run(
+        save_controls(
+            get_container().config,
+            AdminControls(
+                send_mode="off",
+                allowlist_phones=[],
+                owner_alert_number="",
+                default_language="en",
+            ),
+        )
+    )
     # order_delivered only applies to a fulfilled order (POST re-applies the filter).
     thread_id = _seed_order_for_thread(
-        order_name="tavas5070", phone="+919876500063", fulfilled=True,
+        order_name="tavas5070",
+        phone="+919876500063",
+        fulfilled=True,
     )
 
-    fake = _FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.TPL9", error=None)
-    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.TPL9", error=None))
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
 
     resp = client.post(

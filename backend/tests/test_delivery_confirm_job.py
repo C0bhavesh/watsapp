@@ -48,12 +48,24 @@ class FakeSender:
         self.calls: list[dict[str, object]] = []
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
         self.calls.append(
-            {"to": to, "template": template_name, "language": language,
-             "body_params": list(body_params)}
+            {
+                "to": to,
+                "template": template_name,
+                "language": language,
+                "body_params": list(body_params),
+            }
         )
         return SendResult(ok=True, status_code=200, wamid="wamid.delivered", error=None)
 
@@ -72,9 +84,7 @@ def _install_sender(monkeypatch: pytest.MonkeyPatch) -> FakeSender:
     return sender
 
 
-def _install_ad2ship(
-    monkeypatch: pytest.MonkeyPatch, result: Ad2shipTracking | None
-) -> None:
+def _install_ad2ship(monkeypatch: pytest.MonkeyPatch, result: Ad2shipTracking | None) -> None:
     async def _stub(http, awb, *, timeout: float = 4.0) -> Ad2shipTracking | None:
         return result
 
@@ -85,18 +95,31 @@ def _tracking(
     status: str, *, current_city: str | None = None, current_hub: str | None = None
 ) -> Ad2shipTracking:
     return Ad2shipTracking(
-        status=status, status_label=status.replace("_", " ").title(),
-        current_city=current_city, current_hub=current_hub,
-        last_scan="Delivered", last_scan_remark="Delivered to consignee",
-        last_scan_at="2026-08-29 10:00", expected_date="2026-08-30",
+        status=status,
+        status_label=status.replace("_", " ").title(),
+        current_city=current_city,
+        current_hub=current_hub,
+        last_scan="Delivered",
+        last_scan_remark="Delivered to consignee",
+        last_scan_at="2026-08-29 10:00",
+        expected_date="2026-08-30",
     )
 
 
 def _order() -> Order:
     return Order(
-        gid=ORDER_GID, name="tavas3908", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+        gid=ORDER_GID,
+        name="tavas3908",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
         customer_locale=None,
     )
 
@@ -105,9 +128,13 @@ def _fulfillment(
     *, display_status: str | None = None, events: tuple[FulfillmentEvent, ...] = ()
 ) -> Fulfillment:
     return Fulfillment(
-        gid=FUL_GID, status=None, tracking_company="Delhivery",
-        tracking_number="AWB123", tracking_url=None,
-        display_status=display_status, events=events,
+        gid=FUL_GID,
+        status=None,
+        tracking_company="Delhivery",
+        tracking_number="AWB123",
+        tracking_url=None,
+        display_status=display_status,
+        events=events,
     )
 
 
@@ -118,7 +145,9 @@ async def _seed(*, due_minutes_ago: int = 1) -> None:
     await c.ingest.upsert_order_mirror(_order())
     await c.ingest.upsert_fulfillment(ORDER_GID, _fulfillment())
     await c.ingest.record_pending_delivery_confirmation(
-        fulfillment_gid=FUL_GID, order_gid=ORDER_GID, phone_e164=PHONE,
+        fulfillment_gid=FUL_GID,
+        order_gid=ORDER_GID,
+        phone_e164=PHONE,
         due_at=datetime.now(UTC) - timedelta(minutes=due_minutes_ago),
     )
 
@@ -330,16 +359,29 @@ async def test_one_row_failure_does_not_abort_batch(
     )
     # Row 2 (healthy): distinct order/fulfillment, AWB999.
     order2 = Order(
-        gid=order2_gid, name="tavas4000", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None, customer_locale=None,
+        gid=order2_gid,
+        name="tavas4000",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
     )
     await c.ingest.upsert_order_mirror(order2)
     await c.ingest.upsert_fulfillment(
         order2_gid,
         Fulfillment(
-            gid=ful2_gid, status=None, tracking_company="Delhivery",
-            tracking_number="AWB999", tracking_url=None,
+            gid=ful2_gid,
+            status=None,
+            tracking_company="Delhivery",
+            tracking_number="AWB999",
+            tracking_url=None,
         ),
     )
     await c.ingest.record_pending_delivery_confirmation(
@@ -415,10 +457,11 @@ async def test_preexisting_outbound_row_still_marks_sent(
     await _seed()
     pre_id = await c.ingest.enqueue_outbound(
         OutboundDraft(
-            dedupe_key=DEDUPE, kind="fulfillment_delivered", phone_e164=PHONE,
+            dedupe_key=DEDUPE,
+            kind="fulfillment_delivered",
+            phone_e164=PHONE,
             payload_json=json.dumps(
-                {"template": "order_delivered", "language": "en",
-                 "body_params": ["X", "tavas3908"]}
+                {"template": "order_delivered", "language": "en", "body_params": ["X", "tavas3908"]}
             ),
         )
     )
@@ -466,9 +509,7 @@ async def test_job_runs_via_cron_endpoint() -> None:
 
     transport = httpx.ASGITransport(app=fastapi_app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/internal/jobs/delivery_confirm", headers={"X-Cron-Secret": CRON}
-        )
+        resp = await client.post("/internal/jobs/delivery_confirm", headers={"X-Cron-Secret": CRON})
     assert resp.status_code == 200
     body = resp.json()
     assert body["job"] == "delivery_confirm"

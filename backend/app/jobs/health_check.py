@@ -45,9 +45,7 @@ def _cooldown_for(rule_key: str) -> timedelta:
     return _RULE_COOLDOWN.get(rule_key, ALERT_COOLDOWN)
 
 
-async def _deliver(
-    http: httpx.AsyncClient, cfg: WhatsAppConfig, owner: str, text: str
-) -> bool:
+async def _deliver(http: httpx.AsyncClient, cfg: WhatsAppConfig, owner: str, text: str) -> bool:
     try:
         result = await send_ops_alert(http, cfg, owner, text)
     except WhatsAppSendError:
@@ -88,9 +86,7 @@ async def _process_rule(
     return 0
 
 
-async def _process_rejected(
-    c: Container, cfg: WhatsAppConfig, owner: str, now: datetime
-) -> int:
+async def _process_rejected(c: Container, cfg: WhatsAppConfig, owner: str, now: datetime) -> int:
     """Immediate alert for Meta-rejected (non-retryable) messages, including async rejections that
     the delivery-status webhook stamps (delivery_status='failed' with the send row's state
     unchanged).
@@ -142,11 +138,15 @@ async def run_health_check(c: Container) -> dict[str, Any]:
         try:
             sent += await _process_rule(c, cfg, owner, result, now)
         except Exception as exc:  # noqa: BLE001 - one rule's failure must not block the others
-            logger.warning("health rule processing failed: rule=%s type=%s",
-                           result.key, type(exc).__name__)
+            logger.warning(
+                "health rule processing failed: rule=%s type=%s", result.key, type(exc).__name__
+            )
     try:
         sent += await _process_rejected(c, cfg, owner, now)
     except Exception as exc:  # noqa: BLE001 - the rejected rule must not block the others either
-        logger.warning("health rule processing failed: rule=%s type=%s",
-                       RULE_OUTBOUND_REJECTED, type(exc).__name__)
+        logger.warning(
+            "health rule processing failed: rule=%s type=%s",
+            RULE_OUTBOUND_REJECTED,
+            type(exc).__name__,
+        )
     return {**summary, "alerting": "enabled", "messages_sent": sent}

@@ -17,16 +17,24 @@ _CEILING = 24 * 60  # 24h, matching the reminder job's ceiling
 
 def _mapping(gid: str, phone: str = "+911111111111") -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A B", email="a@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A B",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
 def _draft(gid: str, phone: str = "+911111111111") -> OutboundDraft:
     return OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json='{"template": "order_confirmation_cod"}',
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json='{"template": "order_confirmation_cod"}',
     )
 
 
@@ -59,8 +67,7 @@ async def test_recent_template_sent_not_returned() -> None:
     await store.set_mapping_status(gid, "template_sent")
     _age_updated(store, gid, minutes=30)  # newer than the threshold -> not stale
     assert (
-        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING)
-        == []
+        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING) == []
     )
 
 
@@ -73,8 +80,7 @@ async def test_window_anchors_on_template_sent_time_not_created_at() -> None:
     store._mapping_created_at[gid] = datetime.now(UTC) - timedelta(minutes=600)  # ingested 10h ago
     await store.set_mapping_status(gid, "template_sent")  # sent just now -> updated_at = now
     assert (
-        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING)
-        == []
+        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING) == []
     )
 
 
@@ -107,8 +113,7 @@ async def test_tapped_mapping_excluded_even_when_old() -> None:
         await store.set_mapping_status(gid, status)
         _age_updated(store, gid, minutes=120)
     assert (
-        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING)
-        == []
+        await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING) == []
     )
 
 
@@ -141,8 +146,10 @@ async def test_find_outbound_by_dedupe_keys_batches_lookup() -> None:
 async def test_enqueue_outbound_is_idempotent_on_dedupe_key() -> None:
     store = InMemoryIngestStore()
     reminder = OutboundDraft(
-        dedupe_key="order_reminder:gid://shopify/Order/6", kind="order_confirmation",
-        phone_e164="+911111111111", payload_json="{}",
+        dedupe_key="order_reminder:gid://shopify/Order/6",
+        kind="order_confirmation",
+        phone_e164="+911111111111",
+        payload_json="{}",
     )
     first_id = await store.enqueue_outbound(reminder)
     assert isinstance(first_id, int)

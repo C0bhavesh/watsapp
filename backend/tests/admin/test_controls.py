@@ -35,8 +35,11 @@ def test_proactive_controls_default_off_and_validate(client: TestClient) -> None
     assert client.put("/admin/controls", json=body).status_code == 200
     saved = client.get("/admin/controls").json()
     assert (saved["proactive_shipping"], saved["delayed_transit_days"]) == ("on", 4)
-    for bad in ({"proactive_shipping": "yes"}, {"delayed_transit_days": 1},
-                {"delayed_transit_days": 11}):
+    for bad in (
+        {"proactive_shipping": "yes"},
+        {"delayed_transit_days": 1},
+        {"delayed_transit_days": 11},
+    ):
         assert client.put("/admin/controls", json={**base, **bad}).status_code == 422
 
 
@@ -58,9 +61,7 @@ def test_retention_days_roundtrip_and_validation(client: TestClient) -> None:
     assert client.get("/admin/controls").json()["retention_days"] == 365
     # Negative or absurd values are rejected.
     assert client.put("/admin/controls", json={**base, "retention_days": -1}).status_code == 422
-    assert (
-        client.put("/admin/controls", json={**base, "retention_days": 40000}).status_code == 422
-    )
+    assert client.put("/admin/controls", json={**base, "retention_days": 40000}).status_code == 422
 
 
 def test_put_roundtrip(client: TestClient) -> None:
@@ -100,8 +101,7 @@ def test_put_rejects_bad_values(client: TestClient) -> None:
         == 422
     )
     assert (
-        client.put("/admin/controls", json={**base, "reveal_fields": ["phone"]}).status_code
-        == 422
+        client.put("/admin/controls", json={**base, "reveal_fields": ["phone"]}).status_code == 422
     )
     assert (
         client.put(

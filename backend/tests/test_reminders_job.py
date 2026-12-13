@@ -22,10 +22,14 @@ def _payload(gid: str) -> dict[str, object]:
     # shopify_webhook now writes). The reminder replays payload_json verbatim, so its buttons carry
     # the same gid -- exactly as production does.
     return {
-        "template": "cod_confirmation", "language": "en",
+        "template": "cod_confirmation",
+        "language": "en",
         "body_params": {
-            "customer_name": "Suman", "order_id": "tavas3733",
-            "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+            "customer_name": "Suman",
+            "order_id": "tavas3733",
+            "product_name": "Blue Kurti",
+            "product_color": "Blue",
+            "product_size": "M",
             "product_amount": "949",
         },
         "image_url": "https://cdn.shopify.com/s/files/1/x.jpg",
@@ -52,13 +56,21 @@ async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
 async def _seed_template_sent(gid: str, age_minutes: int, status: str = "template_sent") -> None:
     c = get_container()
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavas3733", order_number_int=3733, phone_e164=PHONE,
-        customer_name="Suman", email=None, language="hi",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas3733",
+        order_number_int=3733,
+        phone_e164=PHONE,
+        customer_name="Suman",
+        email=None,
+        language="hi",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=PHONE, payload_json=json.dumps(_payload(gid)),
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=PHONE,
+        payload_json=json.dumps(_payload(gid)),
     )
     await c.ingest.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
     await c.ingest.set_mapping_status(gid, status)
@@ -73,13 +85,26 @@ class FakeSender:
         self._result = result
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
         self.calls.append(
-            {"to": to, "template": template_name, "language": language,
-             "body_params": dict(body_params), "button_payloads": list(button_payloads),
-             "header_image_url": header_image_url}
+            {
+                "to": to,
+                "template": template_name,
+                "language": language,
+                "body_params": dict(body_params),
+                "button_payloads": list(button_payloads),
+                "header_image_url": header_image_url,
+            }
         )
         return self._result
 
@@ -162,8 +187,7 @@ async def test_sweep_twice_queues_exactly_one_reminder_row() -> None:
     # dedupe_key makes the second enqueue a no-op: swept 1, queued 0.
     assert second == {"swept": 1, "queued": 0}
     rows = [
-        v for v in await c.ingest.recent_outbound(20)
-        if v.dedupe_key == f"order_reminder:{gid}"
+        v for v in await c.ingest.recent_outbound(20) if v.dedupe_key == f"order_reminder:{gid}"
     ]
     assert len(rows) == 1
 
@@ -196,8 +220,11 @@ async def test_queued_reminder_flows_through_existing_drain(
     assert last["to"] == PHONE
     assert last["template"] == "cod_confirmation"
     assert last["body_params"] == {
-        "customer_name": "Suman", "order_id": "tavas3733",
-        "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+        "customer_name": "Suman",
+        "order_id": "tavas3733",
+        "product_name": "Blue Kurti",
+        "product_color": "Blue",
+        "product_size": "M",
         "product_amount": "949",
     }
     assert last["header_image_url"] == "https://cdn.shopify.com/s/files/1/x.jpg"

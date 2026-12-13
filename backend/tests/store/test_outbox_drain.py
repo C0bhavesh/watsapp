@@ -6,16 +6,24 @@ from app.store.memory import InMemoryIngestStore
 
 def _mapping(gid: str, phone: str = "+911111111111") -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A B", email="a@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A B",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
 def _draft(gid: str, phone: str = "+911111111111") -> OutboundDraft:
     return OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
 
 

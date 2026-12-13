@@ -66,9 +66,7 @@ async def test_vertex_model_missing_creds_raises_auth(monkeypatch: pytest.Monkey
     provider = LiteLLMProvider(vertex=None)
 
     with pytest.raises(ProviderError) as exc_info:
-        await provider.complete(
-            "vertex_ai/gemini-3.5-flash", [Message("user", "ping")], "", 15.0
-        )
+        await provider.complete("vertex_ai/gemini-3.5-flash", [Message("user", "ping")], "", 15.0)
 
     assert exc_info.value.kind is ProviderErrorKind.AUTH
     assert fake.captured is None  # never reached litellm
@@ -104,9 +102,7 @@ async def test_vertex_error_never_surfaces_service_account_json(
     provider = LiteLLMProvider(vertex=vertex)
 
     with pytest.raises(ProviderError) as exc_info:
-        await provider.complete(
-            "vertex_ai/gemini-3.5-flash", [Message("user", "ping")], "", 15.0
-        )
+        await provider.complete("vertex_ai/gemini-3.5-flash", [Message("user", "ping")], "", 15.0)
 
     message = str(exc_info.value)
     assert message == "Vertex AI request failed"  # fixed safe message, kind preserved
@@ -122,9 +118,7 @@ async def test_api_key_model_injects_api_key_not_vertex(monkeypatch: pytest.Monk
     monkeypatch.setitem(sys.modules, "litellm", fake)
     provider = LiteLLMProvider()  # no vertex config
 
-    await provider.complete(
-        "gemini/gemini-flash-latest", [Message("user", "ping")], "KEY123", 15.0
-    )
+    await provider.complete("gemini/gemini-flash-latest", [Message("user", "ping")], "KEY123", 15.0)
 
     kw = fake.captured
     assert kw is not None

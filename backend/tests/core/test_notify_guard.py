@@ -14,9 +14,9 @@ OFD, DLY = "fulfillment_out_for_delivery", "fulfillment_delayed_in_transit"
 OC = "order_confirmation"
 
 
-def _st(status: str | None = None, conf: str | None = None, cancelled: bool = False) -> (
-    FulfillmentNotifyState
-):
+def _st(
+    status: str | None = None, conf: str | None = None, cancelled: bool = False
+) -> FulfillmentNotifyState:
     return FulfillmentNotifyState("gid://shopify/Order/1", cancelled, status, conf)
 
 

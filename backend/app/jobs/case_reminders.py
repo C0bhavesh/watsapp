@@ -34,8 +34,9 @@ async def _release_all(c: Container, case_id: int, claimed: list[NotifyKind]) ->
         try:
             await c.cases.release_notification(case_id, kind)
         except Exception as exc:  # noqa: BLE001 - one failed release must not strand the others
-            logger.warning("case reminder release failed: case=%s type=%s",
-                           case_id, type(exc).__name__)
+            logger.warning(
+                "case reminder release failed: case=%s type=%s", case_id, type(exc).__name__
+            )
 
 
 async def _remind(

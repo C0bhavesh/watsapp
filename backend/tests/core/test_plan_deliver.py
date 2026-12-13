@@ -112,8 +112,15 @@ async def test_deliver_persists_marks_and_sends_the_planned_reply(h: Harness) ->
     cid, batch = await _stored_batch(h, "where is my order")
     plan = conv._ReplyPlan("Your order is on the way")
     result = await conv._deliver(
-        h.c, event("where is my order", "wamid.a"), AdminControls(send_mode="live"),
-        await _wa_cfg(h), PHONE, cid, batch, datetime.now(UTC), plan,
+        h.c,
+        event("where is my order", "wamid.a"),
+        AdminControls(send_mode="live"),
+        await _wa_cfg(h),
+        PHONE,
+        cid,
+        batch,
+        datetime.now(UTC),
+        plan,
     )
     assert result is True
     assert h.sent == ["Your order is on the way"]
@@ -126,8 +133,15 @@ async def test_deliver_in_shadow_mode_persists_the_draft_but_sends_nothing(h: Ha
     cid, batch = await _stored_batch(h, "where is my order")
     plan = conv._ReplyPlan("Shadow draft")
     result = await conv._deliver(
-        h.c, event("where is my order", "wamid.a"), AdminControls(send_mode="shadow"),
-        await _wa_cfg(h), PHONE, cid, batch, datetime.now(UTC), plan,
+        h.c,
+        event("where is my order", "wamid.a"),
+        AdminControls(send_mode="shadow"),
+        await _wa_cfg(h),
+        PHONE,
+        cid,
+        batch,
+        datetime.now(UTC),
+        plan,
     )
     assert result is True
     assert h.sent == []
@@ -143,8 +157,15 @@ async def test_deliver_with_a_quiet_decision_returns_true_without_sending(h: Har
     case, _opened = await h.c.cases.open_case(cid, PHONE, "courier", "normal", datetime.now(UTC))
     plan = conv._ReplyPlan("ignored", ComplaintDecision("quiet", None, "courier", "normal"), case)
     result = await conv._deliver(
-        h.c, event("still waiting", "wamid.q"), AdminControls(send_mode="live"),
-        await _wa_cfg(h), PHONE, cid, batch, datetime.now(UTC), plan,
+        h.c,
+        event("still waiting", "wamid.q"),
+        AdminControls(send_mode="live"),
+        await _wa_cfg(h),
+        PHONE,
+        cid,
+        batch,
+        datetime.now(UTC),
+        plan,
     )
     assert result is True
     assert h.sent == []

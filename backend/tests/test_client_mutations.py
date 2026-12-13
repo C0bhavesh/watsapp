@@ -26,9 +26,9 @@ async def test_add_tags_sends_gid_and_tags(settings, master_key) -> None:
 
 async def test_add_tags_user_errors_raise(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"tagsAdd": {"userErrors": [
-            {"message": "Order does not exist"}
-        ]}}})
+        return httpx.Response(
+            200, json={"data": {"tagsAdd": {"userErrors": [{"message": "Order does not exist"}]}}}
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -41,9 +41,17 @@ async def test_cancel_order_returns_job_and_reads_typed_errors(settings, master_
 
     def gql(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
-        return httpx.Response(200, json={"data": {"orderCancel": {
-            "job": {"id": "gid://shopify/Job/9"}, "orderCancelUserErrors": [],
-        }}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "orderCancel": {
+                        "job": {"id": "gid://shopify/Job/9"},
+                        "orderCancelUserErrors": [],
+                    }
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -55,10 +63,17 @@ async def test_cancel_order_returns_job_and_reads_typed_errors(settings, master_
 
 async def test_cancel_order_user_errors_raise(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"orderCancel": {
-            "job": None,
-            "orderCancelUserErrors": [{"message": "Order already cancelled"}],
-        }}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "orderCancel": {
+                        "job": None,
+                        "orderCancelUserErrors": [{"message": "Order already cancelled"}],
+                    }
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)

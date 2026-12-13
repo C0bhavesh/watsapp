@@ -38,7 +38,7 @@ def test_parse_full_payload() -> None:
     assert order.gid == "gid://shopify/Order/12187547894128"
     assert order.name == "tavas3733"
     assert order.order_number == 3733
-    assert order.phone_e164 == "+919664290413"     # shipping fallback, normalized
+    assert order.phone_e164 == "+919664290413"  # shipping fallback, normalized
     assert order.customer_name == "Suman Bayala"
     assert order.is_cod()
     assert order.created_at is not None and order.created_at.tzinfo is not None
@@ -51,8 +51,10 @@ def test_is_cod_by_gateway_trusts_only_the_gateway_not_the_tag() -> None:
     # template/button choice -- must ignore the app-writable tag.
     tag_only = parse_order_created(
         {
-            "admin_graphql_api_id": "gid://shopify/Order/9", "name": "tavas9",
-            "tags": "cod", "payment_gateway_names": ["Razorpay"],
+            "admin_graphql_api_id": "gid://shopify/Order/9",
+            "name": "tavas9",
+            "tags": "cod",
+            "payment_gateway_names": ["Razorpay"],
         }
     )
     assert tag_only is not None
@@ -60,8 +62,10 @@ def test_is_cod_by_gateway_trusts_only_the_gateway_not_the_tag() -> None:
     assert tag_only.is_cod_by_gateway() is False
     gateway_cod = parse_order_created(
         {
-            "admin_graphql_api_id": "gid://shopify/Order/10", "name": "tavas10",
-            "tags": "", "payment_gateway_names": ["Cash on Delivery (COD)"],
+            "admin_graphql_api_id": "gid://shopify/Order/10",
+            "name": "tavas10",
+            "tags": "",
+            "payment_gateway_names": ["Cash on Delivery (COD)"],
         }
     )
     assert gateway_cod is not None
@@ -358,10 +362,12 @@ def make_order(created_delta_hours: float, cod: bool) -> IncomingOrder:
     parsed = parse_order_created(PAYLOAD)
     assert parsed is not None
     return IncomingOrder(
-        **{**parsed.__dict__,
-           "created_at": datetime.now(UTC) - timedelta(hours=created_delta_hours),
-           "gateways": ("Cash on Delivery (COD)",) if cod else ("Razorpay",),
-           "tags": () if not cod else parsed.tags}
+        **{
+            **parsed.__dict__,
+            "created_at": datetime.now(UTC) - timedelta(hours=created_delta_hours),
+            "gateways": ("Cash on Delivery (COD)",) if cod else ("Razorpay",),
+            "tags": () if not cod else parsed.tags,
+        }
     )
 
 
@@ -390,19 +396,38 @@ ORDER_WEBHOOK_PAYLOAD = {
     "total_price": "949.00",
     "currency": "INR",
     "shipping_address": {
-        "phone": "+919664290413", "address1": "12 MG Road", "address2": None,
-        "city": "Bengaluru", "province": "Karnataka", "zip": "560001", "country": "India",
+        "phone": "+919664290413",
+        "address1": "12 MG Road",
+        "address2": None,
+        "city": "Bengaluru",
+        "province": "Karnataka",
+        "zip": "560001",
+        "country": "India",
     },
     "billing_address": {"phone": None},
     "customer": {
-        "id": 987654321, "admin_graphql_api_id": "gid://shopify/Customer/987654321",
-        "first_name": "Suman", "last_name": "Bayala", "email": "c@example.com", "phone": None,
+        "id": 987654321,
+        "admin_graphql_api_id": "gid://shopify/Customer/987654321",
+        "first_name": "Suman",
+        "last_name": "Bayala",
+        "email": "c@example.com",
+        "phone": None,
     },
     "line_items": [
-        {"title": "Blue Chikankari Kurti", "sku": "KUR-BLU-M", "quantity": 1,
-         "variant_title": "Blue / M", "price": "999.00"},
-        {"title": "Cotton Dupatta", "sku": None, "quantity": 2,
-         "variant_title": None, "price": "150.00"},
+        {
+            "title": "Blue Chikankari Kurti",
+            "sku": "KUR-BLU-M",
+            "quantity": 1,
+            "variant_title": "Blue / M",
+            "price": "999.00",
+        },
+        {
+            "title": "Cotton Dupatta",
+            "sku": None,
+            "quantity": 2,
+            "variant_title": None,
+            "price": "150.00",
+        },
     ],
 }
 
@@ -482,8 +507,12 @@ CUSTOMER_UPDATE_PAYLOAD = {
     "email": "c@example.com",
     "phone": "+919999999999",
     "default_address": {
-        "address1": "12 MG Road", "address2": "Flat 4B", "city": "Bengaluru",
-        "province": "Karnataka", "zip": "560001", "country": "India",
+        "address1": "12 MG Road",
+        "address2": "Flat 4B",
+        "city": "Bengaluru",
+        "province": "Karnataka",
+        "zip": "560001",
+        "country": "India",
     },
 }
 
@@ -540,8 +569,9 @@ def test_order_from_webhook_payload_clips_oversized_fields() -> None:
         "email": long,
         "tags": long,
         "total_price": long,
-        "line_items": [{"title": long, "sku": long, "quantity": 1, "variant_title": long,
-                        "price": long}],
+        "line_items": [
+            {"title": long, "sku": long, "quantity": 1, "variant_title": long, "price": long}
+        ],
         "customer": {**ORDER_WEBHOOK_PAYLOAD["customer"], "first_name": long},  # type: ignore[dict-item]
         "shipping_address": {**ORDER_WEBHOOK_PAYLOAD["shipping_address"], "city": long},  # type: ignore[dict-item]
     }
@@ -564,8 +594,12 @@ def test_order_from_webhook_payload_clips_oversized_fields() -> None:
 def test_customer_from_webhook_payload_clips_oversized_fields() -> None:
     long = "y" * 5000
     cust = customer_from_webhook_payload(
-        {**CUSTOMER_UPDATE_PAYLOAD, "first_name": long, "email": long,
-         "default_address": {"address1": long, "city": long}}
+        {
+            **CUSTOMER_UPDATE_PAYLOAD,
+            "first_name": long,
+            "email": long,
+            "default_address": {"address1": long, "city": long},
+        }
     )
     assert cust is not None
     assert cust.first_name is not None and len(cust.first_name) == MAX_FIELD_LEN
@@ -576,16 +610,35 @@ def test_customer_from_webhook_payload_clips_oversized_fields() -> None:
 
 def _bare_order(gid: str = "gid://shopify/Order/1", customer: Customer | None = None) -> Order:
     return Order(
-        gid=gid, name="tavas1", email=None, phone="+919664290413", shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None, cancelled_at=None,
-        tags=(), payment_gateway_names=(), total=None, customer_locale=None, customer=customer,
+        gid=gid,
+        name="tavas1",
+        email=None,
+        phone="+919664290413",
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
+        customer=customer,
     )
 
 
 def test_customer_display_name_from_first_and_last() -> None:
     customer = Customer(
-        gid="gid://shopify/Customer/1", first_name="Suman", last_name="B", email=None, phone=None,
-        address_line1=None, address_line2=None, city=None, state=None, postal_code=None,
+        gid="gid://shopify/Customer/1",
+        first_name="Suman",
+        last_name="B",
+        email=None,
+        phone=None,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        state=None,
+        postal_code=None,
         country=None,
     )
     assert customer_display_name(_bare_order(customer=customer)) == "Suman B"
@@ -597,8 +650,16 @@ def test_customer_display_name_placeholder_when_no_customer() -> None:
 
 def test_customer_display_name_placeholder_when_names_blank() -> None:
     customer = Customer(
-        gid="gid://shopify/Customer/1", first_name=None, last_name=None, email=None, phone=None,
-        address_line1=None, address_line2=None, city=None, state=None, postal_code=None,
+        gid="gid://shopify/Customer/1",
+        first_name=None,
+        last_name=None,
+        email=None,
+        phone=None,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        state=None,
+        postal_code=None,
         country=None,
     )
     assert customer_display_name(_bare_order(customer=customer)) == EMPTY_PARAM_PLACEHOLDER

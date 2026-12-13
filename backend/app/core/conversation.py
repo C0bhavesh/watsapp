@@ -142,6 +142,7 @@ def _take_menu_choice() -> MenuChoice | None:
         _menu_choice.set(None)
     return choice
 
+
 # A turn that completes but takes longer than this is recorded as a slow_turn health event.
 # 30 s, not 20: the 3-8 s burst debounce is part of every leader's turn, so a healthy leader
 # already spends most of that before the LLM starts.
@@ -284,9 +285,7 @@ def _will_send(controls: AdminControls, phone: str | None) -> bool:
     )
 
 
-async def _run_turn(
-    c: Container, event: InboundText, siblings: Sequence[InboundText] = ()
-) -> None:
+async def _run_turn(c: Container, event: InboundText, siblings: Sequence[InboundText] = ()) -> None:
     siblings = siblings[:MAX_SIBLINGS]
     async with timed("load_controls"):
         controls = await load_controls(c.config)
@@ -318,7 +317,8 @@ async def _run_turn(
         for sibling in siblings:
             inbound_ids.append(
                 await c.conversations.append_inbound(
-                    conversation_id, _stored_text(sibling),
+                    conversation_id,
+                    _stored_text(sibling),
                     inbound_created_at(sibling.timestamp, now),
                 )
             )
@@ -340,7 +340,8 @@ async def _run_turn(
         )
         logger.info(
             "inbound message stored but not answered: conversation %s is paused until %s",
-            conversation_id, paused_until,
+            conversation_id,
+            paused_until,
         )
         return
 
@@ -419,7 +420,8 @@ async def _run_turn(
     if answered_rounds == 0:
         logger.info(
             "inbound message %s left to the active turn of conversation %s",
-            inbound_id, conversation_id,
+            inbound_id,
+            conversation_id,
         )
 
 
@@ -472,7 +474,9 @@ async def _answer_batch(
         await c.conversations.mark_answered(batch.ids)
         logger.info(
             "batch of %d message(s) stored but not answered: conversation %s is paused until %s",
-            len(batch.ids), conversation_id, paused_until,
+            len(batch.ids),
+            conversation_id,
+            paused_until,
         )
         return False
 
@@ -509,9 +513,7 @@ async def _answer_batch(
         return await _mark_silently(c, conversation_id, batch, "lone emoji not answered")
 
     if is_pure_acknowledgement(batch.text, last_assistant):
-        return await _mark_silently(
-            c, conversation_id, batch, "pure acknowledgement not answered"
-        )
+        return await _mark_silently(c, conversation_id, batch, "pure acknowledgement not answered")
 
     # An open support case changes two things below: the agent prompt (answer facts, leave the
     # complaint to the human) and the ack rule for a complaint message (decide_complaint).
@@ -565,8 +567,13 @@ async def _answer_batch(
         resilient = ResilientProvider(provider, controls.llm_backup_model or None)
         try:
             agent = await _agent_reply(
-                c, batch_event, history, phone, is_vip,
-                (resilient, model, api_key, extra_params), controls,
+                c,
+                batch_event,
+                history,
+                phone,
+                is_vip,
+                (resilient, model, api_key, extra_params),
+                controls,
                 case_open=existing_case is not None,
                 forced_intent=_MENU_INTENTS.get(menu_choice) if menu_choice else None,
             )
@@ -633,7 +640,11 @@ async def _answer_batch(
     # (owner 2026-12-12); only meaningful when the ack actually replaces the reply text.
     pre_ack_text = handoff_pre_ack if ack_replaces else None
     plan = _ReplyPlan(
-        reply_text, decision, existing_case, send_menu=send_menu, buttons=plan_buttons,
+        reply_text,
+        decision,
+        existing_case,
+        send_menu=send_menu,
+        buttons=plan_buttons,
         pre_ack_text=pre_ack_text,
     )
     if (
@@ -658,7 +669,8 @@ async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what:
     except Exception as exc:
         logger.warning(
             "silent batch not marked answered: conversation=%s type=%s",
-            conversation_id, type(exc).__name__,
+            conversation_id,
+            type(exc).__name__,
         )
         await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
         raise _BatchMarkFailedError from exc
@@ -687,7 +699,14 @@ async def _answer_negative_emoji(
     if fresh is None:
         return False
     return await _deliver(
-        c, event, fresh, wa_cfg, phone, conversation_id, batch, now,
+        c,
+        event,
+        fresh,
+        wa_cfg,
+        phone,
+        conversation_id,
+        batch,
+        now,
         _ReplyPlan(copy_for("emoji_sorry", fresh.default_language)),
     )
 
@@ -704,7 +723,8 @@ async def _reload_controls(
     if controls.send_mode == "off":
         logger.info(
             "send mode switched off mid-turn, batch left unanswered: conversation=%s messages=%d",
-            conversation_id, len(batch.ids),
+            conversation_id,
+            len(batch.ids),
         )
         return None
     return controls
@@ -741,7 +761,8 @@ async def _deliver(
         except Exception as exc:
             logger.warning(
                 "quiet batch not marked answered: conversation=%s type=%s",
-                conversation_id, type(exc).__name__,
+                conversation_id,
+                type(exc).__name__,
             )
             await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
             raise _BatchMarkFailedError from exc
@@ -766,15 +787,15 @@ async def _deliver(
                 pre_ack_message_id = await persist_turn(
                     c.conversations, conversation_id, plan.pre_ack_text
                 )
-            assistant_message_id = await persist_turn(
-                c.conversations, conversation_id, reply_text
-            )
+            assistant_message_id = await persist_turn(c.conversations, conversation_id, reply_text)
             await c.conversations.mark_answered(batch.ids)
     except Exception as exc:
         logger.warning(
             "batch not marked answered, leaving it for the next turn: conversation=%s "
             "messages=%d type=%s",
-            conversation_id, len(batch.ids), type(exc).__name__,
+            conversation_id,
+            len(batch.ids),
+            type(exc).__name__,
         )
         await record_event(c, KIND_TURN_FALLBACK, "batch_mark_failed")
         raise _BatchMarkFailedError from exc
@@ -834,21 +855,22 @@ async def _deliver(
         if plan.send_menu:
             menu = menu_message(controls.default_language)
             result = await send_list(
-                c.http, wa_cfg, event.wa_id, menu.body, menu.button, menu.section_title,
+                c.http,
+                wa_cfg,
+                event.wa_id,
+                menu.body,
+                menu.button,
+                menu.section_title,
                 menu.rows,
             )
         elif plan.buttons:
-            result = await send_buttons(
-                c.http, wa_cfg, event.wa_id, reply_text, list(plan.buttons)
-            )
+            result = await send_buttons(c.http, wa_cfg, event.wa_id, reply_text, list(plan.buttons))
         else:
             result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
     if not result.ok:
         # SendResult.error is already secret-redacted by whatsapp_sender._safe_error, so it is
         # safe to log directly.
-        logger.warning(
-            "whatsapp send failed: status=%s error=%s", result.status_code, result.error
-        )
+        logger.warning("whatsapp send failed: status=%s error=%s", result.status_code, result.error)
         # The batch is already marked answered, so there is no retry; surface it for health.
         await record_event(c, KIND_TURN_FALLBACK, "send_failed")
     elif result.wamid:
@@ -887,7 +909,8 @@ async def _open_case_or_none(c: Container, conversation_id: int) -> SupportCase 
     except Exception as exc:
         logger.warning(
             "open-case lookup failed for conversation %s: type=%s",
-            conversation_id, type(exc).__name__,
+            conversation_id,
+            type(exc).__name__,
         )
         return None
 
@@ -917,7 +940,8 @@ async def _record_complaint(
     except Exception as exc:
         logger.warning(
             "recording complaint failed: conversation=%s type=%s",
-            conversation_id, type(exc).__name__,
+            conversation_id,
+            type(exc).__name__,
         )
         await record_event(c, KIND_TURN_FALLBACK, "case_record_failed")
         return None
@@ -939,7 +963,8 @@ async def _collecting_intake_or_none(c: Container, conversation_id: int) -> Comp
     except Exception as exc:
         logger.warning(
             "intake lookup failed for conversation %s: type=%s",
-            conversation_id, type(exc).__name__,
+            conversation_id,
+            type(exc).__name__,
         )
         return None
 
@@ -976,8 +1001,14 @@ async def _intake_facts(
         try:
             async with timed("intake_facts"):
                 raw = await extract_intake_facts(
-                    provider, model, api_key, extra_params, text=text, kind=intake.kind,
-                    pending=missing_items(intake), order_names=names,
+                    provider,
+                    model,
+                    api_key,
+                    extra_params,
+                    text=text,
+                    kind=intake.kind,
+                    pending=missing_items(intake),
+                    order_names=names,
                 )
         except Exception as exc:
             logger.warning(
@@ -1023,7 +1054,8 @@ async def _recent_media_counts(
         logger.warning("recent photo lookup failed: type=%s", type(exc).__name__)
     try:
         videos = sum(
-            1 for m in await c.media.list_for_conversation(conversation_id)
+            1
+            for m in await c.media.list_for_conversation(conversation_id)
             if m.kind == "video" and m.created_at >= since
         )
     except Exception as exc:
@@ -1049,8 +1081,13 @@ async def _start_intake(
     phone_e164 = phone or event.wa_id
     try:
         intake, created = await c.intakes.start(
-            conversation_id, phone_e164, kind, len(owned) > 1,
-            single.gid if single else None, single.name if single else None, now,
+            conversation_id,
+            phone_e164,
+            kind,
+            len(owned) > 1,
+            single.gid if single else None,
+            single.name if single else None,
+            now,
         )
     except Exception as exc:
         logger.warning(
@@ -1074,8 +1111,15 @@ async def _start_intake(
             facts, photos=max(facts.photos, recent_photos), videos=max(facts.videos, recent_videos)
         )
         return await _intake_plan(
-            c, controls, conversation_id, intake, facts, owned, now,
-            first_turn=True, will_send=True,
+            c,
+            controls,
+            conversation_id,
+            intake,
+            facts,
+            owned,
+            now,
+            first_turn=True,
+            will_send=True,
         )
     except Exception as exc:
         logger.warning(
@@ -1150,9 +1194,7 @@ async def _abandon_intake(c: Container, intake_id: int) -> None:
     try:
         await c.intakes.abandon(intake_id)
     except Exception as exc:
-        logger.warning(
-            "intake not abandoned: intake=%s type=%s", intake_id, type(exc).__name__
-        )
+        logger.warning("intake not abandoned: intake=%s type=%s", intake_id, type(exc).__name__)
 
 
 async def _link_intake(c: Container, intake_id: int, case_id: int) -> None:
@@ -1172,13 +1214,19 @@ async def _record_video(
     intake = await _collecting_intake_or_none(c, conversation_id)
     try:
         await c.media.record(
-            conversation_id, phone_e164, intake.id if intake else None, "video",
-            media.media_id, media.mime_type, now,
+            conversation_id,
+            phone_e164,
+            intake.id if intake else None,
+            "video",
+            media.media_id,
+            media.mime_type,
+            now,
         )
     except Exception as exc:
         logger.warning(
             "video receipt not recorded: conversation=%s type=%s",
-            conversation_id, type(exc).__name__,
+            conversation_id,
+            type(exc).__name__,
         )
 
 
@@ -1201,14 +1249,24 @@ async def _continue_intake(
     if fresh is None:
         return False
     plan = await _intake_plan(
-        c, fresh, conversation_id, intake, facts, owned, now,
-        first_turn=False, will_send=_will_send(fresh, phone),
+        c,
+        fresh,
+        conversation_id,
+        intake,
+        facts,
+        owned,
+        now,
+        first_turn=False,
+        will_send=_will_send(fresh, phone),
     )
     return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
 async def alert_owner(
-    c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase,
+    c: Container,
+    wa_cfg: WhatsAppConfig,
+    owner_number: str,
+    case: SupportCase,
     text: str | None = None,
 ) -> None:
     """Page the store owner that a new support case is waiting for a human.
@@ -1310,7 +1368,8 @@ async def _recover_order_by_name(
             logger.warning(
                 "order-number candidate is %d digits, one more than ORDER_NUMBER_DIGIT_LENGTH "
                 "(%d) -- the store's order numbers may have grown past the configured length",
-                len(digits), ORDER_NUMBER_DIGIT_LENGTH,
+                len(digits),
+                ORDER_NUMBER_DIGIT_LENGTH,
             )
         return [], (
             f"The customer mentioned a number that doesn't match our order ID format (ours "
@@ -1358,7 +1417,11 @@ async def _agent_reply(
     else:
         async with timed("classify_intent"):
             intent = await classify_intent(
-                provider, model, api_key, event.text, history=history,
+                provider,
+                model,
+                api_key,
+                event.text,
+                history=history,
                 extra_params=extra_params,
             )
     # Classify FIRST, then resolve: resolve_by_phone re-fetches every mapped order live from
@@ -1471,12 +1534,18 @@ async def _agent_reply(
         if controls.size_change == "on":
             async with timed("size_change_offer"):
                 outcome = await evaluate_size_change(
-                    c.shopify, c.ingest, event.wa_id, agent_reply.size_change,
+                    c.shopify,
+                    c.ingest,
+                    event.wa_id,
+                    agent_reply.size_change,
                     controls.default_language,
                 )
             agent_reply = replace(
-                agent_reply, text=outcome.text, handoff=outcome.handoff,
-                buttons=outcome.buttons, size_change=None,
+                agent_reply,
+                text=outcome.text,
+                handoff=outcome.handoff,
+                buttons=outcome.buttons,
+                size_change=None,
                 # When the offer hands over, keep the specific reason as a leading message: _deliver
                 # sends it first, then the case_opened ack as a second message (owner 2026-12-12).
                 handoff_pre_ack=outcome.text if outcome.handoff else None,

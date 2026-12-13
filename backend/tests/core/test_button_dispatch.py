@@ -38,10 +38,19 @@ def _order(
     payment_gateway_names: tuple[str, ...] = ("Cash on Delivery",),
 ) -> Order:
     return Order(
-        gid=gid, name="tavas1", email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=fulfillment_status,
-        cancelled_at=cancelled_at, tags=tags, payment_gateway_names=payment_gateway_names,
-        total=None, customer_locale=locale,
+        gid=gid,
+        name="tavas1",
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=fulfillment_status,
+        cancelled_at=cancelled_at,
+        tags=tags,
+        payment_gateway_names=payment_gateway_names,
+        total=None,
+        customer_locale=locale,
     )
 
 
@@ -155,18 +164,27 @@ async def _container(
 
 def _button(payload: str, wa_id: str = OWNER, mid: str = "m1") -> InboundButton:
     return InboundButton(
-        message_id=mid, wa_id=wa_id, payload=payload, button_text="",
-        context_message_id=None, timestamp="",
+        message_id=mid,
+        wa_id=wa_id,
+        payload=payload,
+        button_text="",
+        context_message_id=None,
+        timestamp="",
     )
 
 
 def _interactive(button_id: str, wa_id: str = OWNER, mid: str = "m1") -> InboundInteractive:
     return InboundInteractive(
-        message_id=mid, wa_id=wa_id, button_id=button_id, button_title="", timestamp="",
+        message_id=mid,
+        wa_id=wa_id,
+        button_id=button_id,
+        button_title="",
+        timestamp="",
     )
 
 
 # --- ownership / refusal (no mutation, no leak) ---
+
 
 async def test_non_owner_refused_no_mutation_no_leak(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order(phone="+911111111111"))  # belongs to a different number
@@ -215,6 +233,7 @@ async def test_unknown_gid_refused(master_key: str, sends: Sends) -> None:
 
 # --- kill switch (ADR-002): shadow / allowlist gate a tap the same way the drain gates a push ---
 
+
 async def test_shadow_mode_confirm_suppressed_no_mutation_no_send(
     master_key: str, sends: Sends
 ) -> None:
@@ -239,13 +258,9 @@ async def test_shadow_mode_cancel_confirm_suppressed_no_cancel_no_send(
     assert sends.texts == [] and sends.buttons == []
 
 
-async def test_allowlist_miss_suppressed_no_mutation_no_send(
-    master_key: str, sends: Sends
-) -> None:
+async def test_allowlist_miss_suppressed_no_mutation_no_send(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order())
-    c = await _container(
-        master_key, shopify, send_mode="allowlist", allowlist=["+911111111111"]
-    )
+    c = await _container(master_key, shopify, send_mode="allowlist", allowlist=["+911111111111"])
     await dispatch_button(c, _button(f"order:confirm:{GID}"))
     assert shopify.add_tags_calls == []
     assert shopify.get_calls == []
@@ -263,6 +278,7 @@ async def test_allowlist_hit_full_confirm_behavior(master_key: str, sends: Sends
 
 
 # --- confirm ---
+
 
 async def test_confirm_tags_records_and_status(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order())
@@ -299,6 +315,7 @@ async def test_confirm_on_cancelled_order_says_already_cancelled(
 
 # --- cancel: two-phase ---
 
+
 async def test_cancel_first_tap_sends_buttons_no_mutation(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order())
     c = await _container(master_key, shopify)
@@ -308,11 +325,10 @@ async def test_cancel_first_tap_sends_buttons_no_mutation(master_key: str, sends
     assert len(sends.buttons) == 1
     _to, body_text, buttons = sends.buttons[0]
     assert body_text == copy_for("cancel_are_you_sure", "en")
-    assert [b[0] for b in buttons] == [
-        f"order:cancel:confirm:{GID}", f"order:cancel:abort:{GID}"
-    ]
+    assert [b[0] for b in buttons] == [f"order:cancel:confirm:{GID}", f"order:cancel:abort:{GID}"]
     assert [b[1] for b in buttons] == [
-        copy_for("cancel_yes_title", "en"), copy_for("cancel_no_title", "en")
+        copy_for("cancel_yes_title", "en"),
+        copy_for("cancel_no_title", "en"),
     ]
 
 
@@ -334,9 +350,7 @@ async def test_cancel_refused_when_prepaid(master_key: str, sends: Sends) -> Non
     assert sends.last_text == copy_for("cancel_not_available_prepaid", "en")
 
 
-async def test_cancel_refused_when_prepaid_despite_cod_tag(
-    master_key: str, sends: Sends
-) -> None:
+async def test_cancel_refused_when_prepaid_despite_cod_tag(master_key: str, sends: Sends) -> None:
     # Hardening (security review, 2026-08-22): the cancel gate trusts ONLY the payment gateway,
     # never an app-writable "cod" tag. A prepaid order carrying a "cod" tag must still be refused --
     # the tag alone must not unlock the irreversible cancel.
@@ -462,6 +476,7 @@ async def test_cancel_confirm_race_two_taps_cancel_at_most_once(
 
 # --- garbage / errors never escape ---
 
+
 async def test_garbage_payload_safe_reply_no_resolve_no_mutation(
     master_key: str, sends: Sends
 ) -> None:
@@ -473,9 +488,7 @@ async def test_garbage_payload_safe_reply_no_resolve_no_mutation(
     assert sends.last_text == copy_for("error_fallback", "en")
 
 
-async def test_shopify_error_degrades_to_fallback_no_escape(
-    master_key: str, sends: Sends
-) -> None:
+async def test_shopify_error_degrades_to_fallback_no_escape(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order(), add_tags_raises=ShopifyUnavailable("down"))
     c = await _container(master_key, shopify)
     # Must not raise — the webhook has to still ack 200.
@@ -521,6 +534,7 @@ async def test_cancel_confirm_transport_error_records_error_row(
 
 
 # --- language ---
+
 
 async def test_confirm_text_send_uses_the_orders_own_language(
     master_key: str, sends: Sends

@@ -7,9 +7,17 @@ from app.shopify.models import Customer, Fulfillment, Order
 
 def _customer(state: str | None) -> Customer:
     return Customer(
-        gid="gid://c/1", first_name=None, last_name=None, email=None, phone=None,
-        address_line1=None, address_line2=None, city=None, state=state,
-        postal_code=None, country=None,
+        gid="gid://c/1",
+        first_name=None,
+        last_name=None,
+        email=None,
+        phone=None,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        state=state,
+        postal_code=None,
+        country=None,
     )
 
 
@@ -21,10 +29,21 @@ def _order(
     cancelled_at: str | None = None,
 ) -> Order:
     return Order(
-        gid="gid://o/1", name="tavas1", email=None, phone=None, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=fulfillment_status,
-        cancelled_at=cancelled_at, tags=(), payment_gateway_names=(), total=None,
-        customer_locale=None, customer=_customer(state), created_at=created_at,
+        gid="gid://o/1",
+        name="tavas1",
+        email=None,
+        phone=None,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=fulfillment_status,
+        cancelled_at=cancelled_at,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
+        customer=_customer(state),
+        created_at=created_at,
         fulfillments=fulfillments,
     )
 
@@ -101,7 +120,8 @@ def test_late_ship_exception_does_not_fire_once_dispatched() -> None:
     # Same >3-day gap as the late-ship test above, but dispatched -- must NOT get the +2, and
     # the resulting date must still not be in the past (today == expected_date here).
     order = _order(
-        created_at="2026-08-01T00:00:00+00:00", state="Gujarat",
+        created_at="2026-08-01T00:00:00+00:00",
+        state="Gujarat",
         fulfillment_status="FULFILLED",
     )
     result = estimate_delivery(order, today=date(2026, 8, 5))
@@ -113,8 +133,11 @@ def test_already_delivered_returns_none() -> None:
     order = _order(
         fulfillments=(
             Fulfillment(
-                gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-                tracking_number="AWB1", tracking_url="https://track/AWB1",
+                gid="gid://f/1",
+                status="SUCCESS",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track/AWB1",
                 delivered_at="2026-08-12T00:00:00+00:00",
             ),
         ),
@@ -137,7 +160,8 @@ def test_past_computed_date_returns_none() -> None:
 
 def test_cancelled_order_returns_none() -> None:
     order = _order(
-        created_at="2026-08-10T00:00:00+00:00", state="Gujarat",
+        created_at="2026-08-10T00:00:00+00:00",
+        state="Gujarat",
         cancelled_at="2026-08-11T00:00:00+00:00",
     )
     assert estimate_delivery(order, today=date(2026, 8, 10)) is None

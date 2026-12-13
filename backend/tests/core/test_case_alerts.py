@@ -15,10 +15,22 @@ T0 = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
 
 def _case(**overrides: object) -> SupportCase:
     base: dict[str, object] = dict(
-        id=1, conversation_id=7, phone_e164="+919821078882", category="courier",
-        urgency="normal", status="open", opened_at=T0, awaiting_human_since=T0,
-        last_customer_msg_at=T0, last_human_reply_at=None, last_ack_at=T0, alert_sent_at=T0,
-        reminder_1h_at=None, reminder_4h_at=None, reminder_36h_at=None, resolved_at=None,
+        id=1,
+        conversation_id=7,
+        phone_e164="+919821078882",
+        category="courier",
+        urgency="normal",
+        status="open",
+        opened_at=T0,
+        awaiting_human_since=T0,
+        last_customer_msg_at=T0,
+        last_human_reply_at=None,
+        last_ack_at=T0,
+        alert_sent_at=T0,
+        reminder_1h_at=None,
+        reminder_4h_at=None,
+        reminder_36h_at=None,
+        resolved_at=None,
         resolved_by=None,
     )
     base.update(overrides)
@@ -39,7 +51,9 @@ def test_urgent_case_gets_a_one_hour_reminder() -> None:
 
 def test_overdue_job_returns_every_missed_kind_in_order() -> None:
     assert due_notifications(_case(urgency="urgent"), T0 + timedelta(hours=40)) == [
-        "1h", "4h", "36h",
+        "1h",
+        "4h",
+        "36h",
     ]
 
 
@@ -78,11 +92,26 @@ def test_fallback_alert_text_names_the_phone() -> None:
 
 def _intake(**overrides: object) -> ComplaintIntake:
     base: dict[str, object] = dict(
-        id=3, conversation_id=7, phone_e164="+919821078882", kind="damaged", order_needed=True,
-        order_gid="gid://shopify/Order/1001", order_name="tavas1001", product_text="blue kurta",
-        photo_count=2, video_count=0, order_asks=1, product_asks=0, photo_asks=1, video_asks=2,
-        started_at=T0, last_customer_msg_at=T0, status="handed_over",
-        handed_over_reason="customer_declined", case_id=1, declined=("video",),
+        id=3,
+        conversation_id=7,
+        phone_e164="+919821078882",
+        kind="damaged",
+        order_needed=True,
+        order_gid="gid://shopify/Order/1001",
+        order_name="tavas1001",
+        product_text="blue kurta",
+        photo_count=2,
+        video_count=0,
+        order_asks=1,
+        product_asks=0,
+        photo_asks=1,
+        video_asks=2,
+        started_at=T0,
+        last_customer_msg_at=T0,
+        status="handed_over",
+        handed_over_reason="customer_declined",
+        case_id=1,
+        declined=("video",),
     )
     base.update(overrides)
     return ComplaintIntake(**base)  # type: ignore[arg-type]
@@ -104,8 +133,13 @@ def test_intake_alert_lists_order_product_and_evidence() -> None:
 def test_intake_alert_for_a_customer_with_no_linked_order() -> None:
     text = intake_alert_text(
         _case(category="wrong_item"),
-        _intake(order_needed=False, order_gid=None, order_name=None, product_text=None,
-                handed_over_reason="stalled"),
+        _intake(
+            order_needed=False,
+            order_gid=None,
+            order_name=None,
+            product_text=None,
+            handed_over_reason="stalled",
+        ),
     )
     assert "(wrong item received)" in text
     assert "Order: no order linked to this number." in text

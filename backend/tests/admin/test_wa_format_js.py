@@ -32,8 +32,13 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
 
 def _run(op: str, items: list[object]) -> object:
     proc = subprocess.run(
-        [NODE, "-e", RUNNER, str(WA_FORMAT)], input=json.dumps({"op": op, "items": items}),
-        capture_output=True, text=True, encoding="utf-8", timeout=20, check=True,
+        [NODE, "-e", RUNNER, str(WA_FORMAT)],
+        input=json.dumps({"op": op, "items": items}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        check=True,
     )
     return json.loads(proc.stdout)
 
@@ -65,9 +70,9 @@ def test_tokenizer_nesting_unmatched_and_word_boundaries() -> None:
 
 @needs_node
 def test_tokenizer_does_not_span_newlines_and_keeps_emoji() -> None:
-    out = _run("tokenize", ["*a\nb*", "Hi \U0001F60A *ok*\n\nnext"])
+    out = _run("tokenize", ["*a\nb*", "Hi \U0001f60a *ok*\n\nnext"])
     assert out[0] == [T("*a\nb*")]  # type: ignore[index]
-    assert out[1] == [T("Hi \U0001F60A "), {"t": "strong", "c": [T("ok")]}, T("\n\nnext")]  # type: ignore[index]
+    assert out[1] == [T("Hi \U0001f60a "), {"t": "strong", "c": [T("ok")]}, T("\n\nnext")]  # type: ignore[index]
 
 
 @needs_node
@@ -91,9 +96,14 @@ def test_render_builds_text_nodes_never_html() -> None:
 @needs_node
 def test_image_url_allowlist_matches_server() -> None:
     urls = [
-        "https://cdn.shopify.com/s/files/1/x.jpg", "https://a.shopifycdn.com/x.png",
-        "http://cdn.shopify.com/x.jpg", "https://cdn.shopify.com.evil.com/x.jpg",
-        "https://cdn.shopify.com@evil.com/x.jpg", "javascript:alert(1)", "", None,
+        "https://cdn.shopify.com/s/files/1/x.jpg",
+        "https://a.shopifycdn.com/x.png",
+        "http://cdn.shopify.com/x.jpg",
+        "https://cdn.shopify.com.evil.com/x.jpg",
+        "https://cdn.shopify.com@evil.com/x.jpg",
+        "javascript:alert(1)",
+        "",
+        None,
     ]
     assert _run("url", urls) == [True, True, False, False, False, False, False, False]
 

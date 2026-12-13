@@ -59,9 +59,7 @@ async def history_for(
     return history
 
 
-async def persist_turn(
-    store: ConversationStore, conversation_id: int, assistant_reply: str
-) -> int:
+async def persist_turn(store: ConversationStore, conversation_id: int, assistant_reply: str) -> int:
     """Persist the assistant reply, returning its new id so the caller can attach the WhatsApp
     wamid once the reply is actually sent (delivery tracking). The customer message(s) it answers
     were already stored at arrival (append_inbound); the caller marks them answered."""

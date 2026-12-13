@@ -262,17 +262,16 @@ async def _handle_webhook(request: Request) -> Response:
                     )
                 else:
                     await run_turn(c, video_receipt_event(event), budget_seconds=remaining)
-            elif isinstance(event, InboundInteractive) and (
-                menu_choice := parse_menu_row_id(event.button_id)
-            ) is not None:
+            elif (
+                isinstance(event, InboundInteractive)
+                and (menu_choice := parse_menu_row_id(event.button_id)) is not None
+            ):
                 # A greeting-menu row tap (spec 2026-12-09): a normal conversation turn whose
                 # topic the customer chose, so it is routed deterministically, never via the LLM
                 # router. run_turn applies the send_mode kill switch itself.
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    logger.warning(
-                        "request budget spent; skipping menu tap %s", event.message_id
-                    )
+                    logger.warning("request budget spent; skipping menu tap %s", event.message_id)
                 else:
                     tapped = InboundText(
                         message_id=event.message_id,

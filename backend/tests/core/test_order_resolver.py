@@ -7,9 +7,18 @@ from app.store.base import MappingView
 
 def _order(gid: str, name: str, phone: str | None) -> Order:
     return Order(
-        gid=gid, name=name, email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+        gid=gid,
+        name=name,
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
         customer_locale=None,
     )
 
@@ -71,8 +80,12 @@ class _FakeIngest:
 
 def _mapping(gid: str, name: str, phone: str) -> MappingView:
     return MappingView(
-        order_gid=gid, order_name=name, phone_e164=phone,
-        status="pending", is_cod=False, created_at=None,
+        order_gid=gid,
+        order_name=name,
+        phone_e164=phone,
+        status="pending",
+        is_cod=False,
+        created_at=None,
     )
 
 

@@ -41,9 +41,7 @@ def _configure_logging() -> None:
     app_logger.setLevel(logging.INFO)
     if not any(isinstance(h, logging.StreamHandler) for h in app_logger.handlers):
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         app_logger.addHandler(handler)
 
 

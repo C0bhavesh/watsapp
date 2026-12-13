@@ -26,28 +26,53 @@ class Harness:
     dedupe_keys: list[str] = field(default_factory=list)
 
     async def seed(
-        self, days_ago: float, *, tracking: str | None = "AWB1", cancelled: bool = False,
-        status: str | None = None, checked_hours_ago: float | None = None,
+        self,
+        days_ago: float,
+        *,
+        tracking: str | None = "AWB1",
+        cancelled: bool = False,
+        status: str | None = None,
+        checked_hours_ago: float | None = None,
     ) -> str:
         tag = uuid.uuid4().hex
         order_gid, fgid = f"gid://shopify/Order/{tag}", f"gid://shopify/Fulfillment/{tag}"
         self.order_gids.append(order_gid)
-        await self.store.upsert_order_mirror(Order(
-            gid=order_gid, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
-            billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
-            cancelled_at="2026-12-09T00:00:00Z" if cancelled else None, tags=(),
-            payment_gateway_names=(), total=None, customer_locale=None,
-        ))
-        await self.store.upsert_fulfillment(order_gid, Fulfillment(
-            gid=fgid, status="success", tracking_company="Delhivery", tracking_number=tracking,
-            tracking_url=None, created_at=(NOW - timedelta(days=days_ago)).isoformat(),
-        ))
+        await self.store.upsert_order_mirror(
+            Order(
+                gid=order_gid,
+                name="tavas3733",
+                email=None,
+                phone=PHONE,
+                shipping_phone=None,
+                billing_phone=None,
+                financial_status="PENDING",
+                fulfillment_status="FULFILLED",
+                cancelled_at="2026-12-09T00:00:00Z" if cancelled else None,
+                tags=(),
+                payment_gateway_names=(),
+                total=None,
+                customer_locale=None,
+            )
+        )
+        await self.store.upsert_fulfillment(
+            order_gid,
+            Fulfillment(
+                gid=fgid,
+                status="success",
+                tracking_company="Delhivery",
+                tracking_number=tracking,
+                tracking_url=None,
+                created_at=(NOW - timedelta(days=days_ago)).isoformat(),
+            ),
+        )
         if status is not None or checked_hours_ago is not None:
             await self.store.set_fulfillment_shipment_status(
-                fgid, status or "in_transit",
+                fgid,
+                status or "in_transit",
                 checked_at=(
                     NOW - timedelta(hours=checked_hours_ago)
-                    if checked_hours_ago is not None else None
+                    if checked_hours_ago is not None
+                    else None
                 ),
             )
         return fgid
@@ -55,7 +80,8 @@ class Harness:
     async def find(self) -> list[str]:
         found = await self.store.find_transit_candidates(
             shipped_after=NOW - timedelta(days=15),
-            checked_before=NOW - timedelta(hours=6), limit=500,
+            checked_before=NOW - timedelta(hours=6),
+            limit=500,
         )
         return [c.fulfillment_gid for c in found]
 
@@ -107,15 +133,33 @@ async def test_only_eligible_in_transit_fulfillments_are_returned(h: Harness) ->
     messaged = await h.seed(5)
     key = f"fulfillment_delayed_in_transit:{messaged}"
     h.dedupe_keys.append(key)
-    await h.store.enqueue_outbound(OutboundDraft(
-        dedupe_key=key, kind="fulfillment_delayed_in_transit", phone_e164=PHONE,
-        payload_json="{}",
-    ))
+    await h.store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=key,
+            kind="fulfillment_delayed_in_transit",
+            phone_e164=PHONE,
+            payload_json="{}",
+        )
+    )
     found = await h.find()
-    mine = [g for g in found if g in {
-        eligible, in_transit, recent, too_old, no_tracking, cancelled, delivered,
-        out_for_delivery, recently_checked, parked, messaged,
-    }]
+    mine = [
+        g
+        for g in found
+        if g
+        in {
+            eligible,
+            in_transit,
+            recent,
+            too_old,
+            no_tracking,
+            cancelled,
+            delivered,
+            out_for_delivery,
+            recently_checked,
+            parked,
+            messaged,
+        }
+    ]
     # never-checked first ordered by created_at ASC (eligible 5d, then recent 1d), then the oldest
     # check (in_transit). The 1-day-old `recent` now appears -- the 3-day age floor is gone.
     assert mine == [eligible, recent, in_transit]
@@ -125,7 +169,8 @@ async def test_candidate_carries_tracking_and_ship_time(h: Harness) -> None:
     fgid = await h.seed(4)
     found = await h.store.find_transit_candidates(
         shipped_after=NOW - timedelta(days=15),
-        checked_before=NOW - timedelta(hours=6), limit=500,
+        checked_before=NOW - timedelta(hours=6),
+        limit=500,
     )
     mine = [c for c in found if c.fulfillment_gid == fgid]
     assert len(mine) == 1

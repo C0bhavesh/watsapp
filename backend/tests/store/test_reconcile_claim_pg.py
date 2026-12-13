@@ -27,17 +27,25 @@ async def pool():
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A", email="a@b.c", language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email="a@b.c",
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
 async def _seed_cancel_requested(store: PostgresIngestStore, gid: str) -> None:
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
     await store.ingest_order_created(
         f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft

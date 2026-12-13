@@ -73,13 +73,15 @@ async def _notify_cancelled(
         return "skipped"
     try:
         result = await send_template(
-            c.http, cfg, to, _CANCEL_TEMPLATE, _CANCEL_TEMPLATE_LANGUAGE,
+            c.http,
+            cfg,
+            to,
+            _CANCEL_TEMPLATE,
+            _CANCEL_TEMPLATE_LANGUAGE,
             [customer_display_name(auth.order), auth.order.name],
         )
     except WhatsAppSendError:
-        logger.warning(
-            "reconcile cancels: cod_cancel notification failed for %s (transport)", gid
-        )
+        logger.warning("reconcile cancels: cod_cancel notification failed for %s (transport)", gid)
         return "skipped"
     if not result.ok:
         # A >=400 Meta response (expired token, template paused, rate limit) does NOT raise; it
@@ -87,7 +89,9 @@ async def _notify_cancelled(
         # failing send is visible instead of silently swallowed.
         logger.warning(
             "reconcile cancels: cod_cancel send failed for %s (status=%s error=%s)",
-            gid, result.status_code, result.error,
+            gid,
+            result.status_code,
+            result.error,
         )
         return "skipped"
     return "notified"
@@ -105,7 +109,8 @@ async def _release_claim(c: Container, gid: str) -> None:
     except Exception as exc:  # a flaky release for one row must never abandon the rest of the batch
         logger.warning(
             "reconcile cancels: failed to release claim for %s: %s (stale-reclaim will recover)",
-            gid, type(exc).__name__,
+            gid,
+            type(exc).__name__,
         )
 
 

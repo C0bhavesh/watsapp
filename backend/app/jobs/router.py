@@ -63,7 +63,7 @@ def _provided_secret(request: Request) -> str:
         authorization = request.headers.get("Authorization", "")
         if not authorization.startswith(_BEARER_PREFIX):
             return ""
-        return authorization[len(_BEARER_PREFIX):]
+        return authorization[len(_BEARER_PREFIX) :]
     return request.headers.get("X-Cron-Secret", "")
 
 

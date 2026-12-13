@@ -59,6 +59,7 @@ def _is_shopify_image_url(url: str) -> bool:
     host = parts.hostname
     return host is not None and host.endswith(_SHOPIFY_IMAGE_HOST_SUFFIX)
 
+
 ORDER_FIELDS = (
     "id name email phone tags paymentGatewayNames displayFinancialStatus "
     # updatedAt (order AND customer) is not display data -- it is the mirror's out-of-order
@@ -504,9 +505,7 @@ class ShopifyClient:
             return None
         return await self._with_fulfillments(_order_from_node(edges[0]["node"]))
 
-    async def _page_with_backoff(
-        self, query: str, variables: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def _page_with_backoff(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """One backfill page, retried once after a throttle.
 
         Paging a year of orders spends a lot of the leaky bucket; the backfill is a one-time
@@ -553,8 +552,7 @@ class ShopifyClient:
             return []
         try:
             cust = await self._graphql(
-                'query($q: String!) { customers(first: 1, query: $q) '
-                '{ edges { node { id } } } }',
+                "query($q: String!) { customers(first: 1, query: $q) { edges { node { id } } } }",
                 {"q": f"phone:{phone_e164}"},
             )
         except ShopifyGraphQLError as exc:
@@ -674,7 +672,8 @@ class ShopifyClient:
             raise SizeEditError("missing_ids")
         nodes = (calc.get("lineItems") or {}).get("nodes") or []
         matches = [
-            n for n in nodes
+            n
+            for n in nodes
             if (n.get("variant") or {}).get("id") == old_variant_gid
             and int(n.get("quantity") or 0) >= 1
         ]

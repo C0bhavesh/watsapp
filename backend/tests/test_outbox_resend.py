@@ -22,10 +22,13 @@ PHONE = "+919664290413"
 OWNER = "+919925491610"
 ORDER = "gid://shopify/Order/77"
 FGID = "gid://shopify/Fulfillment/77"
-PAYLOAD = json.dumps({
-    "template": "order_shipped", "language": "en",
-    "body_params": ["Suman", "tavas3733", "Delhivery", "https://t.example/AWB1"],
-})
+PAYLOAD = json.dumps(
+    {
+        "template": "order_shipped",
+        "language": "en",
+        "body_params": ["Suman", "tavas3733", "Delhivery", "https://t.example/AWB1"],
+    }
+)
 
 
 @pytest.fixture(autouse=True)
@@ -60,8 +63,17 @@ def alerts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 def _sender(monkeypatch: pytest.MonkeyPatch, outcomes: list[object]) -> list[str]:
     calls: list[str] = []
 
-    async def fake_send_template(http, cfg, to, template_name, language, body_params,
-                                 button_payloads=(), header_image_url=None, timeout=20.0):
+    async def fake_send_template(
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
+    ):
         calls.append(template_name)
         outcome = outcomes.pop(0)
         if outcome == "hang":
@@ -98,24 +110,46 @@ def _pool_timeout_error() -> WhatsAppSendError:
 
 async def _mirror(status: str | None = None, cancelled: bool = False) -> None:
     store = get_container().ingest
-    await store.upsert_order_mirror(Order(
-        gid=ORDER, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
-        cancelled_at="2026-12-09T00:00:00Z" if cancelled else None, tags=(),
-        payment_gateway_names=(), total=None, customer_locale=None,
-    ))
-    await store.upsert_fulfillment(ORDER, Fulfillment(
-        gid=FGID, status="success", tracking_company="Delhivery", tracking_number="AWB1",
-        tracking_url=None,
-    ))
+    await store.upsert_order_mirror(
+        Order(
+            gid=ORDER,
+            name="tavas3733",
+            email=None,
+            phone=PHONE,
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="PENDING",
+            fulfillment_status="FULFILLED",
+            cancelled_at="2026-12-09T00:00:00Z" if cancelled else None,
+            tags=(),
+            payment_gateway_names=(),
+            total=None,
+            customer_locale=None,
+        )
+    )
+    await store.upsert_fulfillment(
+        ORDER,
+        Fulfillment(
+            gid=FGID,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number="AWB1",
+            tracking_url=None,
+        ),
+    )
     if status is not None:
         await store.set_fulfillment_shipment_status(FGID, status)
 
 
 async def _queue(kind: str = "fulfillment_shipped") -> int:
-    row_id = await get_container().ingest.enqueue_outbound(OutboundDraft(
-        dedupe_key=f"{kind}:{FGID}", kind=kind, phone_e164=PHONE, payload_json=PAYLOAD,
-    ))
+    row_id = await get_container().ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"{kind}:{FGID}",
+            kind=kind,
+            phone_e164=PHONE,
+            payload_json=PAYLOAD,
+        )
+    )
     assert row_id is not None
     return row_id
 

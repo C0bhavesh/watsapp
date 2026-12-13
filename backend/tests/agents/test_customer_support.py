@@ -151,17 +151,32 @@ class _OneShot:
         self.payload = payload
         self.system = ""
 
-    async def complete(self, model: str, messages: list[Message], api_key: str, timeout: float,
-                       *, extra_params: dict[str, object] | None = None) -> CompletionResult:
+    async def complete(
+        self,
+        model: str,
+        messages: list[Message],
+        api_key: str,
+        timeout: float,
+        *,
+        extra_params: dict[str, object] | None = None,
+    ) -> CompletionResult:
         self.system = messages[0].content
         return CompletionResult(text=json.dumps(self.payload), model=model)
 
 
 def _ctx(provider: object, text: str) -> AgentContext:
     return AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text=text, history=[],
-        orders=[], is_vip=False, knowledge={}, provider=provider, model="m",  # type: ignore[arg-type]
-        api_key="k", extra_params=None,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text=text,
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",  # type: ignore[arg-type]
+        api_key="k",
+        extra_params=None,
     )
 
 

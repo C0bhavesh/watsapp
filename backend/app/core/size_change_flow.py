@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from app.channels.copy import copy_for
+from app.channels.shopify_orders import choose_language
 from app.core.order_resolver import resolve_by_gid
 from app.core.size_change import (
     SIZE_CHANGE_ACTION,
@@ -92,11 +93,21 @@ async def evaluate_size_change(
 ) -> SizeOutcome:
     """Re-fetch the order live, decide eligibility, and build the Confirm / Keep offer (or the
     fixed too-late / cancelled / same-size / case reply). Sends nothing itself."""
-    auth = await resolve_by_gid(shopify, wa_id, facts.order_gid)
+    try:
+        auth = await resolve_by_gid(shopify, wa_id, facts.order_gid)
+    except ShopifyError as exc:
+        # resolve_by_gid does a LIVE order read; a ShopifyError here degrades the same consistent
+        # way as the variants read below (handoff reply), logged by type name only -- never a crash.
+        logger.warning("size-change order read failed type=%s", type(exc).__name__)
+        return SizeOutcome(copy_for("size_change_failed", language), handoff=True)
     if auth is None:
         # Not owned or missing: reveal nothing, open nothing (same non-enumerable refusal as a tap).
         return SizeOutcome(copy_for("not_found", language))
     order = auth.order
+    # Render the offer in the order's own locale, exactly as the Confirm tap does
+    # (_handle_size_confirm: choose_language(order.customer_locale, default)), so the offer and the
+    # tap reply never land in two different languages. default_language stays the fallback.
+    language = choose_language(order.customer_locale, language)
     lines = live_lines(order)
 
     if facts.line is None:

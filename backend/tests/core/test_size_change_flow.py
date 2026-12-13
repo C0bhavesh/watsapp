@@ -220,6 +220,37 @@ async def test_hinglish_copy() -> None:
         order="tavas6220", product="Kurta (Black)", old="M", new="L")
 
 
+async def test_offer_uses_the_order_locale_language_not_the_default() -> None:
+    # Parity with the Confirm tap (_handle_size_confirm uses choose_language(order.customer_locale,
+    # default)): the offer must render in the order's own locale, so a customer never gets the offer
+    # and the tap reply in two different languages. default_language is only the fallback.
+    outcome, _ = await _eval(_order(customer_locale="gu-IN"), language="en")
+    assert outcome.buttons is not None
+    assert outcome.text == copy_for("size_change_ask", "gu").format(
+        order="tavas6220", product="Kurta (Black)", old="M", new="L")
+
+
+async def test_offer_falls_back_to_default_language_without_a_locale() -> None:
+    # No usable order locale -> the passed default_language still governs the offer.
+    outcome, _ = await _eval(_order(customer_locale=None), language="hi")
+    assert outcome.buttons is not None
+    assert outcome.text == copy_for("size_change_ask", "hi").format(
+        order="tavas6220", product="Kurta (Black)", old="M", new="L")
+
+
+async def test_order_read_failure_degrades_to_a_handoff(monkeypatch) -> None:
+    # resolve_by_gid does a LIVE order read; if it raises a ShopifyError the offer step must degrade
+    # the same consistent way as the variants read below it -- a handoff reply, logged by type name
+    # only -- never crash the turn.
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise ShopifyUnavailable("boom")
+
+    monkeypatch.setattr("app.core.size_change_flow.resolve_by_gid", _boom)
+    outcome, _ = await _eval(_order())
+    assert outcome.text == copy_for("size_change_failed", "en")
+    assert outcome.handoff is True
+
+
 async def test_prior_size_edit_helper_matches_started_and_ok_only() -> None:
     ingest = InMemoryIngestStore()
     await ingest.record_order_action(GID, "size_change_requested", WA_ID, "w1", "started", None)

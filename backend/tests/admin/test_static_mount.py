@@ -154,6 +154,45 @@ def test_chats_js_calls_the_resume_endpoint(client: TestClient) -> None:
     assert "paused_until" in js
 
 
+def test_chats_page_has_no_more_ai_button_and_indicator(client: TestClient) -> None:
+    # "No more AI" mute (owner decision 2026-12-13): a button next to Resume AI plus a header
+    # "No AI" indication shown while the chat is muted.
+    html = client.get("/admin/ui/chats.html").text
+    assert 'id="no-more-ai-btn"' in html
+    assert 'id="no-ai-indicator"' in html
+
+
+def test_chats_js_calls_the_no_more_ai_endpoint(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    assert "/no-more-ai" in js
+    assert "no-more-ai-btn" in js
+
+
+def test_chats_js_uses_ai_muted_for_button_visibility(client: TestClient) -> None:
+    # Resume AI must stay visible for a muted chat; No more AI shows only when not already muted;
+    # the "No AI" indicator shows while muted.
+    js = client.get("/admin/ui/chats.js").text
+    assert "ai_muted" in js
+    assert "no-ai-indicator" in js
+
+
+def test_chats_js_has_no_ai_filter_chip_and_folds_into_human(client: TestClient) -> None:
+    # A "No AI" filter chip (same mechanism/counts as the other chips) AND muted chats still appear
+    # under the "Human" chip.
+    js = client.get("/admin/ui/chats.js").text
+    assert '"No AI"' in js
+    # The handoff ("Human") predicate must also match muted chats.
+    assert "t.ai_muted" in js
+
+
+def test_chats_js_folds_ai_muted_into_signatures(client: TestClient) -> None:
+    # The thread-list key and the /activity signature must fold ai_muted in so an admin toggling
+    # the mute refreshes the pane and the open thread (same discipline as ai_paused / case_open).
+    js = client.get("/admin/ui/chats.js").text
+    assert "t.ai_muted" in js
+    assert "activity.ai_muted" in js
+
+
 def test_chats_js_sends_json_body_on_non_get_requests(client: TestClient) -> None:
     # A bodyless POST from fetch() sends no Content-Length, which Vercel's edge rejects with a
     # 411 Length Required before it reaches the app -- breaking the Resume AI button in a real

@@ -48,8 +48,13 @@
     #chat-header { background: #f0f2f5; padding: .8rem 1.2rem; font-weight: 600;
       border-bottom: 1px solid #e9edef; min-height: 2.2rem;
       display: flex; align-items: center; justify-content: space-between; }
+    #chat-header-actions { display: flex; align-items: center; gap: .5rem; }
     #resume-ai-btn { background: #00a884; color: #fff; border: none; border-radius: 6px;
       padding: .35rem .8rem; font-size: .78rem; cursor: pointer; }
+    #no-more-ai-btn { background: #fff; color: #dc2626; border: 1px solid #dc2626; border-radius: 6px;
+      padding: .35rem .8rem; font-size: .78rem; cursor: pointer; }
+    #no-ai-indicator { background: #fdecec; color: #dc2626; border: 1px solid #f5bcbc;
+      border-radius: 999px; padding: .2rem .6rem; font-size: .72rem; font-weight: 600; }
     #chat-messages { flex: 1; overflow-y: auto; padding: 1rem 1.5rem; display: flex;
       flex-direction: column; gap: .5rem; }
     .bubble { padding: .45rem .7rem; border-radius: 8px; max-width: 65%; font-size: .85rem;
@@ -167,7 +172,11 @@
     <div id="chat-pane">
       <div id="chat-header">
         <span id="chat-header-phone"></span>
-        <button id="resume-ai-btn" style="display:none">Resume AI</button>
+        <span id="chat-header-actions">
+          <span id="no-ai-indicator" style="display:none">No AI</span>
+          <button id="no-more-ai-btn" style="display:none">No more AI</button>
+          <button id="resume-ai-btn" style="display:none">Resume AI</button>
+        </span>
       </div>
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>
       <div class="status" id="thread-status"></div>

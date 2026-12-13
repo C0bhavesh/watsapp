@@ -651,8 +651,16 @@ async function loadThread(threadId, phone, silent = false) {
     }
     renderOrderPanel(data.orders);
     const resumeBtn = el("resume-ai-btn");
+    const noMoreAiBtn = el("no-more-ai-btn");
+    const noAiIndicator = el("no-ai-indicator");
     const isPaused = (data.paused_until && new Date(data.paused_until) > new Date()) || data.case_open;
-    resumeBtn.style.display = isPaused ? "inline-block" : "none";
+    const isMuted = !!data.ai_muted;
+    // "No more AI" mute (owner decision 2026-12-13). Resume AI clears BOTH the pause and the mute,
+    // so it is shown whenever either is active. "No more AI" offers muting only when not already
+    // muted; the "No AI" header indicator shows while the chat is muted.
+    resumeBtn.style.display = (isPaused || isMuted) ? "inline-block" : "none";
+    noMoreAiBtn.style.display = isMuted ? "none" : "inline-block";
+    noAiIndicator.style.display = isMuted ? "inline-block" : "none";
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
     // Remember the window state so the send handler's finally re-enables the button only when a
@@ -678,7 +686,10 @@ async function loadThread(threadId, phone, silent = false) {
 const FILTERS = [
   { id: "all", label: "All", predicate: () => true },
   { id: "unread", label: "Unread", predicate: (t) => (t.unread_count || 0) > 0 },
-  { id: "handoff", label: "Human", predicate: (t) => !!t.ai_paused || !!t.case_open },
+  // A muted chat ("No more AI") still appears under Human -- a human is handling it -- AND under
+  // its own "No AI" chip (owner decision 2026-12-13).
+  { id: "handoff", label: "Human", predicate: (t) => !!t.ai_paused || !!t.case_open || !!t.ai_muted },
+  { id: "muted", label: "No AI", predicate: (t) => !!t.ai_muted },
   { id: "exchange_unprocessed", label: "Unexchanged", predicate: (t) => !!t.exchange_unprocessed },
   { id: "exchange_processed", label: "Exchanged", predicate: (t) => !!t.exchange_processed },
 ];
@@ -964,6 +975,12 @@ el("resume-ai-btn").addEventListener("click", async () => {
   await loadThread(currentThreadId, currentPhone);
 });
 
+el("no-more-ai-btn").addEventListener("click", async () => {
+  if (currentThreadId === null) return;
+  await api("/admin/conversations/" + encodeURIComponent(currentThreadId) + "/no-more-ai", "POST");
+  await loadThread(currentThreadId, currentPhone);
+});
+
 el("reply-send-btn").addEventListener("click", async () => {
   if (currentThreadId === null) return;
   const input = el("reply-input");
@@ -1008,7 +1025,7 @@ let threadActivitySnapshot = null;
 
 function threadListKey(threads) {
   return threads
-    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open)
+    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted)
     .join("|");
 }
 
@@ -1063,8 +1080,11 @@ async function pollTick() {
       // pause window (paused_until passing wall-clock time does NOT change the stored value, so
       // without this the Resume-AI button could linger after the pause has actually lapsed).
       const pausedActive = activity.paused_until && new Date(activity.paused_until) > new Date();
+      // Fold `ai_muted` in too (owner decision 2026-12-13): it is a persistent state flag, so an
+      // admin muting/unmuting the open thread elsewhere must flip the signature and trigger a
+      // refetch -- same discipline as paused_until / case_open.
       const sig =
-        (activity.latest || "") + "|" + (activity.paused_until || "") + "|" + (pausedActive ? "1" : "0") + "|" + (activity.case_open ? "1" : "0");
+        (activity.latest || "") + "|" + (activity.paused_until || "") + "|" + (pausedActive ? "1" : "0") + "|" + (activity.case_open ? "1" : "0") + "|" + (activity.ai_muted ? "1" : "0");
       const changed =
         threadActivitySnapshot === null ||
         threadActivitySnapshot.threadId !== currentThreadId ||

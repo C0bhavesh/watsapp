@@ -2232,15 +2232,47 @@ class PostgresConversationStore:
             result[int(r["id"])] = r["paused_until"]
         return result
 
+    async def set_ai_muted(self, conversation_id: int, muted: bool) -> None:
+        # Per-chat "No more AI" mute (owner decision 2026-12-13). Writes the dedicated ai_muted
+        # column -- NOT paused_until -- so a later manual reply (which resets paused_until) cannot
+        # silently re-enable the AI. Requires the owner-run add_conversations_ai_muted migration.
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE conversations SET ai_muted = $1 WHERE id = $2", muted, conversation_id
+            )
+
+    async def get_ai_muted(self, conversation_id: int) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT ai_muted FROM conversations WHERE id = $1", conversation_id
+            )
+        return False if row is None else bool(row["ai_muted"])
+
+    async def get_ai_muted_batch(self, conversation_ids: list[int]) -> dict[int, bool]:
+        # Page-wide get_ai_muted in ONE round trip. Every requested id is present in the result
+        # (defaulted to False) so the caller never distinguishes "row absent" from "not muted".
+        result: dict[int, bool] = {cid: False for cid in conversation_ids}
+        if not conversation_ids:
+            return result
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, ai_muted FROM conversations WHERE id = ANY($1)",
+                conversation_ids,
+            )
+        for r in rows:
+            result[int(r["id"])] = bool(r["ai_muted"])
+        return result
+
     async def thread_activity(self, conversation_id: int) -> ThreadActivity | None:
         # Cheap "has this thread changed" signal for the admin chat poll, ONE round trip: the
         # thread's user_id (also the 404 signal -- None means the id does not exist), paused_until,
-        # and MAX(messages.created_at). paused_until is returned SEPARATELY, never folded into a
-        # GREATEST with the message stamp (see ThreadActivity: a future paused_until would mask a
-        # newer customer message). The caller combines this with the ingest/exchange activity.
+        # ai_muted, and MAX(messages.created_at). paused_until/ai_muted are returned SEPARATELY,
+        # never folded into a GREATEST with the message stamp (see ThreadActivity: a future
+        # paused_until would mask a newer customer message, and ai_muted is state not an event).
+        # The caller combines this with the ingest/exchange activity.
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT c.user_id, c.paused_until,"
+                "SELECT c.user_id, c.paused_until, c.ai_muted,"
                 " (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id)"
                 "   AS latest_message_at"
                 " FROM conversations c WHERE c.id = $1",
@@ -2252,6 +2284,7 @@ class PostgresConversationStore:
             user_id=str(row["user_id"]),
             latest_message_at=row["latest_message_at"],
             paused_until=row["paused_until"],
+            ai_muted=bool(row["ai_muted"]),
         )
 
     async def mark_handoff_attempted(self, conversation_id: int, at: datetime) -> None:

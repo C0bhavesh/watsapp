@@ -848,6 +848,28 @@ async def test_thread_activity_pg(pool: LazyPool, keys: _Keys) -> None:
     assert await store.thread_activity(-1) is None
 
 
+async def test_ai_muted_roundtrip_and_batch_and_activity_pg(pool: LazyPool, keys: _Keys) -> None:
+    # Requires the owner-run add_conversations_ai_muted migration (conversations.ai_muted) on the
+    # target DB -- skips cleanly without TEST_DATABASE_URL, fails loudly until the column exists.
+    store = PostgresConversationStore(pool)
+    u = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(u)
+    conv = await store.get_or_create(u)
+    await store.append_message(conv, "user", "hi")
+
+    # Default false; toggles are persistent and independent of paused_until.
+    assert await store.get_ai_muted(conv) is False
+    await store.set_ai_muted(conv, True)
+    assert await store.get_ai_muted(conv) is True
+    assert await store.get_ai_muted_batch([conv]) == {conv: True}
+    activity = await store.thread_activity(conv)
+    assert activity is not None and activity.ai_muted is True
+
+    await store.set_ai_muted(conv, False)
+    assert await store.get_ai_muted(conv) is False
+    assert await store.get_ai_muted_batch([conv, -1]) == {conv: False, -1: False}
+
+
 async def test_ingest_latest_activity_reflects_order_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"

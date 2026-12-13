@@ -186,11 +186,18 @@ class ThreadActivity:
     into a single GREATEST with the activity stamps: it is a FUTURE timestamp while a handoff is
     active, so a GREATEST would let it mask a genuinely newer customer message (created now, which
     is < a future paused_until) -- the router compares the two components independently instead.
+
+    `ai_muted` is the per-chat "No more AI" mute (owner decision 2026-12-13): a persistent boolean
+    carried in the signature so an admin toggling it refreshes an open thread's poll. Like
+    paused_until it is STATE, not an event stamp, so it too stays its own component (the client
+    folds it into the signature string, never the activity GREATEST).
     """
 
     user_id: str
     latest_message_at: datetime | None
     paused_until: datetime | None
+    # Defaulted so any existing ThreadActivity construction stays valid; every store impl sets it.
+    ai_muted: bool = False
 
 
 @dataclass(frozen=True)
@@ -712,6 +719,15 @@ class ConversationStore(Protocol):
 
     async def get_paused_until(self, conversation_id: int) -> datetime | None: ...
 
+    # Per-chat "No more AI" mute (owner decision 2026-12-13). A DEDICATED flag, deliberately NOT
+    # reusing paused_until (a normal manual reply resets paused_until and would silently re-enable
+    # the AI). While set, core/conversation.py's inbound free-text path returns silently -- no AI
+    # reply and no case-open holding ack. Deterministic sends (order confirmation, proactive
+    # shipping, safe button taps) never consult it. Cleared only by the explicit "Resume AI" action.
+    async def set_ai_muted(self, conversation_id: int, muted: bool) -> None: ...
+
+    async def get_ai_muted(self, conversation_id: int) -> bool: ...
+
     async def mark_handoff_attempted(self, conversation_id: int, at: datetime) -> None: ...
 
     async def get_handoff_attempted_at(self, conversation_id: int) -> datetime | None: ...
@@ -742,10 +758,15 @@ class ConversationStore(Protocol):
         self, conversation_ids: list[int]
     ) -> dict[int, datetime | None]: ...
 
+    # Page-wide batched get_ai_muted for the admin thread LIST: {conversation_id: ai_muted} for
+    # every id, in ONE round trip. An id with no row (or not muted) maps to False, so the caller
+    # never distinguishes "row absent" from "not muted". An empty list -> {}.
+    async def get_ai_muted_batch(self, conversation_ids: list[int]) -> dict[int, bool]: ...
+
     # Cheap "has this thread changed" signal for the admin chat poll (2026-08-29 egress work): the
-    # thread's user_id + MAX(messages.created_at) + paused_until in ONE round trip. None means the
-    # conversation id does not exist (the endpoint maps that to 404). See ThreadActivity for why
-    # paused_until is carried separately from the message stamp rather than folded into a GREATEST.
+    # thread's user_id + MAX(messages.created_at) + paused_until + ai_muted in ONE round trip. None
+    # means the conversation id does not exist (the endpoint maps that to 404). See ThreadActivity
+    # for why paused_until/ai_muted are carried separately rather than folded into a GREATEST.
     async def thread_activity(self, conversation_id: int) -> ThreadActivity | None: ...
 
 

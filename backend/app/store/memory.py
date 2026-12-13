@@ -1225,6 +1225,9 @@ class InMemoryConversationStore:
         self._message_by_wamid: dict[str, _MessageRow] = {}
         self._message_next_id = 1
         self._paused_until: dict[int, datetime] = {}
+        # Per-chat "No more AI" mute (owner decision 2026-12-13). A distinct primitive from
+        # _paused_until: absent -> not muted (default False). Cleared only by set_ai_muted(False).
+        self._ai_muted: dict[int, bool] = {}
         self._handoff_attempted_at: dict[int, datetime] = {}
         # Mirrors conversations.last_active_at. Stamped once at row creation (the Postgres column
         # DEFAULT now()); thereafter only touch() bumps it -- get_or_create on an already-existing
@@ -1501,6 +1504,15 @@ class InMemoryConversationStore:
     ) -> dict[int, datetime | None]:
         return {cid: self._paused_until.get(cid) for cid in conversation_ids}
 
+    async def set_ai_muted(self, conversation_id: int, muted: bool) -> None:
+        self._ai_muted[conversation_id] = muted
+
+    async def get_ai_muted(self, conversation_id: int) -> bool:
+        return self._ai_muted.get(conversation_id, False)
+
+    async def get_ai_muted_batch(self, conversation_ids: list[int]) -> dict[int, bool]:
+        return {cid: self._ai_muted.get(cid, False) for cid in conversation_ids}
+
     async def thread_activity(self, conversation_id: int) -> ThreadActivity | None:
         user_id = await self.get_user_id(conversation_id)
         if user_id is None:
@@ -1514,6 +1526,7 @@ class InMemoryConversationStore:
             user_id=user_id,
             latest_message_at=latest,
             paused_until=self._paused_until.get(conversation_id),
+            ai_muted=self._ai_muted.get(conversation_id, False),
         )
 
     async def mark_handoff_attempted(self, conversation_id: int, at: datetime) -> None:

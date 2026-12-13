@@ -842,6 +842,101 @@ def test_resume_conversation_on_unpaused_thread_is_a_harmless_noop(client: TestC
     assert resp.json() == {"ok": True}
 
 
+# --- "No more AI" per-chat mute (owner decision 2026-12-13) ---
+
+
+def test_no_more_ai_mutes_the_chat(client: TestClient) -> None:
+    login(client)
+    normalized = "+919876500040"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+
+    resp = client.post(f"/admin/conversations/{thread_id}/no-more-ai")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "ai_muted": True}
+    assert asyncio.run(get_container().conversations.get_ai_muted(thread_id)) is True
+
+
+def test_no_more_ai_unknown_thread_id_returns_404(client: TestClient) -> None:
+    login(client)
+    resp = client.post("/admin/conversations/900000000002/no-more-ai")
+    assert resp.status_code == 404
+
+
+def test_no_more_ai_requires_auth(client: TestClient) -> None:
+    resp = client.post("/admin/conversations/1/no-more-ai")
+    assert resp.status_code == 401
+
+
+def test_no_more_ai_is_idempotent(client: TestClient) -> None:
+    login(client)
+    normalized = "+919876500041"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+
+    client.post(f"/admin/conversations/{thread_id}/no-more-ai")
+    resp = client.post(f"/admin/conversations/{thread_id}/no-more-ai")
+
+    assert resp.status_code == 200
+    assert asyncio.run(get_container().conversations.get_ai_muted(thread_id)) is True
+
+
+def test_resume_conversation_also_clears_the_mute(client: TestClient) -> None:
+    # Resume AI must clear the "No more AI" mute as well as the pause (and resolve the case).
+    login(client)
+    normalized = "+919876500042"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+    asyncio.run(get_container().conversations.set_ai_muted(thread_id, True))
+
+    resp = client.post(f"/admin/conversations/{thread_id}/resume")
+
+    assert resp.status_code == 200
+    assert asyncio.run(get_container().conversations.get_ai_muted(thread_id)) is False
+
+
+def test_conversations_list_reports_ai_muted_flag(client: TestClient) -> None:
+    login(client)
+    _send_ai_message("+919876500043", "hi", "hello there")
+    thread_id = _thread_id_for(client, "+919876500043")
+    asyncio.run(get_container().conversations.set_ai_muted(thread_id, True))
+
+    rows = client.get("/admin/conversations").json()["threads"]
+    row = next(r for r in rows if r["thread_id"] == thread_id)
+    assert row["ai_muted"] is True
+
+
+def test_conversations_list_reports_ai_not_muted_by_default(client: TestClient) -> None:
+    login(client)
+    _send_ai_message("+919876500044", "hi", "hello there")
+
+    rows = client.get("/admin/conversations").json()["threads"]
+    row = next(r for r in rows if r["phone"] == "+919876500044")
+    assert row["ai_muted"] is False
+
+
+def test_conversation_thread_reports_ai_muted(client: TestClient) -> None:
+    login(client)
+    normalized = "+919876500045"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+    asyncio.run(get_container().conversations.set_ai_muted(thread_id, True))
+
+    resp = client.get(f"/admin/conversations/{thread_id}")
+
+    assert resp.status_code == 200
+    assert resp.json()["ai_muted"] is True
+
+
+def test_conversation_activity_reports_ai_muted(client: TestClient) -> None:
+    login(client)
+    normalized = "+919876500046"
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+    asyncio.run(get_container().conversations.set_ai_muted(thread_id, True))
+
+    resp = client.get(f"/admin/conversations/{thread_id}/activity")
+
+    assert resp.status_code == 200
+    assert resp.json()["ai_muted"] is True
+
+
 def test_conversation_thread_non_dict_payload_degrades_not_500(client: TestClient) -> None:
     # A valid-but-non-dict payload_json ("null"/"42"/"[]") parses successfully but has no .get --
     # the thread must still return 200 with a degraded text for that one entry, not a 500.

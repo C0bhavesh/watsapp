@@ -51,6 +51,41 @@ async def test_paused_until_roundtrip() -> None:
     assert await store.get_paused_until(conversation_id) == until
 
 
+async def test_ai_muted_roundtrip() -> None:
+    store = InMemoryConversationStore()
+    conversation_id = await store.get_or_create("919999999999")
+    # Default is NOT muted; a distinct primitive from paused_until.
+    assert await store.get_ai_muted(conversation_id) is False
+    await store.set_ai_muted(conversation_id, True)
+    assert await store.get_ai_muted(conversation_id) is True
+    await store.set_ai_muted(conversation_id, False)
+    assert await store.get_ai_muted(conversation_id) is False
+
+
+async def test_get_ai_muted_batch_defaults_absent_to_false() -> None:
+    store = InMemoryConversationStore()
+    muted_conv = await store.get_or_create("919999999999")
+    unmuted_conv = await store.get_or_create("918888888888")
+    await store.set_ai_muted(muted_conv, True)
+
+    batch = await store.get_ai_muted_batch([muted_conv, unmuted_conv])
+
+    assert batch == {muted_conv: True, unmuted_conv: False}
+
+
+async def test_thread_activity_carries_ai_muted() -> None:
+    store = InMemoryConversationStore()
+    conversation_id = await store.get_or_create("919999999999")
+    await store.append_message(conversation_id, "user", "hi")
+
+    before = await store.thread_activity(conversation_id)
+    assert before is not None and before.ai_muted is False
+
+    await store.set_ai_muted(conversation_id, True)
+    after = await store.thread_activity(conversation_id)
+    assert after is not None and after.ai_muted is True
+
+
 async def test_handoff_attempted_roundtrip() -> None:
     store = InMemoryConversationStore()
     conversation_id = await store.get_or_create("919999999999")

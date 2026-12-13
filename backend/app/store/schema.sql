@@ -124,6 +124,19 @@ ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_attempted_at timestam
 -- (see count_unread_messages).
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_at timestamptz NOT NULL DEFAULT now();
 
+-- Per-chat "No more AI" mute (owner decision 2026-12-13). While true, core/conversation.py's
+-- inbound free-text path stays COMPLETELY SILENT to this customer -- no AI reply AND no case-open
+-- holding ack. The inbound message is still stored and marks the thread unread. Deterministic /
+-- system sends (order-confirmation push, proactive shipping updates, safe Confirm/Cancel &
+-- size-change button taps) are unaffected -- none consult this flag. DELIBERATELY a dedicated
+-- column, NOT paused_until: a normal manual reply resets paused_until and would silently
+-- re-enable the AI, whereas this flag is cleared ONLY by the explicit "Resume AI" action.
+-- NOTE: an OWNER-RUN manual migration (add_conversations_ai_muted) -- nothing in the app executes
+-- this file (same convention as handoff_attempted_at / last_read_at above and the size-change
+-- index below). Apply it to the DB BEFORE deploying this code: the thread-list and /activity
+-- queries SELECT c.ai_muted and will error until the column exists. Additive + idempotent.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_muted boolean NOT NULL DEFAULT false;
+
 -- Enforces one conversation row per WhatsApp sender. Required so
 -- PostgresConversationStore.get_or_create can use a single atomic
 -- `INSERT ... ON CONFLICT (user_id) DO UPDATE` upsert instead of a SELECT-then-INSERT,

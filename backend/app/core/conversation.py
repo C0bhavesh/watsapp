@@ -330,18 +330,23 @@ async def _run_turn(c: Container, event: InboundText, siblings: Sequence[Inbound
             if item.media is not None and item.media.kind == "video":
                 await _record_video(c, conversation_id, phone or item.wa_id, item.media, now)
     paused_until = await c.conversations.get_paused_until(conversation_id)
-    if paused_until is not None and now < paused_until:
-        # Marked answered at once, so it is never answered after the pause ends -- together with
-        # any leftovers (budget cut, round cap, kill switch, failed persist), so none of them is
-        # pulled into a prompt once the pause expires.
+    # "No more AI" mute (owner decision 2026-12-13): a muted chat stays COMPLETELY SILENT to the
+    # customer's inbound free-text -- no AI reply and no case-open holding ack. Short-circuiting
+    # here (same place as the handoff pause, before any send or agent call) silences both. The
+    # message is already stored above; it is only marked answered so it is never replayed later.
+    ai_muted = await c.conversations.get_ai_muted(conversation_id)
+    if ai_muted or (paused_until is not None and now < paused_until):
+        # Marked answered at once, so it is never answered after the pause ends / mute clears --
+        # together with any leftovers (budget cut, round cap, kill switch, failed persist), so none
+        # of them is pulled into a prompt once the pause expires or the chat is unmuted.
         leftovers = await c.conversations.unanswered_user_messages(conversation_id)
         await c.conversations.mark_answered(
             sorted({*inbound_ids, *(m.id for m in leftovers if m.id is not None)})
         )
         logger.info(
-            "inbound message stored but not answered: conversation %s is paused until %s",
+            "inbound message stored but not answered: conversation %s is %s",
             conversation_id,
-            paused_until,
+            "muted (no more AI)" if ai_muted else f"paused until {paused_until}",
         )
         return
 
@@ -470,13 +475,17 @@ async def _answer_batch(
     """
     now = datetime.now(UTC)
     paused_until = await c.conversations.get_paused_until(conversation_id)
-    if paused_until is not None and now < paused_until:
+    # "No more AI" mute: re-checked here (an admin may have muted during the debounce, exactly as
+    # a manual pause is re-checked) so a muted chat produces no reply and no holding ack. Returning
+    # before any send/agent/case logic is what guarantees the holding ack is silenced too.
+    ai_muted = await c.conversations.get_ai_muted(conversation_id)
+    if ai_muted or (paused_until is not None and now < paused_until):
         await c.conversations.mark_answered(batch.ids)
         logger.info(
-            "batch of %d message(s) stored but not answered: conversation %s is paused until %s",
+            "batch of %d message(s) stored but not answered: conversation %s is %s",
             len(batch.ids),
             conversation_id,
-            paused_until,
+            "muted (no more AI)" if ai_muted else f"paused until {paused_until}",
         )
         return False
 

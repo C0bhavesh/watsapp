@@ -920,6 +920,7 @@ async def list_conversations(
     thread_ids = [thread_id_by_phone[p] for p in page_phones]
     unread_by_thread = await c.conversations.count_unread_messages_batch(thread_ids)
     paused_by_thread = await c.conversations.get_paused_until_batch(thread_ids)
+    muted_by_thread = await c.conversations.get_ai_muted_batch(thread_ids)
     # Exchange + mirror lookups touch tables/features that can be mid-migration in some environments
     # (documented in error_learnings.md 2026-08-21/24) -- a failure there must degrade this list to
     # "no exchange badges / no order names", never 500 the whole thread list. Same guard nature as
@@ -961,6 +962,7 @@ async def list_conversations(
         unread_count = unread_by_thread.get(thread_id, 0)
         paused_until = paused_by_thread.get(thread_id)
         ai_paused = paused_until is not None and paused_until > now
+        ai_muted = muted_by_thread.get(thread_id, False)
 
         exchange_requests_for_phone = exchanges_by_phone.get(norm, [])
         exchange_unprocessed = any(
@@ -981,6 +983,7 @@ async def list_conversations(
                 "order_names": order_names,
                 "unread_count": unread_count,
                 "ai_paused": ai_paused,
+                "ai_muted": ai_muted,
                 "case_open": thread_id in open_case_ids,
                 "exchange_unprocessed": exchange_unprocessed,
                 "exchange_processed": exchange_processed,
@@ -1160,6 +1163,7 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
     order_summaries = [_order_summary(o, exchanges_by_order_gid.get(o.gid)) for o in orders_sorted]
 
     paused_until = await c.conversations.get_paused_until(thread_id)
+    ai_muted = await c.conversations.get_ai_muted(thread_id)
     # Opening a thread marks it read. Since 2026-08-29 this endpoint fires on click-open and only on
     # a poll tick where the cheap /activity check detected a real change (not every tick) -- so
     # mark_read still runs whenever new content actually arrives, just not on a no-op tick. Placed
@@ -1173,6 +1177,7 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         "entries": entries,
         "orders": order_summaries,
         "paused_until": paused_until.isoformat() if paused_until else None,
+        "ai_muted": ai_muted,
         "case_open": await _case_open(c, thread_id),
     }
 
@@ -1241,6 +1246,7 @@ async def get_conversation_activity(thread_id: int) -> dict[str, object]:
         "paused_until": (
             activity.paused_until.isoformat() if activity.paused_until is not None else None
         ),
+        "ai_muted": activity.ai_muted,
         "case_open": await _case_open(c, thread_id),
     }
 
@@ -1308,19 +1314,43 @@ async def resume_conversation(thread_id: int) -> dict[str, object]:
     Reuses the existing pause_until/get_paused_until primitives (core/conversation.py's pause
     check is ``now < paused_until``) -- setting ``until`` to now is equivalent to clearing the
     pause, so no new store method is needed. A conversation that isn't currently paused is a
-    harmless no-op. Resume AI also resolves the open support case.
+    harmless no-op. Resume AI also resolves the open support case AND clears the "No more AI" mute
+    (owner decision 2026-12-13) -- it is the single action that puts the AI fully back in charge,
+    so it must undo both the transient pause and the persistent mute.
     """
     c = get_container()
     user_id = await c.conversations.get_user_id(thread_id)
     if user_id is None:
         raise HTTPException(status_code=404, detail="thread not found")
     await c.conversations.pause_until(thread_id, datetime.now(UTC))
+    await c.conversations.set_ai_muted(thread_id, False)
     try:
         await c.cases.resolve_open_for_conversation(thread_id, datetime.now(UTC), "admin")
     except Exception as exc:
         logger.warning("case resolve failed for thread %s: type=%s", thread_id, type(exc).__name__)
     _audit("resume_ai", "success", resource=f"thread:{thread_id}")
     return {"ok": True}
+
+
+@admin_router.post("/conversations/{thread_id}/no-more-ai", dependencies=[Depends(require_admin)])
+async def mute_conversation(thread_id: int) -> dict[str, object]:
+    """Mute the AI for one chat -- the "No more AI" button (owner decision 2026-12-13).
+
+    While muted, core/conversation.py's inbound free-text path stays COMPLETELY SILENT to this
+    customer -- no AI reply AND no case-open holding ack. The inbound message is still stored and
+    marks the thread unread. Deterministic / system sends (order-confirmation push, proactive
+    shipping updates, safe Confirm/Cancel & size-change button taps) are unaffected -- none consult
+    the mute. Backed by the dedicated ``ai_muted`` flag, NOT paused_until, so a later manual reply
+    (which resets paused_until) cannot silently re-enable the AI. Only "Resume AI" clears it.
+    Idempotent -- muting an already-muted chat is a harmless no-op. Returns the new state.
+    """
+    c = get_container()
+    user_id = await c.conversations.get_user_id(thread_id)
+    if user_id is None:
+        raise HTTPException(status_code=404, detail="thread not found")
+    await c.conversations.set_ai_muted(thread_id, True)
+    _audit("no_more_ai", "success", resource=f"thread:{thread_id}")
+    return {"ok": True, "ai_muted": True}
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

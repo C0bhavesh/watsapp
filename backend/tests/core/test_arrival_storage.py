@@ -117,6 +117,31 @@ async def test_paused_inbound_is_stored_and_marked_answered(h: _Harness) -> None
     assert [m.content for m in stored] == ["still there?"]
 
 
+async def test_muted_inbound_is_stored_and_marked_answered(h: _Harness) -> None:
+    # "No more AI" mute (owner decision 2026-12-13): a muted chat stays COMPLETELY SILENT to the
+    # customer's inbound free-text -- no AI reply AND no holding ack -- but the message is still
+    # stored. Mirrors the paused short-circuit: no send, no agent call, marked answered.
+    conversation_id = await h.c.conversations.get_or_create(PHONE)
+    await h.c.conversations.set_ai_muted(conversation_id, True)
+    await conv.run_turn(h.c, _event("please cancel my order"))
+    assert h.sent == [] and h.contexts == []
+    assert await h.c.conversations.unanswered_user_messages(conversation_id) == []
+    stored = await h.c.conversations.recent_messages(conversation_id, 10)
+    assert [m.content for m in stored] == ["please cancel my order"]
+
+
+async def test_unmuting_restores_ai_replies(h: _Harness) -> None:
+    # Regression: clearing the mute (what "Resume AI" does) returns the chat to normal AI answering.
+    conversation_id = await h.c.conversations.get_or_create(PHONE)
+    await h.c.conversations.set_ai_muted(conversation_id, True)
+    await conv.run_turn(h.c, _event("where is my order"))
+    assert h.sent == []
+
+    await h.c.conversations.set_ai_muted(conversation_id, False)
+    await conv.run_turn(h.c, _event("where is my order"))
+    assert h.sent == ["hi there"]
+
+
 async def test_history_excludes_the_new_message_but_keeps_earlier_turns(h: _Harness) -> None:
     conversation_id = await h.c.conversations.get_or_create(PHONE)
     await h.c.conversations.append_message(conversation_id, "user", "earlier question")

@@ -851,31 +851,57 @@ async def pool():
     await p.close()
 
 
+async def _cleanup_orders(
+    pool: LazyPool, order_gids: list[str], customer_gids: list[str] | None = None
+) -> None:
+    """Delete exactly the rows a PG test created, matched by its own generated gids -- never a
+    broad delete of the shared test DB. Deleting an order cascades to its order_items and
+    fulfillments (schema ON DELETE CASCADE); customers are removed separately AFTER the orders
+    (orders.customer_gid is ON DELETE SET NULL, so the order rows must go first)."""
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM orders WHERE gid = ANY($1::text[])", order_gids)
+        if customer_gids:
+            await conn.execute("DELETE FROM customers WHERE gid = ANY($1::text[])", customer_gids)
+
+
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_upsert_fulfillment_pg_round_trips_onto_get_mirrored_order(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await store.upsert_order_mirror(_order(gid=gid, customer=None))
-    await store.upsert_fulfillment(gid, _fulfillment(gid=f"gid://f/{uuid.uuid4()}"))
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, customer=None))
+        await store.upsert_fulfillment(gid, _fulfillment(gid=f"gid://f/{uuid.uuid4()}"))
 
-    result = await store.get_mirrored_order(gid)
+        result = await store.get_mirrored_order(gid)
 
-    assert result is not None
-    assert len(result.fulfillments) == 1
-    assert result.fulfillments[0].tracking_number == "AWB123"
-    assert result.fulfillments[0].tracking_company == "Delhivery"
+        assert result is not None
+        assert len(result.fulfillments) == 1
+        assert result.fulfillments[0].tracking_number == "AWB123"
+        assert result.fulfillments[0].tracking_company == "Delhivery"
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_upsert_order_mirror_pg_created_at_round_trips(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await store.upsert_order_mirror(
-        _order(gid=gid, customer=None, created_at="2026-07-28T03:14:46-04:00")
-    )
-    result = await store.get_mirrored_order(gid)
-    assert result is not None
-    assert result.created_at == "2026-07-28T03:14:46-04:00"
+    try:
+        await store.upsert_order_mirror(
+            _order(gid=gid, customer=None, created_at="2026-07-28T03:14:46-04:00")
+        )
+        result = await store.get_mirrored_order(gid)
+        assert result is not None
+        assert result.created_at is not None
+        # order_created_at is a Postgres timestamptz, which normalizes to UTC on read -- so the
+        # round trip preserves the INSTANT, not Shopify's original offset string. Compare moments,
+        # not text (the in-memory store keeps the verbatim offset; the two impls legitimately
+        # differ in representation of the same instant).
+        assert datetime.fromisoformat(result.created_at) == datetime.fromisoformat(
+            "2026-07-28T03:14:46-04:00"
+        )
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -883,16 +909,21 @@ async def test_upsert_fulfillment_pg_cascade_deletes_with_order(pool: LazyPool) 
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+9198{uuid.uuid4().int % 100000000:08d}"
-    await store.upsert_order_mirror(
-        _order(gid=gid, phone=phone, shipping_phone=None, billing_phone=None, customer=None)
-    )
-    await store.upsert_fulfillment(gid, _fulfillment(gid=f"gid://f/{uuid.uuid4()}"))
-    await store.delete_by_phone(phone)
-    async with pool.acquire() as conn:
-        remaining = await conn.fetchval(
-            "SELECT count(*) FROM fulfillments WHERE order_gid = $1", gid
+    try:
+        await store.upsert_order_mirror(
+            _order(gid=gid, phone=phone, shipping_phone=None, billing_phone=None, customer=None)
         )
-    assert remaining == 0
+        await store.upsert_fulfillment(gid, _fulfillment(gid=f"gid://f/{uuid.uuid4()}"))
+        await store.delete_by_phone(phone)
+        async with pool.acquire() as conn:
+            remaining = await conn.fetchval(
+                "SELECT count(*) FROM fulfillments WHERE order_gid = $1", gid
+            )
+        assert remaining == 0
+    finally:
+        # delete_by_phone above already removes the row on the happy path; this is the safety net
+        # for a mid-body failure before that call.
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -902,23 +933,28 @@ async def test_upsert_order_mirror_pg_dedupes_customer_and_order_and_items(
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     customer_gid = f"gid://shopify/Customer/{uuid.uuid4()}"
-    await store.upsert_order_mirror(_order(gid=gid, customer=_customer(gid=customer_gid)))
-    await store.upsert_order_mirror(
-        _order(
-            gid=gid,
-            customer=_customer(gid=customer_gid, city="Mumbai"),
-            line_items=(LineItem(title="New Item", quantity=2, variant_title=None, price=None),),
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, customer=_customer(gid=customer_gid)))
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid,
+                customer=_customer(gid=customer_gid, city="Mumbai"),
+                line_items=(
+                    LineItem(title="New Item", quantity=2, variant_title=None, price=None),
+                ),
+            )
         )
-    )
-    async with pool.acquire() as conn:
-        customer_count = await conn.fetchval(
-            "SELECT count(*) FROM customers WHERE gid = $1", customer_gid
-        )
-        order_count = await conn.fetchval("SELECT count(*) FROM orders WHERE gid = $1", gid)
-        items = await conn.fetch("SELECT title FROM order_items WHERE order_gid = $1", gid)
-    assert customer_count == 1
-    assert order_count == 1
-    assert [str(r["title"]) for r in items] == ["New Item"]
+        async with pool.acquire() as conn:
+            customer_count = await conn.fetchval(
+                "SELECT count(*) FROM customers WHERE gid = $1", customer_gid
+            )
+            order_count = await conn.fetchval("SELECT count(*) FROM orders WHERE gid = $1", gid)
+            items = await conn.fetch("SELECT title FROM order_items WHERE order_gid = $1", gid)
+        assert customer_count == 1
+        assert order_count == 1
+        assert [str(r["title"]) for r in items] == ["New Item"]
+    finally:
+        await _cleanup_orders(pool, [gid], [customer_gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -934,23 +970,26 @@ async def test_upsert_order_mirror_pg_older_update_does_not_revert_the_row(
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     newer = "2026-08-11T12:00:00+00:00"
     older = "2026-08-11T09:00:00+00:00"
-    await store.upsert_order_mirror(
-        _order(gid=gid, customer=None, fulfillment_status="FULFILLED", updated_at=newer)
-    )
-    await store.upsert_order_mirror(
-        _order(gid=gid, customer=None, fulfillment_status="UNFULFILLED", updated_at=older)
-    )
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT fulfillment_status, updated_at FROM orders WHERE gid = $1", gid
+    try:
+        await store.upsert_order_mirror(
+            _order(gid=gid, customer=None, fulfillment_status="FULFILLED", updated_at=newer)
         )
-        items = await conn.fetch("SELECT title FROM order_items WHERE order_gid = $1", gid)
-    assert row is not None
-    assert str(row["fulfillment_status"]) == "FULFILLED"
-    assert row["updated_at"] == datetime.fromisoformat(newer)
-    # The stale delivery must not have replaced the items either (the DELETE + re-INSERT is
-    # skipped when the guarded upsert returns no row).
-    assert [str(r["title"]) for r in items] == ["Blue Kurti"]
+        await store.upsert_order_mirror(
+            _order(gid=gid, customer=None, fulfillment_status="UNFULFILLED", updated_at=older)
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT fulfillment_status, updated_at FROM orders WHERE gid = $1", gid
+            )
+            items = await conn.fetch("SELECT title FROM order_items WHERE order_gid = $1", gid)
+        assert row is not None
+        assert str(row["fulfillment_status"]) == "FULFILLED"
+        assert row["updated_at"] == datetime.fromisoformat(newer)
+        # The stale delivery must not have replaced the items either (the DELETE + re-INSERT is
+        # skipped when the guarded upsert returns no row).
+        assert [str(r["title"]) for r in items] == ["Blue Kurti"]
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -966,38 +1005,44 @@ async def test_upsert_order_mirror_pg_older_delivery_does_not_revert_the_address
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     customer_gid = f"gid://shopify/Customer/{uuid.uuid4()}"
     unchanged = "2026-01-01T00:00:00+00:00"
-    await store.upsert_order_mirror(
-        _order(
-            gid=gid,
-            updated_at="2026-08-11T12:00:00+00:00",
-            customer=_customer(gid=customer_gid, city="Pune", updated_at=unchanged),
+    try:
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid,
+                updated_at="2026-08-11T12:00:00+00:00",
+                customer=_customer(gid=customer_gid, city="Pune", updated_at=unchanged),
+            )
         )
-    )
-    await store.upsert_order_mirror(
-        _order(
-            gid=gid,
-            updated_at="2026-08-11T09:00:00+00:00",
-            customer=_customer(gid=customer_gid, city="Mumbai", updated_at=unchanged),
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid,
+                updated_at="2026-08-11T09:00:00+00:00",
+                customer=_customer(gid=customer_gid, city="Mumbai", updated_at=unchanged),
+            )
         )
-    )
-    async with pool.acquire() as conn:
-        city = await conn.fetchval("SELECT city FROM customers WHERE gid = $1", customer_gid)
-    assert str(city) == "Pune"
+        async with pool.acquire() as conn:
+            city = await conn.fetchval("SELECT city FROM customers WHERE gid = $1", customer_gid)
+        assert str(city) == "Pune"
+    finally:
+        await _cleanup_orders(pool, [gid], [customer_gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_upsert_customer_pg_older_update_does_not_revert_the_row(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Customer/{uuid.uuid4()}"
-    await store.upsert_customer(
-        _customer(gid=gid, city="Pune", updated_at="2026-08-11T12:00:00+00:00")
-    )
-    await store.upsert_customer(
-        _customer(gid=gid, city="Mumbai", updated_at="2026-08-11T09:00:00+00:00")
-    )
-    async with pool.acquire() as conn:
-        city = await conn.fetchval("SELECT city FROM customers WHERE gid = $1", gid)
-    assert str(city) == "Pune"
+    try:
+        await store.upsert_customer(
+            _customer(gid=gid, city="Pune", updated_at="2026-08-11T12:00:00+00:00")
+        )
+        await store.upsert_customer(
+            _customer(gid=gid, city="Mumbai", updated_at="2026-08-11T09:00:00+00:00")
+        )
+        async with pool.acquire() as conn:
+            city = await conn.fetchval("SELECT city FROM customers WHERE gid = $1", gid)
+        assert str(city) == "Pune"
+    finally:
+        await _cleanup_orders(pool, [], [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -1007,11 +1052,14 @@ async def test_upsert_order_mirror_pg_cancelled_at_round_trips(pool: LazyPool) -
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     cancelled_at = "2026-07-28T00:00:00+00:00"
-    await store.upsert_order_mirror(_order(gid=gid, customer=None, cancelled_at=cancelled_at))
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT cancelled_at FROM orders WHERE gid = $1", gid)
-    assert row is not None
-    assert row["cancelled_at"] == datetime.fromisoformat(cancelled_at)
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, customer=None, cancelled_at=cancelled_at))
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT cancelled_at FROM orders WHERE gid = $1", gid)
+        assert row is not None
+        assert row["cancelled_at"] == datetime.fromisoformat(cancelled_at)
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -1021,17 +1069,20 @@ async def test_get_mirrored_order_pg_returns_full_order_with_items_and_customer(
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     customer_gid = f"gid://shopify/Customer/{uuid.uuid4()}"
-    await store.upsert_order_mirror(_order(gid=gid, customer=_customer(gid=customer_gid)))
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, customer=_customer(gid=customer_gid)))
 
-    result = await store.get_mirrored_order(gid)
+        result = await store.get_mirrored_order(gid)
 
-    assert result is not None
-    assert result.gid == gid
-    assert result.name == "tavas3733"
-    assert len(result.line_items) == 1
-    assert result.line_items[0].title == "Blue Kurti"
-    assert result.customer is not None
-    assert result.customer.first_name == "Suman"
+        assert result is not None
+        assert result.gid == gid
+        assert result.name == "tavas3733"
+        assert len(result.line_items) == 1
+        assert result.line_items[0].title == "Blue Kurti"
+        assert result.customer is not None
+        assert result.customer.first_name == "Suman"
+    finally:
+        await _cleanup_orders(pool, [gid], [customer_gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
@@ -1045,30 +1096,42 @@ async def test_get_mirrored_order_pg_missing_gid_returns_none(pool: LazyPool) ->
 async def test_get_mirrored_order_pg_no_customer_returns_none_customer(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await store.upsert_order_mirror(_order(gid=gid, customer=None))
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, customer=None))
 
-    result = await store.get_mirrored_order(gid)
+        result = await store.get_mirrored_order(gid)
 
-    assert result is not None
-    assert result.customer is None
+        assert result is not None
+        assert result.customer is None
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_find_mirrored_order_by_name_pg_normalizes_bare_digits(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
-    await store.upsert_order_mirror(_order(gid=gid, name="tavas3733", customer=None))
+    # A per-run unique order number keeps the bare-digit normalization exercised (search the bare
+    # digits -> normalize_order_name prepends the "tavas" prefix -> match o.name) while guaranteeing
+    # the lookup cannot collide with a stale "tavas3733" row left by an earlier run. 9 digits fit
+    # the orders.order_number int4 column (see _order_number_from_name's digit-run cap).
+    number = uuid.uuid4().int % 900_000_000 + 100_000_000
+    try:
+        await store.upsert_order_mirror(_order(gid=gid, name=f"tavas{number}", customer=None))
 
-    result = await store.find_mirrored_order_by_name("3733")
+        result = await store.find_mirrored_order_by_name(str(number))
 
-    assert result is not None
-    assert result.gid == gid
+        assert result is not None
+        assert result.gid == gid
+    finally:
+        await _cleanup_orders(pool, [gid])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_find_mirrored_order_by_name_pg_miss_returns_none(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
-    result = await store.find_mirrored_order_by_name("tavas000000000")
+    # A per-run unique name this test never inserts -- robustly a miss even against leftover rows.
+    result = await store.find_mirrored_order_by_name(f"tavasmiss{uuid.uuid4().hex}")
     assert result is None
 
 
@@ -1080,30 +1143,42 @@ async def test_find_mirrored_orders_by_phone_pg_matches_buyer_or_shipping_phone(
     # o.shipping_phone (billing stays excluded), so both a buyer-phone order and a shipping-only
     # order surface, but a billing-only contact number does not.
     store = PostgresIngestStore(pool)
-    phone = "+919876500000"
+    # A per-run unique phone so the match set is exactly this test's three orders, never a stale
+    # "+919876500000" row from an earlier run.
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     gid_buyer = f"gid://shopify/Order/{uuid.uuid4()}"
     gid_ship = f"gid://shopify/Order/{uuid.uuid4()}"
     gid_bill = f"gid://shopify/Order/{uuid.uuid4()}"
-    await store.upsert_order_mirror(
-        _order(gid=gid_buyer, phone=phone, shipping_phone=None, billing_phone=None, customer=None)
-    )
-    await store.upsert_order_mirror(
-        _order(gid=gid_ship, phone=None, shipping_phone=phone, billing_phone=None, customer=None)
-    )
-    await store.upsert_order_mirror(
-        _order(gid=gid_bill, phone=None, shipping_phone=None, billing_phone=phone, customer=None)
-    )
+    try:
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid_buyer, phone=phone, shipping_phone=None, billing_phone=None, customer=None
+            )
+        )
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid_ship, phone=None, shipping_phone=phone, billing_phone=None, customer=None
+            )
+        )
+        await store.upsert_order_mirror(
+            _order(
+                gid=gid_bill, phone=None, shipping_phone=None, billing_phone=phone, customer=None
+            )
+        )
 
-    results = await store.find_mirrored_orders_by_phone(phone)
+        results = await store.find_mirrored_orders_by_phone(phone)
 
-    # buyer + shipping surface; billing-only order NOT returned
-    assert {o.gid for o in results} == {gid_buyer, gid_ship}
+        # buyer + shipping surface; billing-only order NOT returned
+        assert {o.gid for o in results} == {gid_buyer, gid_ship}
+    finally:
+        await _cleanup_orders(pool, [gid_buyer, gid_ship, gid_bill])
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 async def test_find_mirrored_orders_by_phone_pg_no_match_returns_empty(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
-    results = await store.find_mirrored_orders_by_phone("+919000000000")
+    # A per-run unique phone this test never inserts -- robustly empty even against leftover rows.
+    results = await store.find_mirrored_orders_by_phone(f"+91{uuid.uuid4().int % 10**10:010d}")
     assert results == []
 
 
@@ -1112,21 +1187,27 @@ async def test_find_mirrored_orders_by_phone_pg_caps_at_ten_most_recent(pool: La
     # A backfilled customer with >10 orders (the fast-path order_mappings table is empty for
     # backfilled history) must return only the 10 most-recently-updated, ordered DESC.
     store = PostgresIngestStore(pool)
-    phone = "+919222200000"
-    for i in range(12):
-        await store.upsert_order_mirror(
-            _order(
-                gid=f"gid://shopify/Order/{uuid.uuid4()}",
-                phone=phone,
-                shipping_phone=None,
-                billing_phone=None,
-                customer=None,
-                updated_at=f"2026-08-{i + 1:02d}T00:00:00+00:00",
+    # A per-run unique phone so the 12 inserted orders are the ONLY matches -- otherwise stale rows
+    # for a fixed phone would skew which ten (and in what order) come back.
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    gids = [f"gid://shopify/Order/{uuid.uuid4()}" for _ in range(12)]
+    try:
+        for i, gid in enumerate(gids):
+            await store.upsert_order_mirror(
+                _order(
+                    gid=gid,
+                    phone=phone,
+                    shipping_phone=None,
+                    billing_phone=None,
+                    customer=None,
+                    updated_at=f"2026-08-{i + 1:02d}T00:00:00+00:00",
+                )
             )
-        )
 
-    results = await store.find_mirrored_orders_by_phone(phone)
+        results = await store.find_mirrored_orders_by_phone(phone)
 
-    assert len(results) == 10
-    returned = [o.updated_at for o in results]
-    assert returned == sorted(returned, reverse=True)  # newest first
+        assert len(results) == 10
+        returned = [o.updated_at for o in results]
+        assert returned == sorted(returned, reverse=True)  # newest first
+    finally:
+        await _cleanup_orders(pool, gids)

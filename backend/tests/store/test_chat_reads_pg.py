@@ -246,12 +246,20 @@ async def test_find_order_actions_by_wa_ids_dual_key_pg(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     raw_wa_id = f"91{uuid.uuid4().int % 10**10:010d}"  # written RAW, no leading +
-    await store.record_order_action(gid, "confirm", raw_wa_id, "wamid.x", "ok", None)
+    try:
+        await store.record_order_action(gid, "confirm", raw_wa_id, "wamid.x", "ok", None)
 
-    # The read must find it via the normalized (+-prefixed) candidate too.
-    rows = await store.find_order_actions_by_wa_ids([f"+{raw_wa_id}", raw_wa_id], limit=10)
+        # The read must find it via the normalized (+-prefixed) candidate too.
+        rows = await store.find_order_actions_by_wa_ids([f"+{raw_wa_id}", raw_wa_id], limit=10)
 
-    assert any(r.order_gid == gid for r in rows)
+        assert any(r.order_gid == gid for r in rows)
+    finally:
+        # Remove only the row this test created, matched by its generated order_gid.
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM order_actions WHERE order_gid = ANY($1::text[])",
+                [gid],
+            )
 
 
 async def test_find_order_actions_by_order_gid_spans_actors_pg(pool: LazyPool) -> None:
@@ -259,17 +267,27 @@ async def test_find_order_actions_by_order_gid_spans_actors_pg(pool: LazyPool) -
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     actor_a = f"91{uuid.uuid4().int % 10**10:010d}"
     actor_b = f"91{uuid.uuid4().int % 10**10:010d}"
-    await store.record_order_action(
-        gid, "size_change_requested", actor_a, "wamid.a", "started", None
-    )
-    await store.record_order_action(gid, "size_change_requested", actor_b, "wamid.b", "ok", None)
-    # Noise: a different action on this order must not come back.
-    await store.record_order_action(gid, "confirm", actor_a, "wamid.c", "ok", None)
+    try:
+        await store.record_order_action(
+            gid, "size_change_requested", actor_a, "wamid.a", "started", None
+        )
+        await store.record_order_action(
+            gid, "size_change_requested", actor_b, "wamid.b", "ok", None
+        )
+        # Noise: a different action on this order must not come back.
+        await store.record_order_action(gid, "confirm", actor_a, "wamid.c", "ok", None)
 
-    rows = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
+        rows = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
 
-    assert {r.result for r in rows} == {"started", "ok"}
-    assert all(r.action == "size_change_requested" and r.order_gid == gid for r in rows)
+        assert {r.result for r in rows} == {"started", "ok"}
+        assert all(r.action == "size_change_requested" and r.order_gid == gid for r in rows)
+    finally:
+        # Remove only the rows this test created, matched by its generated order_gid.
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM order_actions WHERE order_gid = ANY($1::text[])",
+                [gid],
+            )
 
 
 async def test_claim_size_edit_allows_one_started_row_per_order_pg(pool: LazyPool) -> None:
@@ -333,14 +351,24 @@ async def test_distinct_order_action_wa_ids_recency_pg(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
     older = f"91{uuid.uuid4().int % 10**10:010d}"
     newer = f"91{uuid.uuid4().int % 10**10:010d}"
-    await store.record_order_action(f"gid://o/{uuid.uuid4()}", "confirm", older, "m1", "ok", None)
-    await store.record_order_action(f"gid://o/{uuid.uuid4()}", "confirm", newer, "m2", "ok", None)
+    older_gid = f"gid://o/{uuid.uuid4()}"
+    newer_gid = f"gid://o/{uuid.uuid4()}"
+    try:
+        await store.record_order_action(older_gid, "confirm", older, "m1", "ok", None)
+        await store.record_order_action(newer_gid, "confirm", newer, "m2", "ok", None)
 
-    rows = await store.distinct_order_action_wa_ids(limit=100)
-    seen = [(w, ts) for w, ts in rows if w in (older, newer)]
-    ranks = {w: i for i, (w, _) in enumerate(seen)}
-    assert ranks[newer] < ranks[older]
-    assert all(ts is not None for _, ts in seen)
+        rows = await store.distinct_order_action_wa_ids(limit=100)
+        seen = [(w, ts) for w, ts in rows if w in (older, newer)]
+        ranks = {w: i for i, (w, _) in enumerate(seen)}
+        assert ranks[newer] < ranks[older]
+        assert all(ts is not None for _, ts in seen)
+    finally:
+        # Remove only the rows this test created, matched by its two generated order_gids.
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM order_actions WHERE order_gid = ANY($1::text[])",
+                [older_gid, newer_gid],
+            )
 
 
 async def _send_outbound_pg(store: PostgresIngestStore, phone: str, wamid: str) -> None:

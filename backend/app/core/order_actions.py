@@ -382,9 +382,14 @@ async def _handle_size_confirm(
         return
 
     # Eligible. Atomically claim the single allowed edit for this order (inserts `started`) BEFORE
-    # the mutation: of two concurrent taps only the claim winner may edit.
+    # the mutation, backed by the partial unique index ux_order_actions_size_change_started (one
+    # `started` row per order for the size-change action, security Medium #1, owner-approved
+    # 2026-12-12): of two concurrent Confirm taps EXACTLY one wins -- claim_size_edit returns True
+    # only for the caller whose INSERT landed. prior_size_edit remains the cheap early check
+    # upstream. It RAISES if the claim cannot be made (e.g. the index is absent on an older DB), so
+    # the caller fails closed and opens a case -- never a silent double-edit.
     try:
-        claimed = await _claim_size_edit(c, event, gid)
+        claimed = await c.ingest.claim_size_edit(gid, event.wa_id, event.message_id)
     except Exception:
         # The claim could not be made (e.g. the atomic index is absent on an older DB, or a store
         # error). Fail closed -- never risk a silent double-edit -- and open a case.
@@ -445,19 +450,6 @@ async def _handle_size_confirm(
             order=order.name, product=line.title, new=new_size
         ),
     )
-
-
-async def _claim_size_edit(c: Container, event: Event, gid: str) -> bool:
-    """Atomically claim the one size edit allowed per order by inserting its ``started`` audit row.
-
-    Backed by the partial unique index ``ux_order_actions_size_change_started`` (one ``started``
-    row per order for the size-change action), so of two concurrent Confirm taps EXACTLY one wins:
-    this returns True only for the caller whose INSERT landed, False for the loser (security
-    Medium #1, owner-approved 2026-12-12). ``prior_size_edit`` remains the cheap early check
-    upstream. RAISES if the claim cannot be made (e.g. the index is absent on an older DB) so the
-    caller fails closed and opens a case -- never a silent double-edit.
-    """
-    return await c.ingest.claim_size_edit(gid, event.wa_id, event.message_id)
 
 
 async def _record_size_change_committed(

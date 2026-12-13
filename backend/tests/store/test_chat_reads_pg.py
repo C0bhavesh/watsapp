@@ -276,9 +276,13 @@ async def test_claim_size_edit_allows_one_started_row_per_order_pg(pool: LazyPoo
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     assert await store.claim_size_edit(gid, "919664290413", "m1") is True
+    # A second claim for the SAME order loses (the one `started` row already exists).
     assert await store.claim_size_edit(gid, "911111111111", "m2") is False
     rows = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
     assert [r.result for r in rows] == ["started"]
+    # A DIFFERENT order claims independently -- the partial unique index is per order_gid.
+    other_gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    assert await store.claim_size_edit(other_gid, "919664290413", "m3") is True
 
 
 async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:

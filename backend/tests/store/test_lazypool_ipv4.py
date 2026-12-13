@@ -53,9 +53,7 @@ async def test_supabase_host_pins_ipv4_and_ssl(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
-        lambda *a, **k: [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (_FAKE_IPV4, 6543))
-        ],
+        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (_FAKE_IPV4, 6543))],
     )
     monkeypatch.setattr(asyncpg, "create_pool", _capturing_create_pool(captured))
 

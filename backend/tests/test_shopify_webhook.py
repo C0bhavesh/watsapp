@@ -37,7 +37,8 @@ def payload(gid: str = "gid://shopify/Order/1") -> dict:
         "email": "c@example.com",
         "customer": {
             "admin_graphql_api_id": "gid://shopify/Customer/9001",
-            "first_name": "Suman", "last_name": "B",
+            "first_name": "Suman",
+            "last_name": "B",
         },
         "shipping_address": {"phone": "+919664290413"},
         "tags": "COD",
@@ -53,9 +54,7 @@ def sign(body: bytes) -> str:
 
 
 def sign_with(secret: str, body: bytes) -> str:
-    return base64.b64encode(
-        hmac_lib.new(secret.encode(), body, hashlib.sha256).digest()
-    ).decode()
+    return base64.b64encode(hmac_lib.new(secret.encode(), body, hashlib.sha256).digest()).decode()
 
 
 async def post(body: bytes, headers: dict) -> httpx.Response:
@@ -95,7 +94,8 @@ async def test_orders_create_ingests_and_queues() -> None:
     # hi-IN customer locale (the free-form conversation still uses the customer's language).
     assert params["language"] == "en"
     assert params["buttons"] == [
-        "order:confirm:gid://shopify/Order/1", "order:cancel:gid://shopify/Order/1",
+        "order:confirm:gid://shopify/Order/1",
+        "order:cancel:gid://shopify/Order/1",
     ]
     assert params["body_params"]["customer_name"] == "Suman B"
     assert params["body_params"]["order_id"] == "tavas3733"
@@ -154,9 +154,12 @@ def _payload_with_product(gid: str = "gid://shopify/Order/img1") -> dict:
     p = payload(gid)
     p["line_items"] = [
         {
-            "title": "Chic Kurta Set", "product_id": 15061451407728,
+            "title": "Chic Kurta Set",
+            "product_id": 15061451407728,
             "variant_id": 53472318620016,
-            "variant_title": "Cream / M", "quantity": 1, "price": "1299.00",
+            "variant_title": "Cream / M",
+            "quantity": 1,
+            "price": "1299.00",
         }
     ]
     return p
@@ -378,7 +381,8 @@ async def test_fulfillments_topic_populates_the_mirror(topic: str) -> None:
     store = get_container().ingest
     fulfillment_gid = fulfillment_payload(order_gid).get("admin_graphql_api_id")
     assert set(store.outbound) == {  # type: ignore[attr-defined]
-        f"order_created:{order_gid}", f"fulfillment_shipped:{fulfillment_gid}",
+        f"order_created:{order_gid}",
+        f"fulfillment_shipped:{fulfillment_gid}",
     }
 
 
@@ -388,9 +392,7 @@ async def test_fulfillment_with_tracking_sends_order_shipped() -> None:
     await post(body, headers(body, webhook_id="wh-o-500"))
 
     fulfillment_gid = "gid://shopify/Fulfillment/500"
-    fbody = json.dumps(
-        fulfillment_payload(order_gid, fulfillment_gid)
-    ).encode()
+    fbody = json.dumps(fulfillment_payload(order_gid, fulfillment_gid)).encode()
     resp = await post(fbody, headers(fbody, topic="fulfillments/create", webhook_id="wh-f-500"))
 
     assert resp.status_code == 200
@@ -401,7 +403,10 @@ async def test_fulfillment_with_tracking_sends_order_shipped() -> None:
     assert params["template"] == "order_shipped"
     assert params["language"] == "en"
     assert params["body_params"] == [
-        "Suman B", "tavas3733", "Delhivery", "https://www.delhivery.com/track/AWB0099887766",
+        "Suman B",
+        "tavas3733",
+        "Delhivery",
+        "https://www.delhivery.com/track/AWB0099887766",
     ]
     assert "buttons" not in params
     # No delivered notification -- shipment_status is absent from this payload.
@@ -425,7 +430,8 @@ async def test_fulfillment_replay_does_not_re_enqueue_shipped() -> None:
 
     store = get_container().ingest
     shipped_rows = [
-        k for k in store.outbound  # type: ignore[attr-defined]
+        k
+        for k in store.outbound  # type: ignore[attr-defined]
         if k == f"fulfillment_shipped:{fulfillment_gid}"
     ]
     assert len(shipped_rows) == 1
@@ -739,9 +745,13 @@ async def test_orders_create_still_maps_and_queues_when_the_mirror_write_fails(
 
 def customer_payload(gid: str = "gid://shopify/Customer/555", city: str = "Pune") -> dict:
     return {
-        "id": 555, "admin_graphql_api_id": gid,
-        "first_name": "Anita", "last_name": "Rao", "email": "a@example.com",
-        "phone": "+919888888888", "default_address": {"city": city},
+        "id": 555,
+        "admin_graphql_api_id": gid,
+        "first_name": "Anita",
+        "last_name": "Rao",
+        "email": "a@example.com",
+        "phone": "+919888888888",
+        "default_address": {"city": city},
     }
 
 
@@ -749,9 +759,17 @@ async def test_customers_update_refreshes_a_known_customer_only() -> None:
     store = get_container().ingest
     await store.upsert_customer(  # the bot only knows customers whose order it mirrored
         Customer(
-            gid="gid://shopify/Customer/555", first_name="Anita", last_name="Rao",
-            email="a@example.com", phone="+919888888888", address_line1=None,
-            address_line2=None, city="Mumbai", state=None, postal_code=None, country=None,
+            gid="gid://shopify/Customer/555",
+            first_name="Anita",
+            last_name="Rao",
+            email="a@example.com",
+            phone="+919888888888",
+            address_line1=None,
+            address_line2=None,
+            city="Mumbai",
+            state=None,
+            postal_code=None,
+            country=None,
         )
     )
     body = json.dumps(customer_payload()).encode()
@@ -962,18 +980,14 @@ async def test_corrupt_client_secret_falls_through_to_signing_secret() -> None:
 
 async def test_foreign_shop_domain_403_and_nothing_ingested() -> None:
     body = json.dumps(payload()).encode()
-    resp = await post(
-        body, {**headers(body), "X-Shopify-Shop-Domain": "evil.myshopify.com"}
-    )
+    resp = await post(body, {**headers(body), "X-Shopify-Shop-Domain": "evil.myshopify.com"})
     assert resp.status_code == 403
     assert not get_container().ingest.webhooks  # type: ignore[attr-defined]
 
 
 async def test_matching_shop_domain_allowed() -> None:
     body = json.dumps(payload()).encode()
-    resp = await post(
-        body, {**headers(body), "X-Shopify-Shop-Domain": "thetavas.myshopify.com"}
-    )
+    resp = await post(body, {**headers(body), "X-Shopify-Shop-Domain": "thetavas.myshopify.com"})
     assert resp.status_code == 200
 
 
@@ -1004,12 +1018,25 @@ class _RecordingSender:
         self._result = result
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ):
         self.calls.append(
-            {"to": to, "template": template_name, "button_payloads": list(button_payloads),
-             "header_image_url": header_image_url, "timeout": timeout}
+            {
+                "to": to,
+                "template": template_name,
+                "button_payloads": list(button_payloads),
+                "header_image_url": header_image_url,
+                "timeout": timeout,
+            }
         )
         if isinstance(self._result, Exception):
             raise self._result
@@ -1139,15 +1166,24 @@ async def test_inline_send_touches_only_its_own_row(monkeypatch: pytest.MonkeyPa
     # An unrelated queued row that belongs to the backstop drain, not the inline path.
     other_gid = "gid://shopify/Order/other"
     await store.ingest_order_created(
-        "wh-other", "orders/create",
+        "wh-other",
+        "orders/create",
         MappingUpsert(
-            order_gid=other_gid, order_name="tavasX", order_number_int=9,
-            phone_e164="+911111111111", customer_name="X", email=None, language="en",
-            financial_status_at_create="PENDING", is_cod=True,
+            order_gid=other_gid,
+            order_name="tavasX",
+            order_number_int=9,
+            phone_e164="+911111111111",
+            customer_name="X",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
         ),
         OutboundDraft(
-            dedupe_key=f"order_created:{other_gid}", kind="order_confirmation",
-            phone_e164="+911111111111", payload_json="{}",
+            dedupe_key=f"order_created:{other_gid}",
+            kind="order_confirmation",
+            phone_e164="+911111111111",
+            payload_json="{}",
         ),
     )
 
@@ -1454,7 +1490,8 @@ async def test_out_for_delivery_is_queued_not_sent_inline_when_enabled() -> None
     assert [k for k in store.outbound if k == key] == [key]  # type: ignore[attr-defined]
     params = json.loads(store.outbound[key].payload_json)  # type: ignore[attr-defined]
     assert params == {
-        "template": "order_out_for_delivery", "language": "en",
+        "template": "order_out_for_delivery",
+        "language": "en",
         "body_params": ["Suman B", "tavas3733"],
     }
     assert store._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
@@ -1476,7 +1513,8 @@ async def test_out_for_delivery_is_never_queued_for_a_cancelled_order() -> None:
     await post(body, headers(body, webhook_id="wh-o-602"))
     store = get_container().ingest
     store.orders[order_gid] = replace(  # type: ignore[attr-defined]
-        store.orders[order_gid], cancelled_at="2026-12-09T00:00:00Z"  # type: ignore[attr-defined]
+        store.orders[order_gid],
+        cancelled_at="2026-12-09T00:00:00Z",  # type: ignore[attr-defined]
     )
     await get_container().config.set_plain("proactive_shipping", "on")
     await _ofd_event(order_gid, fgid, "wh-f-602")

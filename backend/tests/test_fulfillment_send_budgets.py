@@ -47,18 +47,38 @@ def test_webhook_budget_is_raised_but_fits_the_shopify_ack() -> None:
 
 async def test_delivered_sweep_send_uses_the_sweep_budget(budgets: list[float]) -> None:
     store = get_container().ingest
-    await store.upsert_order_mirror(Order(
-        gid=ORDER, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PAID", fulfillment_status="FULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None, customer_locale=None,
-    ))
-    await store.upsert_fulfillment(ORDER, Fulfillment(
-        gid=FGID, status="success", tracking_company="Delhivery", tracking_number="AWB1",
-        tracking_url=None,
-    ))
+    await store.upsert_order_mirror(
+        Order(
+            gid=ORDER,
+            name="tavas3733",
+            email=None,
+            phone=PHONE,
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="PAID",
+            fulfillment_status="FULFILLED",
+            cancelled_at=None,
+            tags=(),
+            payment_gateway_names=(),
+            total=None,
+            customer_locale=None,
+        )
+    )
+    await store.upsert_fulfillment(
+        ORDER,
+        Fulfillment(
+            gid=FGID,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number="AWB1",
+            tracking_url=None,
+        ),
+    )
     await store.set_fulfillment_shipment_status(FGID, "delivered")
     await store.record_pending_delivery_confirmation(
-        fulfillment_gid=FGID, order_gid=ORDER, phone_e164=PHONE,
+        fulfillment_gid=FGID,
+        order_gid=ORDER,
+        phone_e164=PHONE,
         due_at=datetime.now(UTC) - timedelta(minutes=1),
     )
     result = await run_delivery_confirm(get_container())

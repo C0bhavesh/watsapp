@@ -22,8 +22,14 @@ def lists(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[tuple[str, s
     sent: list[tuple[str, tuple[tuple[str, str], ...]]] = []
 
     async def fake_send_list(
-        http: object, cfg: object, to: str, body_text: str, button_text: str,
-        section_title: str, rows: object, timeout: float = 20.0,
+        http: object,
+        cfg: object,
+        to: str,
+        body_text: str,
+        button_text: str,
+        section_title: str,
+        rows: object,
+        timeout: float = 20.0,
     ) -> SendResult:
         sent.append((body_text, tuple(rows)))  # type: ignore[arg-type]
         return SendResult(ok=True, status_code=200, wamid="wamid.list", error=None)
@@ -72,9 +78,15 @@ async def _last_assistant(h: Harness) -> str:
 
 async def _seed_order(h: Harness) -> None:
     mapping = MappingUpsert(
-        order_gid="gid://shopify/Order/9", order_name="tavas3733", order_number_int=3733,
-        phone_e164=PHONE, customer_name="A", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid="gid://shopify/Order/9",
+        order_name="tavas3733",
+        order_number_int=3733,
+        phone_e164=PHONE,
+        customer_name="A",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     await h.c.ingest.ingest_order_created("wh-menu-1", "orders/create", mapping, None)
 
@@ -86,7 +98,10 @@ async def test_greeting_gets_one_list_menu_and_no_llm(
     await conv.run_turn(h.c, event(text, "wamid.g1"))
     assert len(lists) == 1
     assert [row_id for row_id, _t in lists[0][1]] == [  # type: ignore[index]
-        "menu:track", "menu:return", "menu:buy", "menu:team",
+        "menu:track",
+        "menu:return",
+        "menu:buy",
+        "menu:team",
     ]
     assert h.sent == []
     assert intents == [] and classified == []

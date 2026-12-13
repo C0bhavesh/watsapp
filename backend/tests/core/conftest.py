@@ -55,8 +55,9 @@ async def h(master_key: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[H
         http: object, cfg: object, to: str, body: str, timeout: float = 20.0
     ) -> SendResult:
         harness.sent.append(body)
-        return SendResult(ok=True, status_code=200, wamid=f"wamid.out.{len(harness.sent)}",
-                          error=None)
+        return SendResult(
+            ok=True, status_code=200, wamid=f"wamid.out.{len(harness.sent)}", error=None
+        )
 
     async def fake_send_ops_alert(
         http: object, cfg: object, to: str, text: str, timeout: float = 10.0

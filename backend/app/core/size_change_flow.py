@@ -70,7 +70,7 @@ async def prior_size_edit(ingest: "IngestStore", order_gid: str) -> bool:
 
 
 def _product_label(title: str, old_variant: ProductVariantInfo | None) -> str:
-    """"Kurta (Black)" -- the line title with the fixed (non-size) options folded in."""
+    """ "Kurta (Black)" -- the line title with the fixed (non-size) options folded in."""
     values = other_option_values(old_variant) if old_variant is not None else ()
     return f"{title} ({', '.join(values)})" if values else title
 
@@ -89,7 +89,11 @@ def _case(reason: SizeChangeReason, size: str, language: str) -> SizeOutcome:
 
 
 async def evaluate_size_change(
-    shopify: _Shopify, ingest: "IngestStore", wa_id: str, facts: SizeChangeFacts, language: str,
+    shopify: _Shopify,
+    ingest: "IngestStore",
+    wa_id: str,
+    facts: SizeChangeFacts,
+    language: str,
 ) -> SizeOutcome:
     """Re-fetch the order live, decide eligibility, and build the Confirm / Keep offer (or the
     fixed too-late / cancelled / same-size / case reply). Sends nothing itself."""

@@ -39,11 +39,25 @@ class FakeSender:
         self.calls: list[dict[str, object]] = []
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
-        self.calls.append({"to": to, "template": template_name, "language": language,
-                           "body_params": list(body_params)})
+        self.calls.append(
+            {
+                "to": to,
+                "template": template_name,
+                "language": language,
+                "body_params": list(body_params),
+            }
+        )
         return SendResult(ok=True, status_code=200, wamid="wamid.cancel", error=None)
 
 
@@ -54,14 +68,26 @@ def _install_sender(monkeypatch: pytest.MonkeyPatch) -> FakeSender:
 
 
 def _order(
-    gid: str, phone: str | None = "+919664290413", cancelled_at: str | None = None,
+    gid: str,
+    phone: str | None = "+919664290413",
+    cancelled_at: str | None = None,
     customer: Customer | None = None,
 ) -> Order:
     return Order(
-        gid=gid, name="tavas1", email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=cancelled_at, tags=(), payment_gateway_names=(), total=None,
-        customer_locale=None, customer=customer,
+        gid=gid,
+        name="tavas1",
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=cancelled_at,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
+        customer=customer,
     )
 
 
@@ -87,6 +113,7 @@ GID = "gid://shopify/Order/1"
 
 # --- authorize_own_order helper (ADR-004: only order_resolver constructs AuthorizedOrder) ---
 
+
 def test_authorize_own_order_builds_from_best_phone() -> None:
     auth = authorize_own_order(_order(GID))
     assert isinstance(auth, AuthorizedOrder)
@@ -98,6 +125,7 @@ def test_authorize_own_order_none_without_phone() -> None:
 
 
 # --- reconcile job ---
+
 
 async def test_cancelled_order_gets_final_tag() -> None:
     c = get_container()
@@ -124,8 +152,16 @@ async def test_cancelled_order_sends_cod_cancel_notification(
     sender = _install_sender(monkeypatch)
     await c.ingest.set_mapping_status(GID, "cancel_requested")
     customer = Customer(
-        gid="gid://shopify/Customer/1", first_name="Suman", last_name="B", email=None, phone=None,
-        address_line1=None, address_line2=None, city=None, state=None, postal_code=None,
+        gid="gid://shopify/Customer/1",
+        first_name="Suman",
+        last_name="B",
+        email=None,
+        phone=None,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        state=None,
+        postal_code=None,
         country=None,
     )
     shopify = FakeShopify(
@@ -137,8 +173,12 @@ async def test_cancelled_order_sends_cod_cancel_notification(
 
     assert result["reconciled"] == 1
     assert sender.calls == [
-        {"to": "+919664290413", "template": "cod_cancel", "language": "en",
-         "body_params": ["Suman B", "tavas1"]}
+        {
+            "to": "+919664290413",
+            "template": "cod_cancel",
+            "language": "en",
+            "body_params": ["Suman B", "tavas1"],
+        }
     ]
 
 
@@ -214,7 +254,7 @@ async def test_release_claim_store_error_does_not_abort_batch(
     # processed. Guards this file's documented "one row never aborts the whole job" contract.
     c = get_container()
     gid2 = "gid://shopify/Order/2"
-    await c.ingest.set_mapping_status(GID, "cancel_requested")   # not-yet-cancelled -> releases
+    await c.ingest.set_mapping_status(GID, "cancel_requested")  # not-yet-cancelled -> releases
     await c.ingest.set_mapping_status(gid2, "cancel_requested")  # cancelled -> reconciled
     shopify = FakeShopify(
         {
@@ -291,9 +331,15 @@ async def test_notification_routes_to_mapping_phone_when_present(
     c = get_container()
     sender = _install_sender(monkeypatch)
     c.ingest.mappings[GID] = MappingUpsert(  # type: ignore[attr-defined]
-        order_gid=GID, order_name="tavas1", order_number_int=1, phone_e164="+919812345678",
-        customer_name="Suman", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=GID,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164="+919812345678",
+        customer_name="Suman",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     await c.ingest.set_mapping_status(GID, "cancel_requested")
     shopify = FakeShopify(
@@ -346,7 +392,8 @@ async def test_notify_counters_track_suppressed_and_unconfigured(
 
 
 async def test_failed_send_result_is_logged_and_counted(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # A >=400 Meta response returns SendResult(ok=False, ...) rather than raising: it must be
     # logged (with the gid + status/error) and counted as skipped, not silently swallowed.
@@ -373,7 +420,8 @@ async def test_failed_send_result_is_logged_and_counted(
 
 
 async def test_transport_failure_log_includes_gid(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     import logging
 

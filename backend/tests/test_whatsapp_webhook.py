@@ -64,14 +64,18 @@ async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
 
 def envelope(message: dict, phone_number_id: str = PHONE_NUMBER_ID) -> dict:
     return {
-        "entry": [{
-            "changes": [{
-                "value": {
-                    "metadata": {"phone_number_id": phone_number_id},
-                    "messages": [message],
-                },
-            }],
-        }],
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": phone_number_id},
+                            "messages": [message],
+                        },
+                    }
+                ],
+            }
+        ],
     }
 
 
@@ -119,18 +123,25 @@ async def test_get_verify_wrong_token_403() -> None:
 
 
 async def test_post_bad_hmac_403() -> None:
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.1", "type": "text", "text": {"body": "hi"}}
-    )).encode()
+    body = json.dumps(
+        envelope({"from": "919999999999", "id": "wamid.1", "type": "text", "text": {"body": "hi"}})
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": "sha256=" + "0" * 64})
     assert resp.status_code == 403
 
 
 async def test_post_new_text_event_acknowledged() -> None:
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.1", "timestamp": "1",
-         "type": "text", "text": {"body": "hi"}}
-    )).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.1",
+                "timestamp": "1",
+                "type": "text",
+                "text": {"body": "hi"},
+            }
+        )
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     data = resp.json()
@@ -143,10 +154,17 @@ async def test_post_new_text_event_acknowledged() -> None:
 
 
 async def test_post_replay_is_duplicate() -> None:
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.2", "timestamp": "1",
-         "type": "text", "text": {"body": "hi"}}
-    )).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.2",
+                "timestamp": "1",
+                "type": "text",
+                "text": {"body": "hi"},
+            }
+        )
+    ).encode()
     headers = {"X-Hub-Signature-256": sign(body)}
     await post(body, headers)
     resp = await post(body, headers)
@@ -164,23 +182,47 @@ async def test_post_status_callback_ignored() -> None:
 
 
 async def test_post_foreign_phone_number_id_ignored() -> None:
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.3", "timestamp": "1",
-         "type": "text", "text": {"body": "hi"}},
-        phone_number_id="9999999999999",
-    )).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.3",
+                "timestamp": "1",
+                "type": "text",
+                "text": {"body": "hi"},
+            },
+            phone_number_id="9999999999999",
+        )
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.json() == {"ok": True, "ignored": True}
 
 
 async def test_post_missing_metadata_not_processed() -> None:
     # No metadata block at all: the tenant guard must fail CLOSED, not process it.
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "messages": [{"from": "919999999999", "id": "wamid.nm", "timestamp": "1",
-                          "type": "text", "text": {"body": "hi"}}],
-        }}]}],
-    }).encode()
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.nm",
+                                        "timestamp": "1",
+                                        "type": "text",
+                                        "text": {"body": "hi"},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "ignored": True}
@@ -188,24 +230,48 @@ async def test_post_missing_metadata_not_processed() -> None:
 
 async def test_post_non_str_phone_number_id_not_processed() -> None:
     # phone_number_id present but not a str: fail CLOSED.
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": 1298805403309058},
-            "messages": [{"from": "919999999999", "id": "wamid.ns", "timestamp": "1",
-                          "type": "text", "text": {"body": "hi"}}],
-        }}]}],
-    }).encode()
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": 1298805403309058},
+                                "messages": [
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.ns",
+                                        "timestamp": "1",
+                                        "type": "text",
+                                        "text": {"body": "hi"},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "ignored": True}
 
 
 async def test_post_mismatched_phone_number_id_not_processed() -> None:
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.mm", "timestamp": "1",
-         "type": "text", "text": {"body": "hi"}},
-        phone_number_id="9999999999999",
-    )).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.mm",
+                "timestamp": "1",
+                "type": "text",
+                "text": {"body": "hi"},
+            },
+            phone_number_id="9999999999999",
+        )
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "ignored": True}
@@ -213,17 +279,37 @@ async def test_post_mismatched_phone_number_id_not_processed() -> None:
 
 async def test_post_batch_of_two_both_processed() -> None:
     # Meta may batch multiple messages; neither may be dropped.
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "messages": [
-                {"from": "919999999999", "id": "wamid.b1", "timestamp": "1",
-                 "type": "text", "text": {"body": "cancel my order"}},
-                {"from": "919999999999", "id": "wamid.b2", "timestamp": "2",
-                 "type": "text", "text": {"body": "please"}},
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": [
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.b1",
+                                        "timestamp": "1",
+                                        "type": "text",
+                                        "text": {"body": "cancel my order"},
+                                    },
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.b2",
+                                        "timestamp": "2",
+                                        "type": "text",
+                                        "text": {"body": "please"},
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                }
             ],
-        }}]}],
-    }).encode()
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
     data = resp.json()
@@ -234,17 +320,37 @@ async def test_post_batch_of_two_both_processed() -> None:
 
 
 async def test_post_batch_dedupe_second_delivery() -> None:
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "messages": [
-                {"from": "919999999999", "id": "wamid.d1", "timestamp": "1",
-                 "type": "text", "text": {"body": "one"}},
-                {"from": "919999999999", "id": "wamid.d2", "timestamp": "2",
-                 "type": "text", "text": {"body": "two"}},
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": [
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.d1",
+                                        "timestamp": "1",
+                                        "type": "text",
+                                        "text": {"body": "one"},
+                                    },
+                                    {
+                                        "from": "919999999999",
+                                        "id": "wamid.d2",
+                                        "timestamp": "2",
+                                        "type": "text",
+                                        "text": {"body": "two"},
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                }
             ],
-        }}]}],
-    }).encode()
+        }
+    ).encode()
     headers = {"X-Hub-Signature-256": sign(body)}
     await post(body, headers)
     resp = await post(body, headers)
@@ -254,10 +360,17 @@ async def test_post_batch_dedupe_second_delivery() -> None:
 
 
 async def test_post_button_tap_event_type() -> None:
-    body = json.dumps(envelope({
-        "from": "919999999999", "id": "wamid.4", "timestamp": "1", "type": "button",
-        "button": {"text": "Confirm Order", "payload": "order:confirm:gid://1"},
-    })).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.4",
+                "timestamp": "1",
+                "type": "button",
+                "button": {"text": "Confirm Order", "payload": "order:confirm:gid://1"},
+            }
+        )
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     data = resp.json()
     assert data["processed"] == 1
@@ -265,19 +378,34 @@ async def test_post_button_tap_event_type() -> None:
 
 
 def _button_body(payload: str, mid: str) -> bytes:
-    return json.dumps(envelope({
-        "from": "919999999999", "id": mid, "timestamp": "1", "type": "button",
-        "button": {"text": "Confirm Order", "payload": payload},
-    })).encode()
+    return json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": mid,
+                "timestamp": "1",
+                "type": "button",
+                "button": {"text": "Confirm Order", "payload": payload},
+            }
+        )
+    ).encode()
 
 
 def _interactive_body(button_id: str, mid: str) -> bytes:
-    return json.dumps(envelope({
-        "from": "919999999999", "id": mid, "timestamp": "1", "type": "interactive",
-        "interactive": {
-            "type": "button_reply", "button_reply": {"id": button_id, "title": "Yes, cancel"}
-        },
-    })).encode()
+    return json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": mid,
+                "timestamp": "1",
+                "type": "interactive",
+                "interactive": {
+                    "type": "button_reply",
+                    "button_reply": {"id": button_id, "title": "Yes, cancel"},
+                },
+            }
+        )
+    ).encode()
 
 
 async def _set_send_mode(mode: str) -> None:
@@ -502,10 +630,17 @@ async def test_get_verify_corrupt_secret_fails_closed_403() -> None:
 async def test_post_corrupt_secret_fails_closed_403() -> None:
     # Same scenario on the POST receive route: VaultError -> 403, not 500.
     await get_container().config_repo.set("whatsapp:app_secret", "gAAAAAcorrupt")
-    body = json.dumps(envelope(
-        {"from": "919999999999", "id": "wamid.9", "timestamp": "1",
-         "type": "text", "text": {"body": "hi"}}
-    )).encode()
+    body = json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.9",
+                "timestamp": "1",
+                "type": "text",
+                "text": {"body": "hi"},
+            }
+        )
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 403
 
@@ -1259,9 +1394,7 @@ async def test_post_text_event_send_failure_logs_warning(
     async def fake_send_text(*args, **kwargs):
         from app.channels.whatsapp_sender import SendResult
 
-        return SendResult(
-            ok=False, status_code=470, wamid=None, error="code=470; message=blocked"
-        )
+        return SendResult(ok=False, status_code=470, wamid=None, error="code=470; message=blocked")
 
     monkeypatch.setattr("app.core.conversation.send_text", fake_send_text)
     from app.admin.controls import AdminControls, save_controls
@@ -1484,16 +1617,31 @@ async def test_post_batch_stops_running_turns_once_the_request_budget_is_spent(
     monkeypatch.setattr("app.channels.whatsapp.run_turn", slow_run_turn)
     monkeypatch.setattr("app.channels.whatsapp.TURN_TIMEOUT_SECONDS", 0.05)
 
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "messages": [
-                {"from": f"91999999999{i}", "id": f"wamid.budget{i}", "timestamp": str(i),
-                 "type": "text", "text": {"body": "hello"}}
-                for i in range(1, 4)
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": [
+                                    {
+                                        "from": f"91999999999{i}",
+                                        "id": f"wamid.budget{i}",
+                                        "timestamp": str(i),
+                                        "type": "text",
+                                        "text": {"body": "hello"},
+                                    }
+                                    for i in range(1, 4)
+                                ],
+                            }
+                        }
+                    ]
+                }
             ],
-        }}]}],
-    }).encode()
+        }
+    ).encode()
 
     with caplog.at_level(logging.WARNING, logger="app.channels.whatsapp"):
         resp = await post(body, {"X-Hub-Signature-256": sign(body)})
@@ -1515,16 +1663,31 @@ async def test_post_batch_within_budget_runs_every_turn(
 
     monkeypatch.setattr("app.channels.whatsapp.run_turn", fast_run_turn)
 
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "messages": [
-                {"from": f"91999999999{i}", "id": f"wamid.ok{i}", "timestamp": str(i),
-                 "type": "text", "text": {"body": "hello"}}
-                for i in range(1, 4)
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "messages": [
+                                    {
+                                        "from": f"91999999999{i}",
+                                        "id": f"wamid.ok{i}",
+                                        "timestamp": str(i),
+                                        "type": "text",
+                                        "text": {"body": "hello"},
+                                    }
+                                    for i in range(1, 4)
+                                ],
+                            }
+                        }
+                    ]
+                }
             ],
-        }}]}],
-    }).encode()
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
     assert resp.status_code == 200
@@ -1661,9 +1824,18 @@ def _owned_order(gid: str, name: str) -> object:
 
     return AuthorizedOrder(
         order=Order(
-            gid=gid, name=name, email=None, phone="+919999999999", shipping_phone=None,
-            billing_phone=None, financial_status="paid", fulfillment_status="UNFULFILLED",
-            cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+            gid=gid,
+            name=name,
+            email=None,
+            phone="+919999999999",
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="paid",
+            fulfillment_status="UNFULFILLED",
+            cancelled_at=None,
+            tags=(),
+            payment_gateway_names=(),
+            total=None,
             customer_locale=None,
         ),
         verified_phone="+919999999999",
@@ -1700,9 +1872,7 @@ async def test_post_text_event_recovers_owned_order_from_order_name_when_phone_h
         seen["wa_id"] = wa_id
         return owned
 
-    monkeypatch.setattr(
-        "app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name
-    )
+    monkeypatch.setattr("app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name)
 
     provider = FakeProvider(responses=[json.dumps({"intent": "order_tracking"})])
     monkeypatch.setattr("app.core.conversation.active_llm", _fake_active_llm(provider))
@@ -1768,9 +1938,7 @@ async def test_post_text_event_with_phone_orders_also_recovers_a_different_menti
         seen["raw_name"] = raw_name
         return other_order
 
-    monkeypatch.setattr(
-        "app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name
-    )
+    monkeypatch.setattr("app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name)
 
     provider = FakeProvider(responses=[json.dumps({"intent": "order_tracking"})])
     monkeypatch.setattr("app.core.conversation.active_llm", _fake_active_llm(provider))
@@ -1830,9 +1998,7 @@ async def test_post_text_event_does_not_duplicate_an_order_already_found_by_phon
     async def fake_resolve_by_order_name(shopify, wa_id, raw_name):
         return _owned_order("gid://mapped", "tavas4242")
 
-    monkeypatch.setattr(
-        "app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name
-    )
+    monkeypatch.setattr("app.core.conversation.resolve_by_order_name", fake_resolve_by_order_name)
 
     provider = FakeProvider(responses=[json.dumps({"intent": "order_tracking"})])
     monkeypatch.setattr("app.core.conversation.active_llm", _fake_active_llm(provider))
@@ -1941,12 +2107,22 @@ async def _seed_sent_outbound(wamid: str, phone: str = "+911111111111") -> None:
 
 
 def _status_envelope(wamid: str, status: str) -> bytes:
-    return json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "statuses": [{"id": wamid, "status": status, "timestamp": "1"}],
-        }}]}],
-    }).encode()
+    return json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "statuses": [{"id": wamid, "status": status, "timestamp": "1"}],
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+    ).encode()
 
 
 async def test_webhook_status_event_updates_outbound_delivery_status() -> None:
@@ -1966,17 +2142,31 @@ async def test_webhook_failed_status_captures_error_code_on_outbound() -> None:
     # a send failed. send_mode defaults to 'off', so no resend fires -- only the status is applied.
     await _seed_sent_outbound("wamid.FAILCODE", phone="+919384880222")
 
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "statuses": [{
-                "id": "wamid.FAILCODE",
-                "status": "failed",
-                "timestamp": "1",
-                "errors": [{"code": 131047, "title": "Re-engagement message"}],
-            }],
-        }}]}],
-    }).encode()
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "statuses": [
+                                    {
+                                        "id": "wamid.FAILCODE",
+                                        "status": "failed",
+                                        "timestamp": "1",
+                                        "errors": [
+                                            {"code": 131047, "title": "Re-engagement message"}
+                                        ],
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+    ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
     assert resp.status_code == 200
@@ -2231,7 +2421,8 @@ async def test_post_image_event_calls_handle_inbound_image_then_run_turn(
         # Mirror the real handle_inbound_image: a synthesized media event carries a MediaRef, so
         # conversation._stored_text trusts its (already-neutralized) marker instead of defanging it.
         return InboundText(
-            message_id=event.message_id, wa_id=event.wa_id,
+            message_id=event.message_id,
+            wa_id=event.wa_id,
             text="what's the price? [Photo — appears to show: a black hoodie]",
             timestamp=event.timestamp,
             media=MediaRef("photo", event.media_id, event.mime_type),
@@ -2243,6 +2434,7 @@ async def test_post_image_event_calls_handle_inbound_image_then_run_turn(
 
     async def fake_send_text(http, cfg, to, body, timeout=20.0):
         from app.channels.whatsapp_sender import SendResult
+
         sent["body"] = body
         return SendResult(ok=True, status_code=200, wamid="x", error=None)
 
@@ -2262,13 +2454,19 @@ async def test_post_image_event_calls_handle_inbound_image_then_run_turn(
     await save_controls(get_container().config, AdminControls(send_mode="live"))
 
     body = json.dumps(
-        envelope({
-            "from": "919999999999",
-            "id": "wamid.img1",
-            "timestamp": "1",
-            "type": "image",
-            "image": {"id": "MEDIA1", "mime_type": "image/jpeg", "caption": "what's the price?"},
-        })
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.img1",
+                "timestamp": "1",
+                "type": "image",
+                "image": {
+                    "id": "MEDIA1",
+                    "mime_type": "image/jpeg",
+                    "caption": "what's the price?",
+                },
+            }
+        )
     ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
@@ -2299,8 +2497,10 @@ async def test_post_image_event_budget_exhausted_by_intake_skips_run_turn_but_st
     async def slow_handle_inbound_image(c, cfg, event, budget_seconds):
         await asyncio.sleep(0.06)
         return InboundText(
-            message_id=event.message_id, wa_id=event.wa_id,
-            text="anything", timestamp=event.timestamp,
+            message_id=event.message_id,
+            wa_id=event.wa_id,
+            text="anything",
+            timestamp=event.timestamp,
         )
 
     async def spy_run_turn(c, event, budget_seconds=None):
@@ -2311,13 +2511,15 @@ async def test_post_image_event_budget_exhausted_by_intake_skips_run_turn_but_st
     monkeypatch.setattr("app.channels.whatsapp.TURN_TIMEOUT_SECONDS", 0.05)
 
     body = json.dumps(
-        envelope({
-            "from": "919999999999",
-            "id": "wamid.imgbudget1",
-            "timestamp": "1",
-            "type": "image",
-            "image": {"id": "MEDIA1", "mime_type": "image/jpeg", "caption": "hi"},
-        })
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.imgbudget1",
+                "timestamp": "1",
+                "type": "image",
+                "image": {"id": "MEDIA1", "mime_type": "image/jpeg", "caption": "hi"},
+            }
+        )
     ).encode()
 
     with caplog.at_level(logging.WARNING, logger="app.channels.whatsapp"):
@@ -2344,17 +2546,17 @@ async def test_post_image_event_stores_image_under_the_same_phone_key_run_turn_u
         class _FakeVisionProvider:
             async def describe_image(self, *a, **kw):
                 return "a black cotton hoodie"
+
         return (_FakeVisionProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr("app.channels.whatsapp_image_intake.fetch_media", fake_fetch_media)
-    monkeypatch.setattr(
-        "app.channels.whatsapp_image_intake.active_llm", fake_active_llm_for_vision
-    )
+    monkeypatch.setattr("app.channels.whatsapp_image_intake.active_llm", fake_active_llm_for_vision)
 
     sent: dict[str, object] = {}
 
     async def fake_send_text(http, cfg, to, body, timeout=20.0):
         from app.channels.whatsapp_sender import SendResult
+
         sent["body"] = body
         return SendResult(ok=True, status_code=200, wamid="x", error=None)
 
@@ -2369,16 +2571,23 @@ async def test_post_image_event_stores_image_under_the_same_phone_key_run_turn_u
     monkeypatch.setattr("app.core.conversation.active_llm", _fake_active_llm(provider))
 
     from app.admin.controls import AdminControls, save_controls
+
     await save_controls(get_container().config, AdminControls(send_mode="live"))
 
     body = json.dumps(
-        envelope({
-            "from": "919999999999",
-            "id": "wamid.imgE2E",
-            "timestamp": "1",
-            "type": "image",
-            "image": {"id": "MEDIA1", "mime_type": "image/jpeg", "caption": "what's the price?"},
-        })
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.imgE2E",
+                "timestamp": "1",
+                "type": "image",
+                "image": {
+                    "id": "MEDIA1",
+                    "mime_type": "image/jpeg",
+                    "caption": "what's the price?",
+                },
+            }
+        )
     ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
@@ -2400,15 +2609,25 @@ async def test_status_processing_failure_records_one_event_per_request_and_acks_
         raise RuntimeError("secret-detail-do-not-record")
 
     monkeypatch.setattr("app.channels.whatsapp.apply_delivery_status", exploding_apply)
-    body = json.dumps({
-        "entry": [{"changes": [{"value": {
-            "metadata": {"phone_number_id": PHONE_NUMBER_ID},
-            "statuses": [
-                {"id": "wamid.A", "status": "delivered", "timestamp": "1"},
-                {"id": "wamid.B", "status": "delivered", "timestamp": "1"},
+    body = json.dumps(
+        {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": PHONE_NUMBER_ID},
+                                "statuses": [
+                                    {"id": "wamid.A", "status": "delivered", "timestamp": "1"},
+                                    {"id": "wamid.B", "status": "delivered", "timestamp": "1"},
+                                ],
+                            }
+                        }
+                    ]
+                }
             ],
-        }}]}],
-    }).encode()
+        }
+    ).encode()
 
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
@@ -2428,10 +2647,15 @@ async def test_image_intake_failure_records_event_and_acks_200(
     monkeypatch.setattr("app.channels.whatsapp.handle_inbound_image", exploding_intake)
     monkeypatch.setattr("app.channels.whatsapp.run_turn", noop_turn)
     body = json.dumps(
-        envelope({
-            "from": "919999999999", "id": "wamid.imgfail", "timestamp": "1", "type": "image",
-            "image": {"id": "MEDIA1", "mime_type": "image/jpeg"},
-        })
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.imgfail",
+                "timestamp": "1",
+                "type": "image",
+                "image": {"id": "MEDIA1", "mime_type": "image/jpeg"},
+            }
+        )
     ).encode()
 
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
@@ -2449,11 +2673,23 @@ async def test_button_dispatch_failure_records_one_event_per_request_and_acks_20
 
     monkeypatch.setattr("app.channels.whatsapp.dispatch_button", exploding_dispatch)
     await _set_send_mode("live")
-    body = json.dumps(envelope_many([
-        {"from": "919999999999", "id": f"wamid.btn{i}", "timestamp": "1", "type": "button",
-         "button": {"text": "Confirm Order", "payload": "order:confirm:gid://shopify/Order/1"}}
-        for i in range(2)
-    ])).encode()
+    body = json.dumps(
+        envelope_many(
+            [
+                {
+                    "from": "919999999999",
+                    "id": f"wamid.btn{i}",
+                    "timestamp": "1",
+                    "type": "button",
+                    "button": {
+                        "text": "Confirm Order",
+                        "payload": "order:confirm:gid://shopify/Order/1",
+                    },
+                }
+                for i in range(2)
+            ]
+        )
+    ).encode()
 
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
 
@@ -2474,10 +2710,15 @@ async def test_post_video_event_runs_a_turn_with_the_receipt_marker(
 
     monkeypatch.setattr("app.channels.whatsapp.run_turn", spy_run_turn)
     body = json.dumps(
-        envelope({
-            "from": "919999999999", "id": "wamid.vid1", "timestamp": "1", "type": "video",
-            "video": {"id": "MEDIA7", "mime_type": "video/mp4"},
-        })
+        envelope(
+            {
+                "from": "919999999999",
+                "id": "wamid.vid1",
+                "timestamp": "1",
+                "type": "video",
+                "video": {"id": "MEDIA7", "mime_type": "video/mp4"},
+            }
+        )
     ).encode()
     resp = await post(body, {"X-Hub-Signature-256": sign(body)})
     assert resp.status_code == 200
@@ -2488,10 +2729,17 @@ async def test_post_video_event_runs_a_turn_with_the_receipt_marker(
 
 
 def _list_tap(row_id: str, title: str, message_id: str) -> bytes:
-    return json.dumps(envelope({
-        "from": "919999999999", "id": message_id, "timestamp": "1", "type": "interactive",
-        "interactive": {"type": "list_reply", "list_reply": {"id": row_id, "title": title}},
-    })).encode()
+    return json.dumps(
+        envelope(
+            {
+                "from": "919999999999",
+                "id": message_id,
+                "timestamp": "1",
+                "type": "interactive",
+                "interactive": {"type": "list_reply", "list_reply": {"id": row_id, "title": title}},
+            }
+        )
+    ).encode()
 
 
 async def test_menu_row_tap_runs_one_turn_with_the_choice_and_no_button_dispatch(

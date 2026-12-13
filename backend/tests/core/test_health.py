@@ -128,9 +128,7 @@ async def test_concurrent_record_events_write_each_buffered_event_exactly_once(
 ) -> None:
     c = get_container()
     now = datetime.now(UTC)
-    health._pending.extend(
-        [("db_error", "error", "buf1", now), ("db_error", "error", "buf2", now)]
-    )
+    health._pending.extend([("db_error", "error", "buf1", now), ("db_error", "error", "buf2", now)])
     writes: list[str] = []
 
     async def recording_add(

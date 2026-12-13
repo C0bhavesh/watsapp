@@ -51,14 +51,18 @@ class CatalogSnapshot:
     last_attempt_at: datetime | None = None
 
     def to_json(self) -> str:
-        return json.dumps({
-            "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
-            "last_attempt_at": self.last_attempt_at.isoformat() if self.last_attempt_at else None,
-            "templates": {
-                name: {lang: d.to_dict() for lang, d in by_lang.items()}
-                for name, by_lang in self.templates.items()
-            },
-        })
+        return json.dumps(
+            {
+                "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
+                "last_attempt_at": self.last_attempt_at.isoformat()
+                if self.last_attempt_at
+                else None,
+                "templates": {
+                    name: {lang: d.to_dict() for lang, d in by_lang.items()}
+                    for name, by_lang in self.templates.items()
+                },
+            }
+        )
 
     @classmethod
     def from_json(cls, raw: str | None) -> "CatalogSnapshot":

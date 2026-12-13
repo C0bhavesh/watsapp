@@ -61,8 +61,9 @@ async def _stalled_intake(hours: float = 7, product: str | None = "kurta") -> in
     c = get_container()
     cid = await c.conversations.get_or_create(PHONE)
     now = datetime.now(UTC)
-    intake, _ = await c.intakes.start(cid, PHONE, "damaged", False, "g1", "tavas1001",
-                                      now - timedelta(hours=hours))
+    intake, _ = await c.intakes.start(
+        cid, PHONE, "damaged", False, "g1", "tavas1001", now - timedelta(hours=hours)
+    )
     await c.intakes.save_progress(replace(intake, product_text=product, photo_count=1))
     return intake.id
 
@@ -133,8 +134,15 @@ async def test_one_failing_intake_does_not_block_the_others(
     c = get_container()
     first = await _stalled_intake()
     other_cid = await c.conversations.get_or_create("+919999900001")
-    second, _ = await c.intakes.start(other_cid, "+919999900001", "wrong_item", False, None,
-                                      None, datetime.now(UTC) - timedelta(hours=8))
+    second, _ = await c.intakes.start(
+        other_cid,
+        "+919999900001",
+        "wrong_item",
+        False,
+        None,
+        None,
+        datetime.now(UTC) - timedelta(hours=8),
+    )
     real = c.intakes.mark_handed_over
 
     async def flaky(intake_id, reason):
@@ -169,8 +177,11 @@ async def test_existing_open_case_is_only_linked_not_re_acked(sent) -> None:
     case, _ = await c.cases.open_case(intake.conversation_id, PHONE, "refund", "normal", now)
     armed = now - timedelta(hours=10)
     case = replace(
-        case, awaiting_human_since=armed, last_customer_msg_at=armed,
-        last_ack_at=armed, alert_sent_at=armed,
+        case,
+        awaiting_human_since=armed,
+        last_customer_msg_at=armed,
+        last_ack_at=armed,
+        alert_sent_at=armed,
     )
     c.cases._cases[case.id] = case  # type: ignore[attr-defined]
     handed = await _run_pass(c, now)
@@ -224,8 +235,9 @@ async def test_declined_items_give_customer_declined_reason(sent) -> None:
     c = get_container()
     cid = await c.conversations.get_or_create(PHONE)
     now = datetime.now(UTC)
-    intake, _ = await c.intakes.start(cid, PHONE, "damaged", False, "g1", "tavas1001",
-                                      now - timedelta(hours=7))
+    intake, _ = await c.intakes.start(
+        cid, PHONE, "damaged", False, "g1", "tavas1001", now - timedelta(hours=7)
+    )
     await c.intakes.save_progress(
         replace(intake, product_text="kurta", photo_count=1, declined=("video",))
     )
@@ -292,9 +304,7 @@ async def test_in_memory_list_stalled_caps_at_fifty_like_postgres(sent) -> None:
     assert len(rows) == 50
 
 
-async def test_link_failure_does_not_abort_hand_over(
-    sent, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_link_failure_does_not_abort_hand_over(sent, monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
     intake_id = await _stalled_intake()
 
@@ -362,8 +372,11 @@ async def test_successful_send_sets_last_ack_at(sent) -> None:
     [
         {"send_mode": "shadow", "owner_alert_number": OWNER},
         {"send_mode": "off", "owner_alert_number": OWNER},
-        {"send_mode": "allowlist", "allowlist_phones": ["+910000000000"],
-         "owner_alert_number": OWNER},
+        {
+            "send_mode": "allowlist",
+            "allowlist_phones": ["+910000000000"],
+            "owner_alert_number": OWNER,
+        },
     ],
 )
 async def test_suppressed_send_leaves_last_ack_unset(sent, controls_kw) -> None:
@@ -379,9 +392,7 @@ async def test_suppressed_send_leaves_last_ack_unset(sent, controls_kw) -> None:
     assert sent["text"] == []
 
 
-async def test_send_failure_leaves_last_ack_unset(
-    sent, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_send_failure_leaves_last_ack_unset(sent, monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
 
     async def failing_text(http, cfg, to, body, timeout=20.0) -> SendResult:

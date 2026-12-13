@@ -96,9 +96,7 @@ async def _post_message(
         "Content-Type": "application/json",
     }
     try:
-        resp = await http.post(
-            _messages_url(cfg), json=payload, headers=headers, timeout=timeout
-        )
+        resp = await http.post(_messages_url(cfg), json=payload, headers=headers, timeout=timeout)
     except httpx.HTTPError as exc:
         # Connect-phase failures mean the request was never written, so nothing reached Meta -> a
         # resend is safe: a DNS/refused error (ConnectError), a connect timeout (ConnectTimeout), or

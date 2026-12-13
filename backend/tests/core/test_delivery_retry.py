@@ -48,8 +48,16 @@ class FakeTemplateSender:
         self._result = result
 
     async def __call__(
-        self, http, cfg, to, template_name, language, body_params,
-        button_payloads=(), header_image_url=None, timeout=20.0,
+        self,
+        http,
+        cfg,
+        to,
+        template_name,
+        language,
+        body_params,
+        button_payloads=(),
+        header_image_url=None,
+        timeout=20.0,
     ) -> SendResult:
         self.calls.append(
             {
@@ -77,7 +85,9 @@ class FakeTextSender:
     """
 
     def __init__(
-        self, result: object = None, results: list[object] | None = None,
+        self,
+        result: object = None,
+        results: list[object] | None = None,
     ) -> None:
         self.calls: list[dict[str, object]] = []
         self._result = result
@@ -112,28 +122,43 @@ async def _wa_cfg() -> WhatsAppConfig:
 
 
 async def _seed_outbound_sent(
-    gid: str, wamid: str, phone: str = PHONE, payload: dict[str, object] | None = None,
+    gid: str,
+    wamid: str,
+    phone: str = PHONE,
+    payload: dict[str, object] | None = None,
 ) -> int:
     """Queue an outbound row, mark it sent with `wamid`. Returns the row id."""
     c = get_container()
     payload = payload or {
-        "template": "cod_confirmation", "language": "en",
+        "template": "cod_confirmation",
+        "language": "en",
         "body_params": {
-            "customer_name": "Suman", "order_id": "tavas3733",
-            "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+            "customer_name": "Suman",
+            "order_id": "tavas3733",
+            "product_name": "Blue Kurti",
+            "product_color": "Blue",
+            "product_size": "M",
             "product_amount": "949",
         },
         "image_url": "https://cdn.shopify.com/s/files/1/x.jpg",
         "buttons": [f"order:confirm:{gid}", f"order:cancel:{gid}"],
     }
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavas3733", order_number_int=3733, phone_e164=phone,
-        customer_name="Suman", email=None, language="hi",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas3733",
+        order_number_int=3733,
+        phone_e164=phone,
+        customer_name="Suman",
+        email=None,
+        language="hi",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json=json.dumps(payload),
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json=json.dumps(payload),
     )
     result = await c.ingest.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
     assert result.outbound_id is not None
@@ -181,8 +206,11 @@ async def test_retry_failed_outbound_resends_with_original_content(
     assert call["template"] == "cod_confirmation"
     assert call["language"] == "en"
     assert call["body_params"] == {
-        "customer_name": "Suman", "order_id": "tavas3733",
-        "product_name": "Blue Kurti", "product_color": "Blue", "product_size": "M",
+        "customer_name": "Suman",
+        "order_id": "tavas3733",
+        "product_name": "Blue Kurti",
+        "product_color": "Blue",
+        "product_size": "M",
         "product_amount": "949",
     }
     assert call["button_payloads"] == [f"order:confirm:{gid}", f"order:cancel:{gid}"]
@@ -234,9 +262,10 @@ async def test_retry_failed_outbound_at_cap_marks_undeliverable_with_error_code(
     for _ in range(MAX_RETRIES):
         await c.ingest.record_outbound_retry(row_id, None)
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
-    _install_template(monkeypatch, FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.NOPE", error=None)
-    ))
+    _install_template(
+        monkeypatch,
+        FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.NOPE", error=None)),
+    )
     _install_text(monkeypatch, FakeTextSender())
 
     await retry_failed_outbound(c, await _wa_cfg(), controls, "wamid.CAP1")
@@ -257,9 +286,10 @@ async def test_retry_failed_outbound_at_cap_falls_back_to_retries_exhausted(
     for _ in range(MAX_RETRIES):
         await c.ingest.record_outbound_retry(row_id, None)
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
-    _install_template(monkeypatch, FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.NOPE", error=None)
-    ))
+    _install_template(
+        monkeypatch,
+        FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="wamid.NOPE", error=None)),
+    )
     _install_text(monkeypatch, FakeTextSender())
 
     await retry_failed_outbound(c, await _wa_cfg(), controls, "wamid.CAP2")
@@ -329,10 +359,17 @@ async def test_retry_failed_outbound_bad_payload_alerts_immediately(
     c = get_container()
     gid = "gid://shopify/Order/5"
     # Legacy/corrupt shape: no top-level body_params -> parse_payload returns None.
-    await _seed_outbound_sent(gid, "wamid.ORIGINAL", payload={
-        "template": "order_confirmation_cod", "language": "hi",
-        "customer_name": "Suman", "order_name": "tavas3733", "amount": "949",
-    })
+    await _seed_outbound_sent(
+        gid,
+        "wamid.ORIGINAL",
+        payload={
+            "template": "order_confirmation_cod",
+            "language": "hi",
+            "customer_name": "Suman",
+            "order_name": "tavas3733",
+            "amount": "949",
+        },
+    )
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
 
     template = FakeTemplateSender(
@@ -361,14 +398,12 @@ async def test_retry_failed_message_resends_ai_reply_content(
     c = get_container()
     content = "Your order is on the way."
     await _seed_message_sent("wamid.MSGORIG", content)
-    assert await c.conversations.apply_message_delivery_status(
-        "wamid.MSGORIG", "failed"
-    ) == "applied"
+    assert (
+        await c.conversations.apply_message_delivery_status("wamid.MSGORIG", "failed") == "applied"
+    )
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
 
-    text = FakeTextSender(
-        SendResult(ok=True, status_code=200, wamid="wamid.MSGRESENT", error=None)
-    )
+    text = FakeTextSender(SendResult(ok=True, status_code=200, wamid="wamid.MSGRESENT", error=None))
     _install_text(monkeypatch, text)
 
     await retry_failed_message(c, await _wa_cfg(), controls, "wamid.MSGORIG")
@@ -464,9 +499,7 @@ async def test_owner_alert_degrades_silently_when_unset_outbound(
     for _ in range(MAX_RETRIES):
         await c.ingest.record_outbound_retry(out_id, None)
 
-    template = FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="w", error=None)
-    )
+    template = FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     text = FakeTextSender()
     _install_template(monkeypatch, template)
     _install_text(monkeypatch, text)
@@ -562,9 +595,7 @@ async def test_retry_failed_outbound_bounds_send_timeout(
     # Resend fails (non-ok) so BOTH the template resend and the owner-alert send_text fire.
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
 
-    template = FakeTemplateSender(
-        SendResult(ok=False, status_code=500, wamid=None, error="boom")
-    )
+    template = FakeTemplateSender(SendResult(ok=False, status_code=500, wamid=None, error="boom"))
     text = FakeTextSender()
     _install_template(monkeypatch, template)
     _install_text(monkeypatch, text)
@@ -585,9 +616,7 @@ async def test_retry_failed_message_bounds_send_timeout(
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
 
     # Resend (first send_text) fails non-ok, so the owner alert (second send_text) also fires.
-    text = FakeTextSender(
-        results=[SendResult(ok=False, status_code=500, wamid=None, error="boom")]
-    )
+    text = FakeTextSender(results=[SendResult(ok=False, status_code=500, wamid=None, error="boom")])
     _install_text(monkeypatch, text)
 
     await retry_failed_message(c, await _wa_cfg(), controls, "wamid.MSGORIG")
@@ -606,14 +635,18 @@ async def test_owner_alert_reports_actual_retry_count_on_early_branch(
     # Fires from the bad-payload branch on the FIRST attempt: exactly 1 retry attempt was spent, so
     # the alert must say "1", not the hardcoded MAX_RETRIES.
     c = get_container()
-    await _seed_outbound_sent("gid://shopify/Order/9", "wamid.ORIGINAL", payload={
-        "template": "order_confirmation_cod", "language": "hi", "customer_name": "Suman",
-    })
+    await _seed_outbound_sent(
+        "gid://shopify/Order/9",
+        "wamid.ORIGINAL",
+        payload={
+            "template": "order_confirmation_cod",
+            "language": "hi",
+            "customer_name": "Suman",
+        },
+    )
     controls = AdminControls(send_mode="live", owner_alert_number="+919999999999")
 
-    template = FakeTemplateSender(
-        SendResult(ok=True, status_code=200, wamid="w", error=None)
-    )
+    template = FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
     text = FakeTextSender()
     _install_template(monkeypatch, template)
     _install_text(monkeypatch, text)

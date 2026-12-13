@@ -47,7 +47,8 @@ async def fetch_media(
     try:
         meta_resp = await http.get(
             f"https://graph.facebook.com/{cfg.api_version}/{media_id}",
-            headers=headers, timeout=timeout,
+            headers=headers,
+            timeout=timeout,
         )
     except httpx.HTTPError:
         return None

@@ -41,9 +41,13 @@ class MetaTemplateDef:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "name": self.name, "language": self.language, "body": self.body,
-            "header_format": self.header_format, "header_text": self.header_text,
-            "footer": self.footer, "buttons": list(self.buttons),
+            "name": self.name,
+            "language": self.language,
+            "body": self.body,
+            "header_format": self.header_format,
+            "header_text": self.header_text,
+            "footer": self.footer,
+            "buttons": list(self.buttons),
             "named_params": list(self.named_params),
         }
 
@@ -58,14 +62,18 @@ class MetaTemplateDef:
         buttons = data.get("buttons")
         named = data.get("named_params")
         return cls(
-            name=name, language=language, body=body,
+            name=name,
+            language=language,
+            body=body,
             header_format=header_format if isinstance(header_format, str) else None,
             header_text=header_text if isinstance(header_text, str) else None,
             footer=footer if isinstance(footer, str) else None,
             buttons=tuple(b for b in buttons if isinstance(b, str))
-            if isinstance(buttons, list) else (),
+            if isinstance(buttons, list)
+            else (),
             named_params=tuple(n for n in named if isinstance(n, str))
-            if isinstance(named, list) else (),
+            if isinstance(named, list)
+            else (),
         )
 
 
@@ -108,8 +116,14 @@ def parse_template(item: Mapping[str, object]) -> MetaTemplateDef | None:
     # Named placeholders in order of first appearance ({{1}} style never matches: digit first).
     named = tuple(dict.fromkeys(_NAMED_PARAM_RE.findall(body)))
     return MetaTemplateDef(
-        name=name, language=language, body=body, header_format=header_format,
-        header_text=header_text, footer=footer, buttons=tuple(buttons), named_params=named,
+        name=name,
+        language=language,
+        body=body,
+        header_format=header_format,
+        header_text=header_text,
+        footer=footer,
+        buttons=tuple(buttons),
+        named_params=named,
     )
 
 

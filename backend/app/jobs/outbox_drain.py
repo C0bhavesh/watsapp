@@ -183,7 +183,7 @@ def _gid_from_dedupe_key(dedupe_key: str) -> str | None:
     """
     for prefix in _DEDUPE_PREFIXES:
         if dedupe_key.startswith(prefix):
-            gid = dedupe_key[len(prefix):]
+            gid = dedupe_key[len(prefix) :]
             return gid if gid.startswith("gid://") else None
     return None
 
@@ -300,7 +300,8 @@ async def _alert_resend_timeout(
     if not result.ok:
         logger.warning(
             "resend-timeout owner alert failed: status=%s error=%s",
-            result.status_code, result.error,
+            result.status_code,
+            result.error,
         )
 
 
@@ -369,7 +370,8 @@ async def send_one_outbound(
         except Exception as exc:
             logger.warning(
                 "outbox drain: stale check failed for row %s: %s (retry queued)",
-                row.id, type(exc).__name__,
+                row.id,
+                type(exc).__name__,
             )
             await c.ingest.bump_outbound_attempt(row.id, "stale_check_error")
             return OUTCOME_RETRY
@@ -397,18 +399,31 @@ async def send_one_outbound(
     # "buttons" list, which parse_payload already normalized to [].
     buttons = payload.buttons
     body_params = payload.body_params
+
     async def _send(header_image_url: str | None) -> SendResult:
         # Only pass `timeout` when the caller supplied one, so the default (cron) path keeps
         # send_template's own 20s default untouched — the inline path passes a short httpx timeout.
         if timeout is None:
             coro = send_template(
-                c.http, cfg, row.phone_e164, payload.template, payload.language,
-                body_params, button_payloads=buttons, header_image_url=header_image_url,
+                c.http,
+                cfg,
+                row.phone_e164,
+                payload.template,
+                payload.language,
+                body_params,
+                button_payloads=buttons,
+                header_image_url=header_image_url,
             )
         else:
             coro = send_template(
-                c.http, cfg, row.phone_e164, payload.template, payload.language,
-                body_params, button_payloads=buttons, header_image_url=header_image_url,
+                c.http,
+                cfg,
+                row.phone_e164,
+                payload.template,
+                payload.language,
+                body_params,
+                button_payloads=buttons,
+                header_image_url=header_image_url,
                 timeout=timeout,
             )
         # Inline path only: bound the HTTP send with a REAL total-elapsed wait_for, so a connection
@@ -435,7 +450,8 @@ async def send_one_outbound(
         ):
             logger.warning(
                 "outbox drain: row %s header image unfetchable (Meta media error); "
-                "retrying image-less", row.id,
+                "retrying image-less",
+                row.id,
             )
             result = await _send(None)
     except WhatsAppSendError as exc:
@@ -480,7 +496,8 @@ async def send_one_outbound(
         await c.ingest.fail_outbound_if_processing(row.id, failure_code)
         logger.warning(
             "outbox drain: ambiguous transport error sending row %s -> %s (terminal, not resent)",
-            row.id, failure_code,
+            row.id,
+            failure_code,
         )
         return OUTCOME_FAILED
 
@@ -583,7 +600,9 @@ def _inline_failure_code(exc: BaseException) -> str:
 
 
 async def send_inline_outbound(
-    c: Container, outbound_id: int | None, timeout: float = _INLINE_SEND_TIMEOUT_SECONDS,
+    c: Container,
+    outbound_id: int | None,
+    timeout: float = _INLINE_SEND_TIMEOUT_SECONDS,
 ) -> str | None:
     """Send the JUST-QUEUED row inline within the OVERALL budget ``timeout`` (defaults to
     ``_INLINE_SEND_TIMEOUT_SECONDS``; a caller may pass a smaller budget, e.g. the fulfillment
@@ -650,13 +669,19 @@ async def send_inline_outbound(
         # webhook still 200-acks, exactly as before (never 500 a signed delivery).
         logger.warning(
             "inline outbox send setup failed for row %s: %s (ack unaffected)",
-            outbound_id, type(exc).__name__,
+            outbound_id,
+            type(exc).__name__,
         )
         return None
     http_timeout = timeout * _INLINE_HTTP_TIMEOUT_RATIO
     try:
         return await send_one_outbound(
-            c, cfg, controls, claim, timeout=http_timeout, overall_timeout=timeout,
+            c,
+            cfg,
+            controls,
+            claim,
+            timeout=http_timeout,
+            overall_timeout=timeout,
         )
     except asyncio.CancelledError:
         # The surrounding request task was cancelled (client disconnect / platform reclaim). Do a
@@ -681,6 +706,8 @@ async def send_inline_outbound(
         await asyncio.shield(c.ingest.fail_outbound_if_processing(claim.id, code))
         logger.warning(
             "inline outbox send failed for row %s: %s -> %s (ack unaffected)",
-            outbound_id, type(exc).__name__, code,
+            outbound_id,
+            type(exc).__name__,
+            code,
         )
         return OUTCOME_FAILED

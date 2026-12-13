@@ -60,6 +60,7 @@ class _FakePool:
 
 # --- repo-level get_many ---
 
+
 async def test_inmemory_get_many_returns_only_present_keys() -> None:
     repo = InMemoryConfigRepo()
     await repo.set("a", "1")
@@ -88,6 +89,7 @@ async def test_postgres_get_many_uses_one_any_query() -> None:
 
 # --- service-level get_many_plain / get_many_secret ---
 
+
 async def test_get_many_plain_passthrough(master_key: str) -> None:
     svc = ConfigService(InMemoryConfigRepo(), SecretVault(master_key))
     await svc.set_plain("x", "1")
@@ -114,6 +116,7 @@ async def test_get_many_secret_raises_vaulterror_on_corrupt(master_key: str) -> 
 
 # --- load_controls: one bulk read, no per-key reads ---
 
+
 async def test_load_controls_uses_a_single_bulk_read(master_key: str) -> None:
     repo = _SpyRepo({"send_mode": "live", "push_staleness_hours": "12"})
     svc = ConfigService(repo, SecretVault(master_key))
@@ -127,6 +130,7 @@ async def test_load_controls_uses_a_single_bulk_read(master_key: str) -> None:
 
 
 # --- load_whatsapp_config: bulk reads, no per-key reads ---
+
 
 async def test_load_whatsapp_config_uses_bulk_reads(master_key: str) -> None:
     vault = SecretVault(master_key)
@@ -144,8 +148,12 @@ async def test_load_whatsapp_config_uses_bulk_reads(master_key: str) -> None:
     cfg = await load_whatsapp_config(svc)
 
     assert cfg == WhatsAppConfig(
-        access_token="tok", app_secret="sec", verify_token="vtok",
-        phone_number_id="123", waba_id="456", api_version="v23.0",
+        access_token="tok",
+        app_secret="sec",
+        verify_token="vtok",
+        phone_number_id="123",
+        waba_id="456",
+        api_version="v23.0",
     )
     # One bulk read for the secret group + one for the plain group; never per-key.
     assert repo.get_many_calls == 2

@@ -54,8 +54,13 @@ class _Scripted:
         self.calls: list[tuple[str, float]] = []
 
     async def complete(
-        self, model: str, messages: list[Message], api_key: str, timeout: float,
-        *, extra_params: dict[str, object] | None = None,
+        self,
+        model: str,
+        messages: list[Message],
+        api_key: str,
+        timeout: float,
+        *,
+        extra_params: dict[str, object] | None = None,
     ) -> CompletionResult:
         self.calls.append((model, timeout))
         outcome, seconds = self._script.pop(0)
@@ -65,8 +70,14 @@ class _Scripted:
         return CompletionResult(text=outcome, model=model)
 
     async def describe_image(
-        self, image_bytes: bytes, mime_type: str, api_key: str, model: str, timeout: float,
-        *, extra_params: dict[str, object] | None = None,
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        api_key: str,
+        model: str,
+        timeout: float,
+        *,
+        extra_params: dict[str, object] | None = None,
     ) -> str:
         return f"described by {model}"
 
@@ -91,8 +102,12 @@ CASES = [
     ("name", "backup", "script", "models", "result", "sleeps"), CASES, ids=[c[0] for c in CASES]
 )
 async def test_resilient_complete(
-    name: str, backup: str | None, script: list[tuple[str | ProviderError, float]],
-    models: list[str], result: str | None, sleeps: int,
+    name: str,
+    backup: str | None,
+    script: list[tuple[str | ProviderError, float]],
+    models: list[str],
+    result: str | None,
+    sleeps: int,
 ) -> None:
     clock = _Clock()
     inner = _Scripted(script, clock)

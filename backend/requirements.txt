@@ -6,7 +6,7 @@ cryptography>=42
 asyncpg>=0.29
 pytest>=8.2
 pytest-asyncio>=0.23
-ruff>=0.5
+ruff==0.16.2
 mypy>=1.10
 slowapi>=0.1.9
 litellm>=1.89,<2

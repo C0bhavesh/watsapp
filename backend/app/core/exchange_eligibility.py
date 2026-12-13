@@ -34,7 +34,8 @@ def _parse_datetime(raw: str) -> datetime | None:
 
 def _latest_delivery(order: Order) -> datetime | None:
     parsed = [
-        dt for f in order.fulfillments
+        dt
+        for f in order.fulfillments
         if f.delivered_at is not None and (dt := _parse_datetime(f.delivered_at)) is not None
     ]
     return max(parsed) if parsed else None
@@ -59,17 +60,14 @@ def check_exchange_eligibility(order: Order, now: datetime) -> ExchangeEligibili
 
     delivered_at = _latest_delivery(order)
     if delivered_at is None:
-        return ExchangeEligibility(
-            eligible=False, reason="this order has not been delivered yet."
-        )
+        return ExchangeEligibility(eligible=False, reason="this order has not been delivered yet.")
 
     delivered_date = delivered_at.date().isoformat()
     if now - delivered_at > _EXCHANGE_WINDOW:
         return ExchangeEligibility(
             eligible=False,
             reason=(
-                f"delivered on {delivered_date}, which is outside the 48-hour exchange "
-                "window."
+                f"delivered on {delivered_date}, which is outside the 48-hour exchange window."
             ),
         )
     return ExchangeEligibility(

@@ -23,11 +23,25 @@ NOW = T0 + timedelta(minutes=5)
 
 def _intake(**overrides: object) -> ComplaintIntake:
     base: dict[str, object] = dict(
-        id=1, conversation_id=7, phone_e164="+919999999999", kind="damaged",
-        order_needed=False, order_gid="gid://shopify/Order/1001", order_name="tavas1001",
-        product_text=None, photo_count=0, video_count=0, order_asks=0, product_asks=0,
-        photo_asks=0, video_asks=0, started_at=T0, last_customer_msg_at=T0,
-        status="collecting", handed_over_reason=None, case_id=None,
+        id=1,
+        conversation_id=7,
+        phone_e164="+919999999999",
+        kind="damaged",
+        order_needed=False,
+        order_gid="gid://shopify/Order/1001",
+        order_name="tavas1001",
+        product_text=None,
+        photo_count=0,
+        video_count=0,
+        order_asks=0,
+        product_asks=0,
+        photo_asks=0,
+        video_asks=0,
+        started_at=T0,
+        last_customer_msg_at=T0,
+        status="collecting",
+        handed_over_reason=None,
+        case_id=None,
     )
     base.update(overrides)
     return ComplaintIntake(**base)  # type: ignore[arg-type]
@@ -39,50 +53,93 @@ def _intake(**overrides: object) -> ComplaintIntake:
         # one order auto-selected: product is the first question
         ({}, IntakeFacts(), "ask_product", None),
         # several orders and none chosen: order first
-        ({"order_needed": True, "order_gid": None, "order_name": None}, IntakeFacts(),
-         "ask_order", None),
+        (
+            {"order_needed": True, "order_gid": None, "order_name": None},
+            IntakeFacts(),
+            "ask_order",
+            None,
+        ),
         # customer names their order: next is product
-        ({"order_needed": True, "order_gid": None, "order_name": None},
-         IntakeFacts(order_gid="g2", order_name="tavas1002"), "ask_product", None),
+        (
+            {"order_needed": True, "order_gid": None, "order_name": None},
+            IntakeFacts(order_gid="g2", order_name="tavas1002"),
+            "ask_product",
+            None,
+        ),
         # no linked order at all: order is never asked
-        ({"order_needed": False, "order_gid": None, "order_name": None}, IntakeFacts(),
-         "ask_product", None),
+        (
+            {"order_needed": False, "order_gid": None, "order_name": None},
+            IntakeFacts(),
+            "ask_product",
+            None,
+        ),
         ({"product_text": "kurta"}, IntakeFacts(), "ask_photo", None),
         ({"product_text": "kurta"}, IntakeFacts(photos=1), "ask_video", None),
-        ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(videos=1), "hand_over",
-         "complete"),
+        (
+            {"product_text": "kurta", "photo_count": 1},
+            IntakeFacts(videos=1),
+            "hand_over",
+            "complete",
+        ),
         # declining the last missing item: nothing left to ask, handed over as declined
-        ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(declined=frozenset({"video"})),
-         "hand_over", "customer_declined"),
+        (
+            {"product_text": "kurta", "photo_count": 1},
+            IntakeFacts(declined=frozenset({"video"})),
+            "hand_over",
+            "customer_declined",
+        ),
         # declining one item keeps collecting the rest
-        ({"product_text": "kurta"}, IntakeFacts(declined=frozenset({"photo"})),
-         "ask_video", None),
+        ({"product_text": "kurta"}, IntakeFacts(declined=frozenset({"photo"})), "ask_video", None),
         # a previously declined item is never asked again
         ({"product_text": "kurta", "declined": ("photo",)}, IntakeFacts(), "ask_video", None),
         # declined plus the rest asked out: still reported as declined, not stalled
-        ({"product_text": "kurta", "declined": ("photo",), "video_asks": 2}, IntakeFacts(),
-         "hand_over", "customer_declined"),
+        (
+            {"product_text": "kurta", "declined": ("photo",), "video_asks": 2},
+            IntakeFacts(),
+            "hand_over",
+            "customer_declined",
+        ),
         # declined plus the rest received: declined, not complete
-        ({"product_text": "kurta", "declined": ("photo",)}, IntakeFacts(videos=1), "hand_over",
-         "customer_declined"),
+        (
+            {"product_text": "kurta", "declined": ("photo",)},
+            IntakeFacts(videos=1),
+            "hand_over",
+            "customer_declined",
+        ),
         # escalation wins over a decline in the same message
-        ({"product_text": "kurta"},
-         IntakeFacts(declined=frozenset({"photo"}), wants_person=True), "hand_over", "escalated"),
+        (
+            {"product_text": "kurta"},
+            IntakeFacts(declined=frozenset({"photo"}), wants_person=True),
+            "hand_over",
+            "escalated",
+        ),
         # a counter of 1 still asks
         ({"product_asks": 1}, IntakeFacts(), "ask_product", None),
         # the order asked twice moves on to the product
-        ({"order_needed": True, "order_gid": None, "order_name": None, "order_asks": 2},
-         IntakeFacts(), "ask_product", None),
+        (
+            {"order_needed": True, "order_gid": None, "order_name": None, "order_asks": 2},
+            IntakeFacts(),
+            "ask_product",
+            None,
+        ),
         # declining an item already received is ignored
-        ({"product_text": "kurta", "photo_count": 1}, IntakeFacts(declined=frozenset({"photo"})),
-         "ask_video", None),
+        (
+            {"product_text": "kurta", "photo_count": 1},
+            IntakeFacts(declined=frozenset({"photo"})),
+            "ask_video",
+            None,
+        ),
         ({}, IntakeFacts(wants_person=True), "hand_over", "escalated"),
         ({}, IntakeFacts(threat=True), "hand_over", "escalated"),
         # an item asked MAX_ASKS times is skipped
         ({"product_asks": MAX_ASKS}, IntakeFacts(), "ask_photo", None),
         # everything asked twice and still missing: stalled
-        ({"product_asks": 2, "photo_asks": 2, "video_asks": 2}, IntakeFacts(), "hand_over",
-         "stalled"),
+        (
+            {"product_asks": 2, "photo_asks": 2, "video_asks": 2},
+            IntakeFacts(),
+            "hand_over",
+            "stalled",
+        ),
     ],
 )
 def test_decide_intake_table(
@@ -104,8 +161,9 @@ def test_asking_increments_only_that_items_counter_and_stamps_the_message_time()
 def test_facts_never_overwrite_collected_values_and_media_adds_up() -> None:
     intake = _intake(product_text="kurta", photo_count=1)
     decision = decide_intake(
-        intake, IntakeFacts(order_gid="other", order_name="tavas9999", product_text="saree",
-                            photos=2), NOW,
+        intake,
+        IntakeFacts(order_gid="other", order_name="tavas9999", product_text="saree", photos=2),
+        NOW,
     )
     assert decision.intake.order_gid == "gid://shopify/Order/1001"
     assert decision.intake.product_text == "kurta"
@@ -121,7 +179,10 @@ def test_progressed_is_set_only_when_a_missing_item_arrives() -> None:
 
 def test_missing_items_follows_the_checklist_order() -> None:
     assert missing_items(_intake(order_needed=True, order_gid=None)) == [
-        "order", "product", "photo", "video",
+        "order",
+        "product",
+        "photo",
+        "video",
     ]
 
 
@@ -198,9 +259,7 @@ def test_hand_over_reply_is_the_case_ack() -> None:
 
 def test_a_decline_is_persisted_on_the_new_intake_and_only_for_missing_items() -> None:
     intake = _intake(product_text="kurta", photo_count=1)
-    decision = decide_intake(
-        intake, IntakeFacts(declined=frozenset({"video", "photo"})), NOW
-    )
+    decision = decide_intake(intake, IntakeFacts(declined=frozenset({"video", "photo"})), NOW)
     assert decision.intake.declined == ("video",)
     kept = decide_intake(_intake(declined=("video",)), IntakeFacts(), NOW)
     assert kept.intake.declined == ("video",)
@@ -243,8 +302,9 @@ def test_naive_datetimes_are_rejected() -> None:
     with pytest.raises(ValueError):
         stall_due(_intake(last_customer_msg_at=datetime(2026, 12, 9, 10, 0)), NOW)
     with pytest.raises(ValueError):
-        decide_intake(_intake(last_customer_msg_at=datetime(2026, 12, 9, 10, 0)),
-                      IntakeFacts(), NOW)
+        decide_intake(
+            _intake(last_customer_msg_at=datetime(2026, 12, 9, 10, 0)), IntakeFacts(), NOW
+        )
 
 
 @pytest.mark.parametrize("status", ["handed_over", "abandoned"])

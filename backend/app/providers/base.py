@@ -18,9 +18,7 @@ class ProviderErrorKind(StrEnum):
 class ProviderError(Exception):
     """Raised when the upstream LLM provider returns an error or unexpected response."""
 
-    def __init__(
-        self, message: str, kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN
-    ) -> None:
+    def __init__(self, message: str, kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN) -> None:
         super().__init__(message)
         self.kind: ProviderErrorKind = kind
 

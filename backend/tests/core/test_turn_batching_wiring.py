@@ -30,7 +30,7 @@ async def test_concurrent_burst_gets_one_reply_with_every_text(h: Harness) -> No
     assert h.sent == ["reply1"]
     assert [ctx.user_text for ctx in h.contexts] == ["where is my order\ntavas1234\nplease hurry"]
     assert h.contexts[0].history == []
-    assert sorted(h.typing) == ['wamid.a', 'wamid.b', 'wamid.c']
+    assert sorted(h.typing) == ["wamid.a", "wamid.b", "wamid.c"]
     assert await h.unanswered() == []
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
     assert [(m.role, m.content) for m in thread] == [
@@ -349,7 +349,8 @@ async def test_shadow_switched_during_round_one_persists_and_marks_but_sends_not
     assert await h.unanswered() == []
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
     assert [(m.role, m.content) for m in thread] == [
-        ("user", "where is my order"), ("assistant", "reply1"),
+        ("user", "where is my order"),
+        ("assistant", "reply1"),
     ]
 
 

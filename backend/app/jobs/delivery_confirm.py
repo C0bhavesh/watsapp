@@ -82,7 +82,9 @@ def _log_row_failure(fulfillment_gid: str, exc: BaseException) -> None:
     location = f"{frames[-1].filename}:{frames[-1].lineno}" if frames else "unknown"
     logger.error(
         "delivery confirm: row failed gid=%s type=%s at=%s",
-        fulfillment_gid, type(exc).__name__, location,
+        fulfillment_gid,
+        type(exc).__name__,
+        location,
     )
 
 
@@ -141,10 +143,13 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
                     # sent += 1 AFTER the status write (invariant: a row counts exactly once; if the
                     # write raises, the outer except counts it as errors, never as both).
                     await c.ingest.set_fulfillment_shipment_status(
-                        row.fulfillment_gid, "delivered",
-                        tracking_city=tracking.current_city, tracking_hub=tracking.current_hub,
+                        row.fulfillment_gid,
+                        "delivered",
+                        tracking_city=tracking.current_city,
+                        tracking_hub=tracking.current_hub,
                         last_scan=tracking.last_scan_remark or tracking.last_scan,
-                        expected_date=tracking.expected_date, checked_at=now,
+                        expected_date=tracking.expected_date,
+                        checked_at=now,
                     )
                     sent += 1
                 else:
@@ -154,10 +159,13 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
                 # A returned shipment: record it and NEVER congratulate the customer.
                 await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "rto")
                 await c.ingest.set_fulfillment_shipment_status(
-                    row.fulfillment_gid, "rto",
-                    tracking_city=tracking.current_city, tracking_hub=tracking.current_hub,
+                    row.fulfillment_gid,
+                    "rto",
+                    tracking_city=tracking.current_city,
+                    tracking_hub=tracking.current_hub,
                     last_scan=tracking.last_scan_remark or tracking.last_scan,
-                    expected_date=tracking.expected_date, checked_at=now,
+                    expected_date=tracking.expected_date,
+                    checked_at=now,
                 )
                 rto += 1
             else:
@@ -166,18 +174,19 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
                 # non-terminal token here (is_delivered/is_rto already both False above), or None
                 # for a raw badge that literally equals a terminal token without upstream
                 # confirmation -- a data anomaly that must not wrongly pin the monotonic guard.
-                normalized = (
-                    normalized_shipment_status(tracking) if tracking is not None else None
-                )
+                normalized = normalized_shipment_status(tracking) if tracking is not None else None
                 if tracking is not None and normalized is not None:
                     # Persist whatever ad2ship DID give us (real but non-terminal movement) so
                     # Task 7's agent enrichment sees the freshest snapshot even though we're not
                     # acting.
                     await c.ingest.set_fulfillment_shipment_status(
-                        row.fulfillment_gid, normalized,
-                        tracking_city=tracking.current_city, tracking_hub=tracking.current_hub,
+                        row.fulfillment_gid,
+                        normalized,
+                        tracking_city=tracking.current_city,
+                        tracking_hub=tracking.current_hub,
                         last_scan=tracking.last_scan_remark or tracking.last_scan,
-                        expected_date=tracking.expected_date, checked_at=now,
+                        expected_date=tracking.expected_date,
+                        checked_at=now,
                     )
                 # get_order_fulfillments already swallows ShopifyError into () internally, so an
                 # empty tuple (scope missing/outage) OR no gid match is simply "fallback
@@ -200,6 +209,10 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
             errors += 1
             _log_row_failure(row.fulfillment_gid, exc)
     return {
-        "swept": len(due_rows), "sent": sent, "rto": rto,
-        "pending": pending, "abandoned": abandoned, "errors": errors,
+        "swept": len(due_rows),
+        "sent": sent,
+        "rto": rto,
+        "pending": pending,
+        "abandoned": abandoned,
+        "errors": errors,
     }

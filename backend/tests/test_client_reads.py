@@ -20,13 +20,21 @@ ORDER_NODE = {
     "updatedAt": "2026-08-11T12:00:00Z",
     "totalPriceSet": {"shopMoney": {"amount": "949.0", "currencyCode": "INR"}},
     "shippingAddress": {
-        "phone": "+918888888888", "address1": "12 MG Road", "address2": None,
-        "city": "Bengaluru", "province": "Karnataka", "zip": "560001", "country": "India",
+        "phone": "+918888888888",
+        "address1": "12 MG Road",
+        "address2": None,
+        "city": "Bengaluru",
+        "province": "Karnataka",
+        "zip": "560001",
+        "country": "India",
     },
     "billingAddress": {"phone": None},
     "customer": {
-        "id": "gid://shopify/Customer/987654321", "firstName": "Suman", "lastName": "Bayala",
-        "email": "c@example.com", "updatedAt": "2026-08-10T08:00:00Z",
+        "id": "gid://shopify/Customer/987654321",
+        "firstName": "Suman",
+        "lastName": "Bayala",
+        "email": "c@example.com",
+        "updatedAt": "2026-08-10T08:00:00Z",
     },
     "lineItems": {
         "edges": [
@@ -189,9 +197,7 @@ async def test_core_order_query_does_not_select_fulfillments(settings, master_ke
     core = next(q for q in queries if "... on Order" in q)
     assert "fulfillments" not in core
     # ...tracking is fetched by a SEPARATE, isolated query instead.
-    assert any(
-        "fulfillments(first: 5)" in q and "trackingInfo(first: 3)" in q for q in queries
-    )
+    assert any("fulfillments(first: 5)" in q and "trackingInfo(first: 3)" in q for q in queries)
 
 
 async def test_get_order_parses_fulfillment_tracking(settings, master_key) -> None:
@@ -274,9 +280,7 @@ async def test_get_order_query_selects_display_status_and_events(settings, maste
 
 
 async def test_get_order_parses_display_status_and_events(settings, master_key) -> None:
-    handler = _split_order_handler(
-        {"data": {"order": {"fulfillments": _RTO_FULFILLMENTS_PAYLOAD}}}
-    )
+    handler = _split_order_handler({"data": {"order": {"fulfillments": _RTO_FULFILLMENTS_PAYLOAD}}})
     client, config = make_client(settings, master_key, grant_or(handler))
     await seed(config)
     order = await client.get_order("gid://shopify/Order/12187547894128")
@@ -316,9 +320,7 @@ async def test_get_order_without_fulfillments_has_empty_tuple(settings, master_k
     assert order.fulfillments == ()
 
 
-async def test_get_order_skips_fulfillments_query_when_unfulfilled(
-    settings, master_key
-) -> None:
+async def test_get_order_skips_fulfillments_query_when_unfulfilled(settings, master_key) -> None:
     # MEDIUM (security review): an order with fulfillment_status None/UNFULFILLED has no
     # fulfillments yet, so _with_fulfillments must NOT issue the follow-up tracking query --
     # while read_fulfillments is ungranted every such call is a guaranteed-ACCESS_DENIED,
@@ -360,9 +362,7 @@ async def test_get_order_survives_fulfillments_access_denied(settings, master_ke
     assert order.fulfillments == ()
 
 
-async def test_find_order_by_name_survives_fulfillments_access_denied(
-    settings, master_key
-) -> None:
+async def test_find_order_by_name_survives_fulfillments_access_denied(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
         query = json.loads(request.content)["query"]
         if "fulfillments(first: 5)" in query:
@@ -591,9 +591,13 @@ async def test_find_order_by_name_rejects_search_operators(settings, master_key)
 
 async def test_customer_search_access_denied_returns_empty(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "errors": [{"message": "Access denied for customers field."}], "data": None,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "errors": [{"message": "Access denied for customers field."}],
+                "data": None,
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -620,9 +624,16 @@ async def test_customer_search_non_numeric_id_skips_second_query(settings, maste
 
     def gql(request: httpx.Request) -> httpx.Response:
         gql_calls["n"] += 1
-        return httpx.Response(200, json={"data": {"customers": {"edges": [
-            {"node": {"id": "gid://shopify/Customer/not-a-number"}}
-        ]}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "customers": {
+                        "edges": [{"node": {"id": "gid://shopify/Customer/not-a-number"}}]
+                    }
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -632,10 +643,13 @@ async def test_customer_search_non_numeric_id_skips_second_query(settings, maste
 
 async def test_customer_search_access_denied_code_non_english(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "errors": [{"message": "अनुमति अस्वीकृत", "extensions": {"code": "ACCESS_DENIED"}}],
-            "data": None,
-        })
+        return httpx.Response(
+            200,
+            json={
+                "errors": [{"message": "अनुमति अस्वीकृत", "extensions": {"code": "ACCESS_DENIED"}}],
+                "data": None,
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -648,9 +662,14 @@ async def test_customer_search_two_step(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
         step["n"] += 1
         if step["n"] == 1:
-            return httpx.Response(200, json={"data": {"customers": {"edges": [
-                {"node": {"id": "gid://shopify/Customer/77"}}
-            ]}}})
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "customers": {"edges": [{"node": {"id": "gid://shopify/Customer/77"}}]}
+                    }
+                },
+            )
         return httpx.Response(200, json={"data": {"orders": {"edges": [{"node": ORDER_NODE}]}}})
 
     client, config = make_client(settings, master_key, grant_or(gql))
@@ -672,9 +691,7 @@ PRODUCT_NODE = {
 
 async def test_search_products_parses_full_node(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}}
-        )
+        return httpx.Response(200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}})
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -789,17 +806,13 @@ async def test_search_products_operators_only_query_returns_none_without_calling
     assert calls == []
 
 
-async def test_search_products_ordinary_customer_language_is_searched(
-    settings, master_key
-) -> None:
+async def test_search_products_ordinary_customer_language_is_searched(settings, master_key) -> None:
     """Real customer phrasing (and/or/not, apostrophes, colons) must never be refused."""
     captured: dict = {}
 
     def gql(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
-        return httpx.Response(
-            200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}}
-        )
+        return httpx.Response(200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}})
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -811,9 +824,7 @@ async def test_search_products_ordinary_customer_language_is_searched(
 
 async def test_search_products_legitimate_free_text_works(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}}
-        )
+        return httpx.Response(200, json={"data": {"products": {"edges": [{"node": PRODUCT_NODE}]}}})
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -856,9 +867,7 @@ async def test_list_orders_created_since_pages_through_results(settings, master_
     assert calls[1]["variables"]["cursor"] == "c1"
 
 
-async def test_list_orders_created_since_uses_a_cost_safe_page_size(
-    settings, master_key
-) -> None:
+async def test_list_orders_created_since_uses_a_cost_safe_page_size(settings, master_key) -> None:
     """Shopify rejects any single query costing over 1000 points with MAX_COST_EXCEEDED.
 
     ORDER_FIELDS carries lineItems(first: 50), so the outer page size multiplies it:
@@ -868,8 +877,9 @@ async def test_list_orders_created_since_uses_a_cost_safe_page_size(
 
     def gql(request: httpx.Request) -> httpx.Response:
         captured.append(json.loads(request.content)["query"])
-        return httpx.Response(200, json={"data": {"orders": {
-            "edges": [], "pageInfo": {"hasNextPage": False}}}})
+        return httpx.Response(
+            200, json={"data": {"orders": {"edges": [], "pageInfo": {"hasNextPage": False}}}}
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -892,9 +902,17 @@ async def test_list_orders_created_since_retries_once_after_a_throttle(
         attempts.append(1)
         if len(attempts) == 1:
             return httpx.Response(429, json={})
-        return httpx.Response(200, json={"data": {"orders": {
-            "edges": [{"cursor": "c1", "node": ORDER_NODE}],
-            "pageInfo": {"hasNextPage": False}}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "orders": {
+                        "edges": [{"cursor": "c1", "node": ORDER_NODE}],
+                        "pageInfo": {"hasNextPage": False},
+                    }
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -922,8 +940,9 @@ async def test_list_orders_created_since_gives_up_after_the_retry(
 
 async def test_list_orders_created_since_empty_result(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"orders": {
-            "edges": [], "pageInfo": {"hasNextPage": False}}}})
+        return httpx.Response(
+            200, json={"data": {"orders": {"edges": [], "pageInfo": {"hasNextPage": False}}}}
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -941,8 +960,14 @@ async def test_get_product_image_url_no_variant_gid_uses_product_only_path(
         assert "product(id: $id)" in body["query"]
         assert "productVariant" not in body["query"]
         assert body["variables"] == {"id": "gid://shopify/Product/15061451407728"}
-        return httpx.Response(200, json={"data": {"product": {
-            "featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "product": {"featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}}
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -964,10 +989,17 @@ async def test_get_product_image_url_falls_back_to_product_when_variant_has_no_i
             "vid": "gid://shopify/ProductVariant/1",
             "pid": "gid://shopify/Product/15061451407728",
         }
-        return httpx.Response(200, json={"data": {
-            "productVariant": {"image": None},
-            "product": {"featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}},
-        }})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "productVariant": {"image": None},
+                    "product": {
+                        "featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}
+                    },
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -983,10 +1015,19 @@ async def test_get_product_image_url_variant_image_wins_over_product_featured(
     # The whole point of the fix: when the ordered variant HAS its own dedicated photo, that photo
     # -- not the product's shared/default one -- is what goes into the confirmation header.
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {
-            "productVariant": {"image": {"url": "https://cdn.shopify.com/s/files/1/cream.jpg"}},
-            "product": {"featuredImage": {"url": "https://cdn.shopify.com/s/files/1/black.jpg"}},
-        }})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "productVariant": {
+                        "image": {"url": "https://cdn.shopify.com/s/files/1/cream.jpg"}
+                    },
+                    "product": {
+                        "featuredImage": {"url": "https://cdn.shopify.com/s/files/1/black.jpg"}
+                    },
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1003,10 +1044,17 @@ async def test_get_product_image_url_rejects_invalid_variant_image_falls_back_to
     # invalid (non-Shopify-host) variant image must not be trusted -- it degrades to the product's
     # featuredImage rather than being returned as-is.
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {
-            "productVariant": {"image": {"url": "https://evil.example.com/x.jpg"}},
-            "product": {"featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}},
-        }})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "productVariant": {"image": {"url": "https://evil.example.com/x.jpg"}},
+                    "product": {
+                        "featuredImage": {"url": "https://cdn.shopify.com/s/files/1/x.jpg"}
+                    },
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1039,8 +1087,9 @@ async def test_get_product_image_url_swallows_shopify_error(settings, master_key
 async def test_get_product_image_url_rejects_non_https(settings, master_key) -> None:
     # Meta requires a public https image link; anything else is dropped so the header is skipped.
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"product": {
-            "featuredImage": {"url": "http://insecure/x.jpg"}}}})
+        return httpx.Response(
+            200, json={"data": {"product": {"featuredImage": {"url": "http://insecure/x.jpg"}}}}
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1052,8 +1101,12 @@ async def test_get_product_image_url_rejects_non_shopify_host(settings, master_k
     # persisted + replayed up to 24h later (reminder job). Even over https, only a Shopify CDN host
     # (*.shopify.com) is accepted; any other host degrades to no header.
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"product": {
-            "featuredImage": {"url": "https://evil.example.com/x.jpg"}}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {"product": {"featuredImage": {"url": "https://evil.example.com/x.jpg"}}}
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1064,8 +1117,14 @@ async def test_get_product_image_url_rejects_lookalike_host(settings, master_key
     # A lookalike host that merely CONTAINS 'shopify.com' (not a true *.shopify.com subdomain) is
     # rejected -- the suffix check must be dot-anchored, not a substring match.
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"product": {
-            "featuredImage": {"url": "https://cdn.shopify.com.evil.com/x.jpg"}}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "product": {"featuredImage": {"url": "https://cdn.shopify.com.evil.com/x.jpg"}}
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1078,8 +1137,7 @@ async def test_get_product_image_url_rejects_over_length(settings, master_key) -
     long_url = "https://cdn.shopify.com/s/files/1/" + "a" * 2048 + ".jpg"
 
     def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"product": {
-            "featuredImage": {"url": long_url}}}})
+        return httpx.Response(200, json={"data": {"product": {"featuredImage": {"url": long_url}}}})
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -1089,13 +1147,28 @@ async def test_get_product_image_url_rejects_over_length(settings, master_key) -
 def test_line_items_carry_line_variant_and_product_gids() -> None:
     from app.shopify.client import _line_items_from_node
 
-    node = {"lineItems": {"edges": [{"node": {
-        "id": "gid://shopify/LineItem/11", "title": "Kurta", "quantity": 1,
-        "variant": {"id": "gid://shopify/ProductVariant/21", "title": "M",
-                    "product": {"id": "gid://shopify/Product/31"}},
-        "sku": "K-M",
-        "originalUnitPriceSet": {"shopMoney": {"amount": "1099.00", "currencyCode": "INR"}},
-    }}]}}
+    node = {
+        "lineItems": {
+            "edges": [
+                {
+                    "node": {
+                        "id": "gid://shopify/LineItem/11",
+                        "title": "Kurta",
+                        "quantity": 1,
+                        "variant": {
+                            "id": "gid://shopify/ProductVariant/21",
+                            "title": "M",
+                            "product": {"id": "gid://shopify/Product/31"},
+                        },
+                        "sku": "K-M",
+                        "originalUnitPriceSet": {
+                            "shopMoney": {"amount": "1099.00", "currencyCode": "INR"}
+                        },
+                    }
+                }
+            ]
+        }
+    }
     (item,) = _line_items_from_node(node)
     assert item.gid == "gid://shopify/LineItem/11"
     assert item.variant_gid == "gid://shopify/ProductVariant/21"
@@ -1113,9 +1186,20 @@ def test_line_item_without_a_variant_leaves_ids_none() -> None:
 def test_line_item_parses_current_quantity_and_live_quantity_prefers_it() -> None:
     from app.shopify.client import _line_items_from_node
 
-    node = {"lineItems": {"edges": [{"node": {
-        "title": "Kurta", "quantity": 1, "currentQuantity": 0, "variant": None,
-    }}]}}
+    node = {
+        "lineItems": {
+            "edges": [
+                {
+                    "node": {
+                        "title": "Kurta",
+                        "quantity": 1,
+                        "currentQuantity": 0,
+                        "variant": None,
+                    }
+                }
+            ]
+        }
+    }
     (item,) = _line_items_from_node(node)
     # The original ordered amount is kept for display; the live amount reads currentQuantity.
     assert item.quantity == 1 and item.current_quantity == 0

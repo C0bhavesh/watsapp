@@ -139,7 +139,10 @@ _STR_KEYS: tuple[str, ...] = (
     "size_change",
 )
 _INT_KEYS: tuple[str, ...] = (
-    "push_staleness_hours", "retention_days", "vip_order_count_threshold", "delayed_transit_days",
+    "push_staleness_hours",
+    "retention_days",
+    "vip_order_count_threshold",
+    "delayed_transit_days",
 )
 _JSON_KEYS: tuple[str, ...] = ("allowlist_phones", "reveal_fields", "tags")
 

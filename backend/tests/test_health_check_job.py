@@ -360,14 +360,18 @@ async def test_first_tick_seeds_silently_then_new_rejection_alerts_once(monkeypa
     c = get_container()
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     c.health.add_outbound(  # type: ignore[attr-defined]  historical rejection, predates monitoring
-        "undeliverable", created_at=clock.t - timedelta(hours=2),
-        updated_at=clock.t - timedelta(hours=1), last_error_code="131026",
+        "undeliverable",
+        created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1),
+        last_error_code="131026",
     )
     await run_health_check(c)
     assert _rejected_calls(ops) == []  # seeded, not alerted
     # a NEW rejection after the cursor was initialised
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        "undeliverable",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=1),
         last_error_code="131047",
     )
     clock.t += timedelta(minutes=5)
@@ -388,7 +392,9 @@ async def test_rejection_newer_than_app_clock_is_not_double_alerted(monkeypatch,
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     await run_health_check(c)  # seed with no rows
     c.health.add_outbound(  # type: ignore[attr-defined]  updated_at 10 min AHEAD of the app clock
-        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=10),
+        "undeliverable",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=10),
         last_error_code="131026",
     )
     clock.t += timedelta(minutes=5)
@@ -406,7 +412,9 @@ async def test_new_retryable_failure_does_not_alert_immediately(monkeypatch, clo
     await run_health_check(c)  # seed with no rows
     # a transport error that exhausted retries: terminal 'failed' but NOT a Meta rejection
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "failed", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        "failed",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=1),
         last_error_code="transport_error",
     )
     clock.t += timedelta(minutes=5)
@@ -420,7 +428,8 @@ async def test_message_that_completes_before_24h_never_alerts(monkeypatch, clock
     c = get_container()
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     c.health.add_outbound(  # type: ignore[attr-defined]  queued at 10h, delivered within 24h
-        "sent", created_at=clock.t - timedelta(hours=10),
+        "sent",
+        created_at=clock.t - timedelta(hours=10),
         updated_at=clock.t - timedelta(hours=9),
     )
     out = await run_health_check(c)
@@ -438,7 +447,9 @@ async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch,
     await run_health_check(c)  # seed with no rows
     # M1 rejected and alerted successfully -> cursor committed past M1
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        "undeliverable",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=1),
         last_error_code="131026",
     )
     clock.t += timedelta(minutes=5)
@@ -446,7 +457,9 @@ async def test_failed_rejected_send_retries_only_the_failed_message(monkeypatch,
     assert len(_rejected_calls(good)) == 1 and "1 message(s)" in _rejected_calls(good)[-1]
     # M2 rejected, but this tick's send fails -> cursor NOT advanced
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "undeliverable", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
+        "undeliverable",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=1),
         last_error_code="131047",
     )
     clock.t += timedelta(minutes=5)
@@ -472,8 +485,11 @@ async def test_async_delivery_failed_rejection_alerts_immediately_and_once(monke
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     await run_health_check(c)  # seed with no rows
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "template_sent", created_at=clock.t, updated_at=clock.t + timedelta(minutes=1),
-        delivery_status="failed", last_error_code="131026",
+        "template_sent",
+        created_at=clock.t,
+        updated_at=clock.t + timedelta(minutes=1),
+        delivery_status="failed",
+        last_error_code="131026",
     )
     clock.t += timedelta(minutes=5)
     await run_health_check(c)
@@ -491,8 +507,10 @@ async def test_digest_reports_never_sent_expired_count(monkeypatch, clock) -> No
     c = get_container()
     await c.health.ensure_golive(clock.t - timedelta(days=30))
     c.health.add_outbound(  # type: ignore[attr-defined]
-        "failed", created_at=clock.t - timedelta(hours=2),
-        updated_at=clock.t - timedelta(hours=1), last_error_code="never_sent_expired",
+        "failed",
+        created_at=clock.t - timedelta(hours=2),
+        updated_at=clock.t - timedelta(hours=1),
+        last_error_code="never_sent_expired",
     )
     assert (await run_health_check(c))["messages_sent"] == 1
     assert "never sent in the last 24 hours" in ops.calls[-1][1]

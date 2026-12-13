@@ -27,9 +27,18 @@ from app.store.base import MappingView, OrderActionEntry
 
 def _order(gid: str, name: str, phone: str | None) -> Order:
     return Order(
-        gid=gid, name=name, email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None,
+        gid=gid,
+        name=name,
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
         customer_locale=None,
     )
 
@@ -101,8 +110,11 @@ async def test_recover_order_by_name_extracts_token_from_long_hostile_text() -> 
         orders_by_name={"tavas5432": _order("gid://5", "tavas5432", "+919999999999")}
     )
     hostile = (
-        "\U0001f600" * 5000 + "\n\x00 TAVAS no-digits here " + "tavas5432"
-        + " ' \" ; -- OR 1=1 " + "力" * 5000
+        "\U0001f600" * 5000
+        + "\n\x00 TAVAS no-digits here "
+        + "tavas5432"
+        + " ' \" ; -- OR 1=1 "
+        + "力" * 5000
     )
 
     orders, hint = await _recover_order_by_name(shopify, "919999999999", hostile)
@@ -299,8 +311,12 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
 ) -> None:
     order = _order("gid://1", "tavas3733", "+919999999999")
     mapping = MappingView(
-        order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
-        status="pending", is_cod=False, created_at=None,
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        status="pending",
+        is_cod=False,
+        created_at=None,
     )
     ingest = _FakeMirrorIngestFull(mappings=[mapping], mirrored_order=order)
     shopify = _PoisonedShopify()
@@ -327,9 +343,7 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
         return AgentReply(text="ok", handoff=False)
 
     monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
-    monkeypatch.setattr(
-        "app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all
-    )
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
     monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
 
     # The message carries the order token so BOTH mirror reads run: resolve_by_phone -> the
@@ -338,7 +352,9 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
     # path was served from the mirror), while its find_order_by_name is a benign None so the
     # name path may fall through past the mirror miss without exploding the test.
     event = InboundText(
-        message_id="wamid.1", wa_id="919999999999", text="where is my order tavas3733",
+        message_id="wamid.1",
+        wa_id="919999999999",
+        text="where is my order tavas3733",
         timestamp="1699999999",
     )
 
@@ -388,8 +404,12 @@ async def test_agent_reply_cancelled_order_gets_cancel_notes_from_own_records(
     cancelled = _order("gid://1", "tavas3733", "+919999999999")
     cancelled = Order(**{**cancelled.__dict__, "cancelled_at": "2026-12-06T16:41:00Z"})
     mapping = MappingView(
-        order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
-        status="cancelled", is_cod=True, created_at=None,
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        status="cancelled",
+        is_cod=True,
+        created_at=None,
     )
     ingest = _FakeIngestWithActions(mappings=[mapping], mirrored_order=cancelled)
     await ingest.record_order_action(
@@ -415,13 +435,13 @@ async def test_agent_reply_cancelled_order_gets_cancel_notes_from_own_records(
         return AgentReply(text="ok", handoff=False)
 
     monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
-    monkeypatch.setattr(
-        "app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all
-    )
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
     monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
 
     event = InboundText(
-        message_id="wamid.1", wa_id="919999999999", text="why was my order cancelled",
+        message_id="wamid.1",
+        wa_id="919999999999",
+        text="why was my order cancelled",
         timestamp="1699999999",
     )
     await _agent_reply(
@@ -443,8 +463,12 @@ async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests
     mirror-ingestion path never populates (only a real live Shopify GraphQL read does)."""
     order = _order("gid://1", "tavas3733", "+919999999999")
     mapping = MappingView(
-        order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
-        status="pending", is_cod=False, created_at=None,
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        status="pending",
+        is_cod=False,
+        created_at=None,
     )
     ingest = _FakeMirrorIngestFull(mappings=[mapping], mirrored_order=order)
     shopify = _FakeLiveShopify(order)
@@ -462,9 +486,15 @@ async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests
     from app.core.exchange_models import ExchangeRequest
 
     existing = ExchangeRequest(
-        id=1, order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
-        requested_size="M", status="requested", requested_at="2026-08-20T00:00:00+00:00",
-        return_tracking_url=None, replacement_tracking_url=None,
+        id=1,
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        requested_size="M",
+        status="requested",
+        requested_at="2026-08-20T00:00:00+00:00",
+        return_tracking_url=None,
+        replacement_tracking_url=None,
         updated_at="2026-08-20T00:00:00+00:00",
     )
 
@@ -488,9 +518,7 @@ async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests
         return AgentReply(text="ok", handoff=False)
 
     monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
-    monkeypatch.setattr(
-        "app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all
-    )
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
     monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
 
     from app.deps import active_llm
@@ -498,7 +526,9 @@ async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests
     llm = await active_llm(c.settings, c.config)
     assert llm is not None
     event = InboundText(
-        message_id="wamid.2", wa_id="919999999999", text="I want to exchange this",
+        message_id="wamid.2",
+        wa_id="919999999999",
+        text="I want to exchange this",
         timestamp="1699999999",
     )
 
@@ -521,8 +551,12 @@ async def test_agent_reply_exchange_intent_survives_exchange_store_failure(
     still runs, matching the admin thread-detail guard's catch-log-degrade shape."""
     order = _order("gid://1", "tavas3733", "+919999999999")
     mapping = MappingView(
-        order_gid="gid://1", order_name="tavas3733", phone_e164="+919999999999",
-        status="pending", is_cod=False, created_at=None,
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        status="pending",
+        is_cod=False,
+        created_at=None,
     )
     ingest = _FakeMirrorIngestFull(mappings=[mapping], mirrored_order=order)
     shopify = _FakeLiveShopify(order)
@@ -555,9 +589,7 @@ async def test_agent_reply_exchange_intent_survives_exchange_store_failure(
         return AgentReply(text="ok", handoff=False)
 
     monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
-    monkeypatch.setattr(
-        "app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all
-    )
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
     monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
 
     from app.deps import active_llm
@@ -565,7 +597,9 @@ async def test_agent_reply_exchange_intent_survives_exchange_store_failure(
     llm = await active_llm(c.settings, c.config)
     assert llm is not None
     event = InboundText(
-        message_id="wamid.3", wa_id="919999999999", text="I want to exchange this",
+        message_id="wamid.3",
+        wa_id="919999999999",
+        text="I want to exchange this",
         timestamp="1699999999",
     )
 

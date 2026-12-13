@@ -16,9 +16,7 @@ def ist_today(now: datetime) -> date:
     return now.astimezone(_IST).date()
 
 
-def is_delayed_in_transit(
-    status: str, last_scan_on: date | None, today: date, days: int
-) -> bool:
+def is_delayed_in_transit(status: str, last_scan_on: date | None, today: date, days: int) -> bool:
     if status not in IN_TRANSIT_STATES or last_scan_on is None:
         return False
     return (today - last_scan_on).days >= days

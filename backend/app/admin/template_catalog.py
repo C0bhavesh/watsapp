@@ -42,16 +42,22 @@ _CONFIRMATION_FIELDS = (
 
 TEMPLATE_CATALOG: dict[str, TemplateDef] = {
     "cod_confirmation": TemplateDef(
-        label="COD Confirmation", language="en", param_style="named",
+        label="COD Confirmation",
+        language="en",
+        param_style="named",
         fields=_CONFIRMATION_FIELDS,
         has_confirm_cancel_buttons=True,
     ),
     "prepaid_order": TemplateDef(
-        label="Prepaid Order Confirmation", language="en", param_style="named",
+        label="Prepaid Order Confirmation",
+        language="en",
+        param_style="named",
         fields=_CONFIRMATION_FIELDS,
     ),
     "order_shipped": TemplateDef(
-        label="Shipped Notice", language="en", param_style="positional",
+        label="Shipped Notice",
+        language="en",
+        param_style="positional",
         fields=(
             TemplateField("name", "Customer name", "customer_name"),
             TemplateField("order_name", "Order #", "order_name"),
@@ -60,7 +66,9 @@ TEMPLATE_CATALOG: dict[str, TemplateDef] = {
         ),
     ),
     "order_delivered": TemplateDef(
-        label="Delivered Notice", language="en", param_style="positional",
+        label="Delivered Notice",
+        language="en",
+        param_style="positional",
         fields=(
             TemplateField("name", "Customer name", "customer_name"),
             TemplateField("order_name", "Order #", "order_name"),

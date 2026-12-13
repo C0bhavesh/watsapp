@@ -41,7 +41,9 @@ class LazyPool:
                         # (6543) breaks asyncpg prepared statements; harmless on direct
                         # connections.
                         self._pool = await asyncpg.create_pool(
-                            self._dsn, min_size=0, max_size=_POOL_MAX_SIZE,
+                            self._dsn,
+                            min_size=0,
+                            max_size=_POOL_MAX_SIZE,
                             statement_cache_size=0,
                             command_timeout=_COMMAND_TIMEOUT_SECONDS,
                         )
@@ -56,12 +58,14 @@ class LazyPool:
         # statement_cache_size=0: Supabase's transaction-mode pooler (6543) breaks
         # asyncpg prepared statements; harmless on direct connections.
         try:
-            ipv4 = socket.getaddrinfo(
-                host, None, family=socket.AF_INET, type=socket.SOCK_STREAM
-            )[0][4][0]
+            ipv4 = socket.getaddrinfo(host, None, family=socket.AF_INET, type=socket.SOCK_STREAM)[
+                0
+            ][4][0]
         except OSError:
             return await asyncpg.create_pool(
-                self._dsn, min_size=0, max_size=_POOL_MAX_SIZE,
+                self._dsn,
+                min_size=0,
+                max_size=_POOL_MAX_SIZE,
                 statement_cache_size=0,
                 command_timeout=_COMMAND_TIMEOUT_SECONDS,
             )

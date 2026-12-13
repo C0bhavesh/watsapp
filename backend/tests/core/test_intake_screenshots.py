@@ -40,7 +40,7 @@ async def test_drill_2_thumbs_down_after_a_resolved_case_opens_nothing(
     await h.c.cases.resolve(first.id, datetime.now(UTC), "admin")
     agent_calls = len(h.contexts)
     h.replies = [AgentReply("x", handoff=True)]  # what the LLM did in the drill
-    await conv.run_turn(h.c, event("\U0001F44E", "wamid.d2"))
+    await conv.run_turn(h.c, event("\U0001f44e", "wamid.d2"))
     assert h.sent == [c("case_opened"), c("emoji_sorry")]
     assert len(h.contexts) == agent_calls
     assert await h.c.cases.get_open(cid) is None
@@ -59,8 +59,7 @@ async def test_drill_1_damaged_item_with_several_orders_collects_everything_then
 ) -> None:
     h.owned_orders = [owned_order("tavas1001", "g1"), owned_order("tavas1002", "g2")]
     h.facts = [RawIntakeFacts(product_text="kurta"), RawIntakeFacts(order_name="tavas1001")]
-    h.replies = [AgentReply("Connecting you to the team", handoff=True,
-                            complaint_kind="damaged")]
+    h.replies = [AgentReply("Connecting you to the team", handoff=True, complaint_kind="damaged")]
     await conv.run_turn(h.c, event("my kurta arrived damaged", "wamid.m1"))
     await conv.run_turn(h.c, event("tavas1001", "wamid.m2"))
     await conv.run_turn(h.c, media_event("photo", "wamid.m3"))
@@ -77,8 +76,13 @@ async def test_drill_1_damaged_item_with_several_orders_collects_everything_then
     assert case is not None and case.category == "damaged" and case.urgency == "normal"
     assert len(ops) == 1
     alert = ops[0][1]
-    for part in ("Order: tavas1001.", "Product: kurta.", "Photo: received (1).",
-                 "Video: received (1).", "Intake: all evidence collected."):
+    for part in (
+        "Order: tavas1001.",
+        "Product: kurta.",
+        "Photo: received (1).",
+        "Video: received (1).",
+        "Intake: all evidence collected.",
+    ):
         assert part in alert
     assert "tavas1002" not in alert
     media = await h.c.media.list_for_conversation(cid)

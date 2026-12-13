@@ -415,15 +415,12 @@ def _is_stored_only(f: Fulfillment, now: datetime) -> bool:
     is that an RTO'd (then perhaps cancelled/refunded) order still tells the customer "Returned to
     sender" from stored data.
     """
-    return (
-        f.shipment_status in TERMINAL_SHIPMENT_STATES
-        or _tracking_is_fresh(f.tracking_checked_at, now)
+    return f.shipment_status in TERMINAL_SHIPMENT_STATES or _tracking_is_fresh(
+        f.tracking_checked_at, now
     )
 
 
-def _select_for_enrichment(
-    orders: list[AuthorizedOrder], now: datetime
-) -> list[Fulfillment]:
+def _select_for_enrichment(orders: list[AuthorizedOrder], now: datetime) -> list[Fulfillment]:
     """Choose the tracked fulfillments to build ``live`` for, per the gate/cap split.
 
     Zero-cost stored-state renders (``_is_stored_only``) are ALWAYS included, uncapped and
@@ -519,9 +516,7 @@ async def run(
                 timeout=_ENRICH_TIMEOUT_SECONDS,
             )
         except Exception as exc:
-            logger.warning(
-                "live tracking enrichment aborted in run: type=%s", type(exc).__name__
-            )
+            logger.warning("live tracking enrichment aborted in run: type=%s", type(exc).__name__)
             live = {}
     system_prompt = _SYSTEM_TEMPLATE.format(
         personality=personality_for(context),
@@ -537,7 +532,10 @@ async def run(
     ]
     try:
         result = await context.provider.complete(
-            context.model, messages, context.api_key, context.timeout,
+            context.model,
+            messages,
+            context.api_key,
+            context.timeout,
             extra_params=context.extra_params,
         )
     except ProviderError:

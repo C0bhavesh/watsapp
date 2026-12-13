@@ -11,11 +11,22 @@ NOW = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
 
 def _case(last_ack_at: datetime | None) -> SupportCase:
     return SupportCase(
-        id=1, conversation_id=7, phone_e164="+919821078882", category="courier",
-        urgency="normal", status="open", opened_at=NOW - timedelta(days=1),
-        awaiting_human_since=NOW - timedelta(hours=2), last_customer_msg_at=NOW,
-        last_human_reply_at=None, last_ack_at=last_ack_at, alert_sent_at=NOW,
-        reminder_1h_at=None, reminder_4h_at=None, reminder_36h_at=None, resolved_at=None,
+        id=1,
+        conversation_id=7,
+        phone_e164="+919821078882",
+        category="courier",
+        urgency="normal",
+        status="open",
+        opened_at=NOW - timedelta(days=1),
+        awaiting_human_since=NOW - timedelta(hours=2),
+        last_customer_msg_at=NOW,
+        last_human_reply_at=None,
+        last_ack_at=last_ack_at,
+        alert_sent_at=NOW,
+        reminder_1h_at=None,
+        reminder_4h_at=None,
+        reminder_36h_at=None,
+        resolved_at=None,
         resolved_by=None,
     )
 

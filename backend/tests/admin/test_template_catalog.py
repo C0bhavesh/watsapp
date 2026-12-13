@@ -35,7 +35,10 @@ def _order(**overrides: object) -> Order:
 
 def test_catalog_has_all_four_known_templates() -> None:
     assert set(TEMPLATE_CATALOG) == {
-        "cod_confirmation", "prepaid_order", "order_shipped", "order_delivered",
+        "cod_confirmation",
+        "prepaid_order",
+        "order_shipped",
+        "order_delivered",
     }
 
 

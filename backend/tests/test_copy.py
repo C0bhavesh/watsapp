@@ -37,7 +37,10 @@ INTAKE_KEYS = (
     "emoji_sorry",
 )
 INTAKE_QUESTION_KEYS = (
-    "intake_ask_order", "intake_ask_product", "intake_ask_photo", "intake_ask_video",
+    "intake_ask_order",
+    "intake_ask_product",
+    "intake_ask_photo",
+    "intake_ask_video",
     "emoji_sorry",
 )
 
@@ -46,10 +49,18 @@ BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title")
 
 # Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written.
 SIZE_KEYS = (
-    "size_change_ask", "size_change_confirm_title", "size_change_keep_title", "size_change_done",
-    "size_change_kept", "size_change_failed", "size_change_unavailable",
-    "size_change_not_possible", "size_change_too_late", "size_change_already",
-    "size_change_same", "size_change_ask_which",
+    "size_change_ask",
+    "size_change_confirm_title",
+    "size_change_keep_title",
+    "size_change_done",
+    "size_change_kept",
+    "size_change_failed",
+    "size_change_unavailable",
+    "size_change_not_possible",
+    "size_change_too_late",
+    "size_change_already",
+    "size_change_same",
+    "size_change_ask_which",
 )
 
 ALL_KEYS = KEYS + PHASE5_KEYS + CASE_KEYS + INTAKE_KEYS + SIZE_KEYS
@@ -139,8 +150,16 @@ def test_error_fallback_promises_no_handoff_in_any_language() -> None:
 
 
 MENU_KEYS = (
-    "menu_body", "menu_button", "menu_section", "menu_row_track", "menu_row_return",
-    "menu_row_buy", "menu_row_team", "menu_track_ask_order", "menu_buy", "menu_buy_no_link",
+    "menu_body",
+    "menu_button",
+    "menu_section",
+    "menu_row_track",
+    "menu_row_return",
+    "menu_row_buy",
+    "menu_row_team",
+    "menu_track_ask_order",
+    "menu_buy",
+    "menu_buy_no_link",
 )
 
 
@@ -154,8 +173,12 @@ def test_menu_key_has_every_language(key: str) -> None:
 @pytest.mark.parametrize(
     ("key", "limit"),
     [
-        ("menu_button", 20), ("menu_section", 24), ("menu_row_track", 24),
-        ("menu_row_return", 24), ("menu_row_buy", 24), ("menu_row_team", 24),
+        ("menu_button", 20),
+        ("menu_section", 24),
+        ("menu_row_track", 24),
+        ("menu_row_return", 24),
+        ("menu_row_buy", 24),
+        ("menu_row_team", 24),
     ],
 )
 def test_menu_titles_fit_meta_list_limits(key: str, limit: int) -> None:
@@ -178,10 +201,12 @@ def test_size_change_button_titles_fit_whatsapp(key: str) -> None:
 def test_size_change_placeholders_fill_in_every_language() -> None:
     for language in SUPPORTED_LANGUAGES:
         ask = copy_for("size_change_ask", language).format(
-            order="tavas6220", product="Kurta", old="M", new="L")
+            order="tavas6220", product="Kurta", old="M", new="L"
+        )
         assert "tavas6220" in ask and "Kurta" in ask and "{" not in ask
         done = copy_for("size_change_done", language).format(
-            order="tavas6220", product="Kurta", new="L")
+            order="tavas6220", product="Kurta", new="L"
+        )
         assert "L" in done and "{" not in done
         assert "{" not in copy_for("size_change_unavailable", language).format(new="L")
         assert "{" not in copy_for("size_change_same", language).format(new="L")

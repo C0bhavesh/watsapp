@@ -92,7 +92,8 @@ async def _alert_owner_retry_exhausted(
     if not result.ok:
         logger.warning(
             "retry-exhausted owner alert failed: status=%s error=%s",
-            result.status_code, result.error,
+            result.status_code,
+            result.error,
         )
 
 
@@ -116,9 +117,7 @@ async def retry_failed_outbound(
         await c.ingest.mark_outbound_undeliverable(
             info.id, info.last_error_code or _RETRIES_EXHAUSTED_CODE
         )
-        await _alert_owner_retry_exhausted(
-            c, wa_cfg, controls, info.phone_e164, info.retry_count
-        )
+        await _alert_owner_retry_exhausted(c, wa_cfg, controls, info.phone_e164, info.retry_count)
         return
 
     # Every terminal branch below burns one retry, so the count actually SPENT once this attempt
@@ -139,9 +138,15 @@ async def retry_failed_outbound(
 
     try:
         result = await send_template(
-            c.http, wa_cfg, info.phone_e164, payload.template, payload.language,
-            payload.body_params, button_payloads=payload.buttons,
-            header_image_url=payload.image_url, timeout=_RETRY_SEND_TIMEOUT_SECONDS,
+            c.http,
+            wa_cfg,
+            info.phone_e164,
+            payload.template,
+            payload.language,
+            payload.body_params,
+            button_payloads=payload.buttons,
+            header_image_url=payload.image_url,
+            timeout=_RETRY_SEND_TIMEOUT_SECONDS,
         )
     except WhatsAppSendError:
         await c.ingest.record_outbound_retry(info.id, None)
@@ -155,7 +160,9 @@ async def retry_failed_outbound(
         logger.info(
             "delivery retry resent (table=outbound_messages old_wamid=%s new_wamid=%s "
             "retry_count=%s)",
-            wamid, result.wamid, spent,
+            wamid,
+            result.wamid,
+            spent,
         )
     else:
         await c.ingest.record_outbound_retry(info.id, None)
@@ -214,7 +221,9 @@ async def retry_failed_message(
         # Non-PII audit trail: wamids are safe to log verbatim; phone/content are NOT logged.
         logger.info(
             "delivery retry resent (table=messages old_wamid=%s new_wamid=%s retry_count=%s)",
-            wamid, result.wamid, spent,
+            wamid,
+            result.wamid,
+            spent,
         )
     else:
         await c.conversations.record_message_retry(info.id, None)

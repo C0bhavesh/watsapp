@@ -4,13 +4,25 @@ from app.core.media_markers import VIDEO_MARKER
 
 
 def _envelope(message: dict[str, object]) -> dict[str, object]:
-    return {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": "123"},
-                                              "messages": [message]}}]}]}
+    return {
+        "entry": [
+            {
+                "changes": [
+                    {"value": {"metadata": {"phone_number_id": "123"}, "messages": [message]}}
+                ]
+            }
+        ]
+    }
 
 
 def _video(**video: object) -> dict[str, object]:
-    return {"from": "919999999999", "id": "wamid.v1", "timestamp": "1", "type": "video",
-            "video": video}
+    return {
+        "from": "919999999999",
+        "id": "wamid.v1",
+        "timestamp": "1",
+        "type": "video",
+        "video": video,
+    }
 
 
 def test_video_message_is_parsed() -> None:
@@ -18,8 +30,14 @@ def test_video_message_is_parsed() -> None:
         _envelope(_video(id="MEDIA9", mime_type="video/mp4", caption="see the tear")), "123"
     )
     assert events == [
-        InboundVideo(message_id="wamid.v1", wa_id="919999999999", media_id="MEDIA9",
-                     mime_type="video/mp4", caption="see the tear", timestamp="1")
+        InboundVideo(
+            message_id="wamid.v1",
+            wa_id="919999999999",
+            media_id="MEDIA9",
+            mime_type="video/mp4",
+            caption="see the tear",
+            timestamp="1",
+        )
     ]
 
 

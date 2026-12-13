@@ -9,8 +9,12 @@ from app.core.media_markers import PHOTO_MARKER
 from app.deps import get_container, reset_container
 
 _CFG = WhatsAppConfig(
-    access_token="test-token", app_secret="s", verify_token="v",
-    phone_number_id="123", waba_id="456", api_version="v22.0",
+    access_token="test-token",
+    app_secret="s",
+    verify_token="v",
+    phone_number_id="123",
+    waba_id="456",
+    api_version="v22.0",
 )
 
 
@@ -36,6 +40,7 @@ async def test_handle_inbound_image_synthesizes_text_from_caption_and_descriptio
         class _FakeProvider:
             async def describe_image(self, *a, **kw):
                 return "a black cotton hoodie with a floral print"
+
         return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
@@ -43,8 +48,12 @@ async def test_handle_inbound_image_synthesizes_text_from_caption_and_descriptio
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG1", wa_id="919664290413", media_id="MEDIA1",
-        mime_type="image/jpeg", caption="what's the price?", timestamp="1700000000",
+        message_id="wamid.IMG1",
+        wa_id="919664290413",
+        media_id="MEDIA1",
+        mime_type="image/jpeg",
+        caption="what's the price?",
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -71,8 +80,12 @@ async def test_handle_inbound_image_falls_back_to_caption_only_when_media_fetch_
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG2", wa_id="919664290413", media_id="MEDIA2",
-        mime_type="image/jpeg", caption="do you have this in blue?", timestamp="1700000000",
+        message_id="wamid.IMG2",
+        wa_id="919664290413",
+        media_id="MEDIA2",
+        mime_type="image/jpeg",
+        caption="do you have this in blue?",
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -92,8 +105,12 @@ async def test_handle_inbound_image_falls_back_to_placeholder_when_no_caption_an
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG3", wa_id="919664290413", media_id="MEDIA3",
-        mime_type="image/jpeg", caption=None, timestamp="1700000000",
+        message_id="wamid.IMG3",
+        wa_id="919664290413",
+        media_id="MEDIA3",
+        mime_type="image/jpeg",
+        caption=None,
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -116,6 +133,7 @@ async def test_handle_inbound_image_falls_back_to_caption_only_when_vision_raise
         class _FakeProvider:
             async def describe_image(self, *a, **kw):
                 raise ProviderError("vision failed", ProviderErrorKind.UNKNOWN)
+
         return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
@@ -123,8 +141,12 @@ async def test_handle_inbound_image_falls_back_to_caption_only_when_vision_raise
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG4", wa_id="919664290413", media_id="MEDIA4",
-        mime_type="image/jpeg", caption="is this in stock?", timestamp="1700000000",
+        message_id="wamid.IMG4",
+        wa_id="919664290413",
+        media_id="MEDIA4",
+        mime_type="image/jpeg",
+        caption="is this in stock?",
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -146,6 +168,7 @@ async def test_handle_inbound_image_falls_back_to_description_when_storage_raise
         class _FakeProvider:
             async def describe_image(self, *a, **kw):
                 return "a red canvas tote bag"
+
         return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
@@ -159,8 +182,12 @@ async def test_handle_inbound_image_falls_back_to_description_when_storage_raise
     monkeypatch.setattr(c.ingest, "save_inbound_image", failing_save_inbound_image)
 
     event = InboundImage(
-        message_id="wamid.IMG5", wa_id="919664290413", media_id="MEDIA5",
-        mime_type="image/jpeg", caption="what's this?", timestamp="1700000000",
+        message_id="wamid.IMG5",
+        wa_id="919664290413",
+        media_id="MEDIA5",
+        mime_type="image/jpeg",
+        caption="what's this?",
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -179,6 +206,7 @@ async def test_handle_inbound_image_description_only_when_no_caption(
         class _FakeProvider:
             async def describe_image(self, *a, **kw):
                 return "a pair of white sneakers"
+
         return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
@@ -186,8 +214,12 @@ async def test_handle_inbound_image_description_only_when_no_caption(
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG6", wa_id="919664290413", media_id="MEDIA6",
-        mime_type="image/jpeg", caption=None, timestamp="1700000000",
+        message_id="wamid.IMG6",
+        wa_id="919664290413",
+        media_id="MEDIA6",
+        mime_type="image/jpeg",
+        caption=None,
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -213,8 +245,12 @@ async def test_handle_inbound_image_wall_clock_timeout_cuts_off_a_stuck_fetch(
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG7", wa_id="919664290413", media_id="MEDIA7",
-        mime_type="image/jpeg", caption="still there?", timestamp="1700000000",
+        message_id="wamid.IMG7",
+        wa_id="919664290413",
+        media_id="MEDIA7",
+        mime_type="image/jpeg",
+        caption="still there?",
+        timestamp="1700000000",
     )
     # budget_seconds=6.0 -> call_timeout = min(15, 6/3) = 2.0 (clears the >=2.0 floor, so the
     # sequence IS attempted) -> the wait_for wall-clock cap is call_timeout * 3 = 6.0s, well
@@ -241,8 +277,12 @@ async def test_handle_inbound_image_skips_network_when_budget_too_low(
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG8", wa_id="919664290413", media_id="MEDIA8",
-        mime_type="image/jpeg", caption="quick question", timestamp="1700000000",
+        message_id="wamid.IMG8",
+        wa_id="919664290413",
+        media_id="MEDIA8",
+        mime_type="image/jpeg",
+        caption="quick question",
+        timestamp="1700000000",
     )
     # budget_seconds=3.0 -> call_timeout = min(15, 3/3) = 1.0 < 2.0 floor -> fetch_media must
     # never even be attempted.
@@ -269,8 +309,12 @@ async def test_handle_inbound_image_unnormalizable_wa_id_skips_storage_and_visio
 
     c = get_container()
     event = InboundImage(
-        message_id="wamid.IMG9", wa_id="123", media_id="MEDIA9",
-        mime_type="image/jpeg", caption="hi", timestamp="1700000000",
+        message_id="wamid.IMG9",
+        wa_id="123",
+        media_id="MEDIA9",
+        mime_type="image/jpeg",
+        caption="hi",
+        timestamp="1700000000",
     )
     result = await handle_inbound_image(c, _CFG, event, 30.0)
 
@@ -290,13 +334,18 @@ async def _intake_photo(
         class _FakeProvider:
             async def describe_image(self, *a, **kw):
                 return description
+
         return (_FakeProvider(), "gemini/gemini-flash-latest", "test-key", None)
 
     monkeypatch.setattr(intake, "fetch_media", fake_fetch_media)
     monkeypatch.setattr(intake, "active_llm", fake_active_llm)
     event = InboundImage(
-        message_id="wamid.IMGF", wa_id="919664290413", media_id="MEDIAF",
-        mime_type="image/jpeg", caption=caption, timestamp="1700000000",
+        message_id="wamid.IMGF",
+        wa_id="919664290413",
+        media_id="MEDIAF",
+        mime_type="image/jpeg",
+        caption=caption,
+        timestamp="1700000000",
     )
     return await handle_inbound_image(get_container(), _CFG, event, 30.0)
 

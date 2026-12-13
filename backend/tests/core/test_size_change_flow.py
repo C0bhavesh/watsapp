@@ -14,20 +14,28 @@ LINE_GID = "gid://shopify/LineItem/10"
 PRODUCT = "gid://shopify/Product/5"
 
 
-def _variant(vid: str, size: str, *, price: str = "1099.00", available: bool = True,
-             colour: str = "Black") -> ProductVariantInfo:
+def _variant(
+    vid: str, size: str, *, price: str = "1099.00", available: bool = True, colour: str = "Black"
+) -> ProductVariantInfo:
     return ProductVariantInfo(vid, size, price, (("Color", colour), ("Size", size)), available)
 
 
 VARIANTS = [
-    _variant(OLD, "M"), _variant(NEW, "L"), _variant("gid://shopify/ProductVariant/3", "XL"),
+    _variant(OLD, "M"),
+    _variant(NEW, "L"),
+    _variant("gid://shopify/ProductVariant/3", "XL"),
 ]
 
 
 def _line(**kw: object) -> LineItem:
     base: dict[str, object] = dict(
-        title="Kurta", quantity=1, variant_title="Black / M", price=Money("1099.00", "INR"),
-        gid=LINE_GID, variant_gid=OLD, product_gid=PRODUCT,
+        title="Kurta",
+        quantity=1,
+        variant_title="Black / M",
+        price=Money("1099.00", "INR"),
+        gid=LINE_GID,
+        variant_gid=OLD,
+        product_gid=PRODUCT,
     )
     base.update(kw)
     return LineItem(**base)  # type: ignore[arg-type]
@@ -35,10 +43,20 @@ def _line(**kw: object) -> LineItem:
 
 def _order(**kw: object) -> Order:
     base: dict[str, object] = dict(
-        gid=GID, name="tavas6220", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="UNFULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=("Cash on Delivery",),
-        total=Money("1099.00", "INR"), customer_locale=None, line_items=(_line(),),
+        gid=GID,
+        name="tavas6220",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery",),
+        total=Money("1099.00", "INR"),
+        customer_locale=None,
+        line_items=(_line(),),
     )
     base.update(kw)
     return Order(**base)  # type: ignore[arg-type]
@@ -69,9 +87,16 @@ class _FakeShopify:
         return list(self._variants)
 
 
-async def _eval(order: Order | None, *, variants=VARIANTS, variants_raises=None,
-                line: int | None = None, size: str = "L", language: str = "en",
-                ingest: InMemoryIngestStore | None = None):
+async def _eval(
+    order: Order | None,
+    *,
+    variants=VARIANTS,
+    variants_raises=None,
+    line: int | None = None,
+    size: str = "L",
+    language: str = "en",
+    ingest: InMemoryIngestStore | None = None,
+):
     shopify = _FakeShopify(order, variants, variants_raises=variants_raises)
     ingest = ingest or InMemoryIngestStore()
     facts = SizeChangeFacts(GID, line, size)
@@ -93,9 +118,13 @@ async def test_eligible_builds_two_buttons_and_names_the_change() -> None:
     assert outcome.handoff is False
     assert outcome.buttons is not None and len(outcome.buttons) == 2
     assert outcome.buttons[0] == (
-        encode_size_payload(GID, LINE_GID, OLD, NEW), copy_for("size_change_confirm_title", "en"))
+        encode_size_payload(GID, LINE_GID, OLD, NEW),
+        copy_for("size_change_confirm_title", "en"),
+    )
     assert outcome.buttons[1] == (
-        f"order:size:keep:{GID}", copy_for("size_change_keep_title", "en"))
+        f"order:size:keep:{GID}",
+        copy_for("size_change_keep_title", "en"),
+    )
     assert "tavas6220" in outcome.text and "Kurta (Black)" in outcome.text
     assert "M" in outcome.text and "L" in outcome.text
     assert shopify.get_calls == [GID]  # the order is re-fetched live
@@ -167,8 +196,12 @@ async def test_prior_ok_edit_blocks_but_an_error_row_does_not() -> None:
 
 
 async def test_multi_line_without_a_line_number_asks_which() -> None:
-    second = _line(title="Dupatta", gid="gid://shopify/LineItem/11",
-                   variant_gid="gid://shopify/ProductVariant/9", product_gid="gid://shopify/Product/9")
+    second = _line(
+        title="Dupatta",
+        gid="gid://shopify/LineItem/11",
+        variant_gid="gid://shopify/ProductVariant/9",
+        product_gid="gid://shopify/Product/9",
+    )
     order = _order(line_items=(_line(), second))
     outcome, shopify = await _eval(order)
     assert outcome.buttons is None and outcome.handoff is False
@@ -185,8 +218,12 @@ async def test_multi_line_with_a_valid_line_offers_that_line() -> None:
 
 
 def _variant_line_order() -> Order:
-    first = _line(title="Dupatta", gid="gid://shopify/LineItem/99",
-                  variant_gid="gid://shopify/ProductVariant/9", product_gid="gid://shopify/Product/9")
+    first = _line(
+        title="Dupatta",
+        gid="gid://shopify/LineItem/99",
+        variant_gid="gid://shopify/ProductVariant/9",
+        product_gid="gid://shopify/Product/9",
+    )
     second = _line(title="Kurta", gid="gid://shopify/LineItem/11")
     return _order(line_items=(first, second))
 
@@ -217,7 +254,8 @@ async def test_hinglish_copy() -> None:
     outcome, _ = await _eval(_order(), language="hinglish")
     assert outcome.buttons is not None
     assert outcome.text == copy_for("size_change_ask", "hinglish").format(
-        order="tavas6220", product="Kurta (Black)", old="M", new="L")
+        order="tavas6220", product="Kurta (Black)", old="M", new="L"
+    )
 
 
 async def test_offer_uses_the_order_locale_language_not_the_default() -> None:
@@ -227,7 +265,8 @@ async def test_offer_uses_the_order_locale_language_not_the_default() -> None:
     outcome, _ = await _eval(_order(customer_locale="gu-IN"), language="en")
     assert outcome.buttons is not None
     assert outcome.text == copy_for("size_change_ask", "gu").format(
-        order="tavas6220", product="Kurta (Black)", old="M", new="L")
+        order="tavas6220", product="Kurta (Black)", old="M", new="L"
+    )
 
 
 async def test_offer_falls_back_to_default_language_without_a_locale() -> None:
@@ -235,7 +274,8 @@ async def test_offer_falls_back_to_default_language_without_a_locale() -> None:
     outcome, _ = await _eval(_order(customer_locale=None), language="hi")
     assert outcome.buttons is not None
     assert outcome.text == copy_for("size_change_ask", "hi").format(
-        order="tavas6220", product="Kurta (Black)", old="M", new="L")
+        order="tavas6220", product="Kurta (Black)", old="M", new="L"
+    )
 
 
 async def test_order_read_failure_degrades_to_a_handoff(monkeypatch) -> None:

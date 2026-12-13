@@ -141,24 +141,38 @@ def _order_from_row(
     customer = None
     if row["c_gid"] is not None:
         customer = Customer(
-            gid=row["c_gid"], first_name=row["c_first_name"], last_name=row["c_last_name"],
-            email=row["c_email"], phone=row["c_phone"], address_line1=row["c_address_line1"],
-            address_line2=row["c_address_line2"], city=row["c_city"], state=row["c_state"],
-            postal_code=row["c_postal_code"], country=row["c_country"],
+            gid=row["c_gid"],
+            first_name=row["c_first_name"],
+            last_name=row["c_last_name"],
+            email=row["c_email"],
+            phone=row["c_phone"],
+            address_line1=row["c_address_line1"],
+            address_line2=row["c_address_line2"],
+            city=row["c_city"],
+            state=row["c_state"],
+            postal_code=row["c_postal_code"],
+            country=row["c_country"],
             updated_at=row["c_updated_at"].isoformat() if row["c_updated_at"] else None,
         )
     total = None
     if row["total_amount"] is not None:
         total = Money(amount=row["total_amount"], currency=row["total_currency"])
     return Order(
-        gid=row["gid"], name=row["name"], email=row["email"], phone=row["phone"],
-        shipping_phone=row["shipping_phone"], billing_phone=row["billing_phone"],
-        financial_status=row["financial_status"], fulfillment_status=row["fulfillment_status"],
+        gid=row["gid"],
+        name=row["name"],
+        email=row["email"],
+        phone=row["phone"],
+        shipping_phone=row["shipping_phone"],
+        billing_phone=row["billing_phone"],
+        financial_status=row["financial_status"],
+        fulfillment_status=row["fulfillment_status"],
         cancelled_at=row["cancelled_at"].isoformat() if row["cancelled_at"] else None,
         tags=tuple(row["tags"] or ()),
         payment_gateway_names=tuple(row["payment_gateway_names"] or ()),
-        total=total, customer_locale=row["customer_locale"],
-        line_items=tuple(items), customer=customer,
+        total=total,
+        customer_locale=row["customer_locale"],
+        line_items=tuple(items),
+        customer=customer,
         updated_at=row["updated_at"].isoformat() if row["updated_at"] else None,
         created_at=row["order_created_at"].isoformat() if row["order_created_at"] else None,
         fulfillments=tuple(fulfillments or ()),
@@ -186,9 +200,7 @@ def _fulfillment_from_row(r: asyncpg.Record) -> Fulfillment:
         tracking_number=r["tracking_number"],
         tracking_url=r["tracking_url"],
         created_at=r["created_at"].isoformat() if r["created_at"] else None,
-        updated_at=(
-            r["shopify_updated_at"].isoformat() if r["shopify_updated_at"] else None
-        ),
+        updated_at=(r["shopify_updated_at"].isoformat() if r["shopify_updated_at"] else None),
         delivered_at=r["delivered_at"].isoformat() if r["delivered_at"] else None,
         shipment_status=r["shipment_status"],
         tracking_checked_at=(
@@ -201,9 +213,7 @@ def _fulfillment_from_row(r: asyncpg.Record) -> Fulfillment:
     )
 
 
-async def _fetch_mirror_fulfillments(
-    conn: asyncpg.Connection, order_gid: str
-) -> list[Fulfillment]:
+async def _fetch_mirror_fulfillments(conn: asyncpg.Connection, order_gid: str) -> list[Fulfillment]:
     # ORDER BY + LIMIT for deterministic ordering and defense-in-depth: the write path caps at
     # MAX_MIRROR_FULFILLMENTS, but the webhook write path (upsert_fulfillment) is uncapped, so a
     # bound here keeps a pathological order from over-reading onto the shared pool.
@@ -268,11 +278,11 @@ def _line_item_from_row(r: asyncpg.Record) -> LineItem:
     # the check stays correct if the column type ever changes. Single builder shared by the
     # per-order and the batched (`= ANY`) item reads so they cannot silently diverge.
     return LineItem(
-        title=r["title"], quantity=r["quantity"], variant_title=r["variant_title"],
+        title=r["title"],
+        quantity=r["quantity"],
+        variant_title=r["variant_title"],
         price=(
-            Money(r["price_amount"], r["price_currency"])
-            if r["price_amount"] is not None
-            else None
+            Money(r["price_amount"], r["price_currency"]) if r["price_amount"] is not None else None
         ),
         sku=r["sku"],
     )
@@ -361,9 +371,17 @@ async def _upsert_customer_on_conn(conn: asyncpg.Connection, customer: Customer)
         "WHERE customers.updated_at IS NULL OR EXCLUDED.updated_at IS NULL "
         "OR EXCLUDED.updated_at >= customers.updated_at "
         "RETURNING gid",
-        customer.gid, customer.first_name, customer.last_name, customer.email,
-        _e164(customer.phone), customer.address_line1, customer.address_line2, customer.city,
-        customer.state, customer.postal_code, customer.country,
+        customer.gid,
+        customer.first_name,
+        customer.last_name,
+        customer.email,
+        _e164(customer.phone),
+        customer.address_line1,
+        customer.address_line2,
+        customer.city,
+        customer.state,
+        customer.postal_code,
+        customer.country,
         _parse_timestamp(customer.updated_at),
     )
     if applied is None:
@@ -545,8 +563,7 @@ class PostgresIngestStore:
         # push genuinely-recent orders out of the LIMIT 10. o.gid DESC is a deterministic tiebreak.
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                _MIRROR_ORDER_SELECT
-                + "WHERE o.phone = $1 OR o.shipping_phone = $1 "
+                _MIRROR_ORDER_SELECT + "WHERE o.phone = $1 OR o.shipping_phone = $1 "
                 "ORDER BY o.updated_at DESC NULLS LAST, o.gid DESC LIMIT 10",
                 phone_e164,
             )
@@ -568,9 +585,7 @@ class PostgresIngestStore:
             items_by_gid.setdefault(str(r["order_gid"]), []).append(_line_item_from_row(r))
         fulfillments_by_gid: dict[str, list[Fulfillment]] = {}
         for r in fulfillment_rows:
-            fulfillments_by_gid.setdefault(str(r["order_gid"]), []).append(
-                _fulfillment_from_row(r)
-            )
+            fulfillments_by_gid.setdefault(str(r["order_gid"]), []).append(_fulfillment_from_row(r))
         return [
             _order_from_row(
                 row,
@@ -580,9 +595,7 @@ class PostgresIngestStore:
             for row in rows
         ]
 
-    async def find_mirrored_orders_by_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[Order]]:
+    async def find_mirrored_orders_by_phones(self, phones: list[str]) -> dict[str, list[Order]]:
         # Batched sibling of find_mirrored_orders_by_phone for the admin thread LIST, which only
         # reads each order's name + customer name. It therefore deliberately does NOT fetch
         # order_items / fulfillments (the single-phone method does, for the thread DETAIL) -- so a
@@ -617,9 +630,7 @@ class PostgresIngestStore:
         result: dict[str, list[Order]] = {}
         for row in rows:
             # Empty items/fulfillments: this list read never touches those tables (see docstring).
-            result.setdefault(str(row["match_phone"]), []).append(
-                _order_from_row(row, [], [])
-            )
+            result.setdefault(str(row["match_phone"]), []).append(_order_from_row(row, [], []))
         return result
 
     async def latest_activity_for_phone(
@@ -701,14 +712,23 @@ class PostgresIngestStore:
                     "WHERE orders.updated_at IS NULL OR EXCLUDED.updated_at IS NULL "
                     "OR EXCLUDED.updated_at >= orders.updated_at "
                     "RETURNING gid",
-                    order.gid, order.name, _order_number_from_name(order.name),
-                    customer_gid, order.email, _e164(order.phone),
-                    _e164(order.shipping_phone), _e164(order.billing_phone),
+                    order.gid,
+                    order.name,
+                    _order_number_from_name(order.name),
+                    customer_gid,
+                    order.email,
+                    _e164(order.phone),
+                    _e164(order.shipping_phone),
+                    _e164(order.billing_phone),
                     order.financial_status,
-                    order.fulfillment_status, _parse_timestamp(order.cancelled_at),
+                    order.fulfillment_status,
+                    _parse_timestamp(order.cancelled_at),
                     list(order.tags),
-                    list(order.payment_gateway_names), total_amount, total_currency,
-                    order.customer_locale, _parse_timestamp(order.updated_at),
+                    list(order.payment_gateway_names),
+                    total_amount,
+                    total_currency,
+                    order.customer_locale,
+                    _parse_timestamp(order.updated_at),
                     _parse_timestamp(order.created_at),
                 )
                 if applied is None:
@@ -722,12 +742,14 @@ class PostgresIngestStore:
                 # this delete + re-insert safe from interleaving into duplicated line items
                 # (there is no unique constraint on order_items enforcing that independently).
                 # Do not reorder these statements or move them out of this transaction.
-                await conn.execute(
-                    "DELETE FROM order_items WHERE order_gid = $1", order.gid
-                )
+                await conn.execute("DELETE FROM order_items WHERE order_gid = $1", order.gid)
                 rows = [
                     (
-                        order.gid, item.title, item.sku, item.quantity, item.variant_title,
+                        order.gid,
+                        item.title,
+                        item.sku,
+                        item.quantity,
+                        item.variant_title,
                         item.price.amount if item.price is not None else None,
                         item.price.currency if item.price is not None else None,
                     )
@@ -774,7 +796,10 @@ class PostgresIngestStore:
                 "(fulfillment_gid, order_gid, phone_e164, due_at) "
                 "VALUES ($1, $2, $3, $4) "
                 "ON CONFLICT (fulfillment_gid) DO NOTHING",
-                fulfillment_gid, order_gid, phone_e164, due_at,
+                fulfillment_gid,
+                order_gid,
+                phone_e164,
+                due_at,
             )
 
     async def due_delivery_confirmations(
@@ -786,7 +811,8 @@ class PostgresIngestStore:
                 "FROM pending_delivery_confirmations "
                 "WHERE state = 'pending' AND due_at <= $1 "
                 "ORDER BY due_at LIMIT $2",
-                now, limit,
+                now,
+                limit,
             )
         return [
             PendingDeliveryConfirmation(
@@ -799,20 +825,24 @@ class PostgresIngestStore:
             for r in rows
         ]
 
-    async def set_delivery_confirmation_state(
-        self, fulfillment_gid: str, state: str
-    ) -> None:
+    async def set_delivery_confirmation_state(self, fulfillment_gid: str, state: str) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(
                 "UPDATE pending_delivery_confirmations "
                 "SET state = $2, updated_at = now() WHERE fulfillment_gid = $1",
-                fulfillment_gid, state,
+                fulfillment_gid,
+                state,
             )
 
     async def set_fulfillment_shipment_status(
-        self, fulfillment_gid: str, shipment_status: str,
-        *, tracking_city: str | None = None, tracking_hub: str | None = None,
-        last_scan: str | None = None, expected_date: str | None = None,
+        self,
+        fulfillment_gid: str,
+        shipment_status: str,
+        *,
+        tracking_city: str | None = None,
+        tracking_hub: str | None = None,
+        last_scan: str | None = None,
+        expected_date: str | None = None,
         checked_at: datetime | None = None,
     ) -> None:
         # Monotonic shipment_status via the CASE guard (a terminal stored state is never regressed);
@@ -832,8 +862,13 @@ class PostgresIngestStore:
                 "tracking_expected_date = COALESCE($7, fulfillments.tracking_expected_date), "
                 "updated_at = now() "
                 "WHERE gid = $1",
-                fulfillment_gid, shipment_status, checked_at,
-                tracking_city, tracking_hub, last_scan, expected_date,
+                fulfillment_gid,
+                shipment_status,
+                checked_at,
+                tracking_city,
+                tracking_hub,
+                last_scan,
+                expected_date,
             )
 
     async def recent_mappings(self, limit: int) -> list[MappingView]:
@@ -909,7 +944,8 @@ class PostgresIngestStore:
                 "SELECT dedupe_key, kind, state, payload_json, created_at, delivery_status"
                 " FROM outbound_messages WHERE phone_e164 = $1"
                 " ORDER BY created_at DESC LIMIT $2",
-                phone_e164, limit,
+                phone_e164,
+                limit,
             )
         return [
             OutboundEntry(
@@ -932,7 +968,10 @@ class PostgresIngestStore:
             row = await conn.fetchrow(
                 "INSERT INTO inbound_images (phone_e164, wamid, mime_type, bytes)"
                 " VALUES ($1, $2, $3, $4) RETURNING id",
-                phone_e164, wamid, mime_type, image_bytes,
+                phone_e164,
+                wamid,
+                mime_type,
+                image_bytes,
             )
         assert row is not None
         return int(row["id"])
@@ -944,7 +983,8 @@ class PostgresIngestStore:
             rows = await conn.fetch(
                 "SELECT id, mime_type, created_at FROM inbound_images WHERE phone_e164 = $1"
                 " ORDER BY created_at DESC LIMIT $2",
-                phone_e164, limit,
+                phone_e164,
+                limit,
             )
         return [
             InboundImageEntry(
@@ -978,7 +1018,8 @@ class PostgresIngestStore:
             rows = await conn.fetch(
                 "SELECT order_gid, action, result, created_at FROM order_actions"
                 " WHERE actor_wa_id = ANY($1) ORDER BY created_at DESC LIMIT $2",
-                wa_ids, limit,
+                wa_ids,
+                limit,
             )
         return [
             OrderActionEntry(
@@ -999,7 +1040,9 @@ class PostgresIngestStore:
             rows = await conn.fetch(
                 "SELECT order_gid, action, result, created_at FROM order_actions"
                 " WHERE order_gid = $1 AND action = $2 ORDER BY created_at DESC LIMIT $3",
-                order_gid, action, limit,
+                order_gid,
+                action,
+                limit,
             )
         return [
             OrderActionEntry(
@@ -1027,7 +1070,9 @@ class PostgresIngestStore:
                 " ON CONFLICT (order_gid)"
                 " WHERE action = 'size_change_requested' AND result = 'started'"
                 " DO NOTHING RETURNING id",
-                order_gid, actor_wa_id, source_wamid,
+                order_gid,
+                actor_wa_id,
+                source_wamid,
             )
         return inserted is not None
 
@@ -1054,12 +1099,14 @@ class PostgresIngestStore:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT phone_e164, MAX(created_at) AS latest FROM outbound_messages"
-                + where + " GROUP BY phone_e164" + having + " ORDER BY latest DESC LIMIT $1",
+                + where
+                + " GROUP BY phone_e164"
+                + having
+                + " ORDER BY latest DESC LIMIT $1",
                 *args,
             )
         return [
-            (str(r["phone_e164"]), r["latest"].isoformat() if r["latest"] else None)
-            for r in rows
+            (str(r["phone_e164"]), r["latest"].isoformat() if r["latest"] else None) for r in rows
         ]
 
     async def distinct_order_action_wa_ids(
@@ -1082,12 +1129,14 @@ class PostgresIngestStore:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT actor_wa_id, MAX(created_at) AS latest FROM order_actions"
-                + where + " GROUP BY actor_wa_id" + having + " ORDER BY latest DESC LIMIT $1",
+                + where
+                + " GROUP BY actor_wa_id"
+                + having
+                + " ORDER BY latest DESC LIMIT $1",
                 *args,
             )
         return [
-            (str(r["actor_wa_id"]), r["latest"].isoformat() if r["latest"] else None)
-            for r in rows
+            (str(r["actor_wa_id"]), r["latest"].isoformat() if r["latest"] else None) for r in rows
         ]
 
     async def search_order_phones(
@@ -1108,7 +1157,8 @@ class PostgresIngestStore:
         args.append(raw)
         raw_ph = f"${len(args)}"
         match = (
-            "(" + " OR ".join(name_clauses)
+            "("
+            + " OR ".join(name_clauses)
             + f" OR c.first_name ILIKE {raw_ph} ESCAPE '\\'"
             + f" OR c.last_name ILIKE {raw_ph} ESCAPE '\\'"
             + f" OR (COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')) "
@@ -1133,10 +1183,7 @@ class PostgresIngestStore:
         )
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(sql, *args)
-        return [
-            (str(r["phone"]), r["latest"].isoformat() if r["latest"] else None)
-            for r in rows
-        ]
+        return [(str(r["phone"]), r["latest"].isoformat() if r["latest"] else None) for r in rows]
 
     async def find_stale_template_sent(
         self, older_than_minutes: int, max_age_minutes: int
@@ -1375,9 +1422,7 @@ class PostgresIngestStore:
                     "DELETE FROM order_actions WHERE created_at < $1", cutoff
                 )
                 # Blanket age-out of the dedupe table (no phone column, not attributable).
-                await conn.execute(
-                    "DELETE FROM processed_messages WHERE received_at < $1", cutoff
-                )
+                await conn.execute("DELETE FROM processed_messages WHERE received_at < $1", cutoff)
                 images = await conn.execute(
                     "DELETE FROM inbound_images WHERE created_at < $1", cutoff
                 )
@@ -1562,7 +1607,9 @@ class PostgresIngestStore:
                 "     )"
                 "   )"
                 " RETURNING id",
-                wamid, status, error_code,
+                wamid,
+                status,
+                error_code,
             )
         return "applied" if applied_id is not None else "unchanged"
 
@@ -1653,7 +1700,11 @@ class PostgresIngestStore:
         )
 
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
+        self,
+        *,
+        shipped_after: datetime,
+        checked_before: datetime,
+        limit: int,
     ) -> list[TransitCandidate]:
         # Small table (a few thousand fulfillments): the created_at range + joins need no new
         # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index. No upper
@@ -1674,8 +1725,11 @@ class PostgresIngestStore:
                 "                   WHERE m.dedupe_key = $4 || f.gid)"
                 " ORDER BY f.tracking_checked_at ASC NULLS FIRST, f.created_at ASC"
                 " LIMIT $5",
-                shipped_after, list(TRANSIT_SWEEP_EXCLUDED_STATES),
-                checked_before, DELAYED_DEDUPE_PREFIX, limit,
+                shipped_after,
+                list(TRANSIT_SWEEP_EXCLUDED_STATES),
+                checked_before,
+                DELAYED_DEDUPE_PREFIX,
+                limit,
             )
         return [
             TransitCandidate(
@@ -1826,8 +1880,7 @@ class PostgresMessageStore:
     async def record_if_new(self, message_id: str) -> bool:
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                "INSERT INTO processed_messages (message_id) VALUES ($1) "
-                "ON CONFLICT DO NOTHING",
+                "INSERT INTO processed_messages (message_id) VALUES ($1) ON CONFLICT DO NOTHING",
                 message_id,
             )
         return _rows_affected(result) > 0
@@ -1895,9 +1948,7 @@ class PostgresConversationStore:
             )
         return {str(r["user_id"]): int(r["id"]) for r in rows}
 
-    async def last_messages_by_user_ids(
-        self, user_ids: list[str]
-    ) -> dict[str, StoredMessage]:
+    async def last_messages_by_user_ids(self, user_ids: list[str]) -> dict[str, StoredMessage]:
         # Most-recent message per user_id in ONE round trip (DISTINCT ON), replacing the admin
         # thread list's per-row find_messages_by_user_id(..., limit=1) preview lookup. Read-only.
         if not user_ids:
@@ -1937,9 +1988,7 @@ class PostgresConversationStore:
             )
         return [_stored_message(r) for r in reversed(rows)]
 
-    async def find_messages_by_user_id(
-        self, user_id: str, limit: int = 100
-    ) -> list[StoredMessage]:
+    async def find_messages_by_user_id(self, user_id: str, limit: int = 100) -> list[StoredMessage]:
         # Genuinely read-only -- unlike get_or_create, a miss (no conversation row for this
         # user_id yet) returns an empty list via the JOIN yielding zero rows, never creates one.
         async with self._pool.acquire() as conn:
@@ -1948,7 +1997,8 @@ class PostgresConversationStore:
                 " FROM messages m"
                 " JOIN conversations c ON c.id = m.conversation_id"
                 " WHERE c.user_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2",
-                user_id, limit,
+                user_id,
+                limit,
             )
         return [_stored_message(r) for r in reversed(rows)]
 
@@ -2060,9 +2110,7 @@ class PostgresConversationStore:
 
     async def set_message_wamid(self, message_id: int, wamid: str) -> None:
         async with self._pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE messages SET wamid = $2 WHERE id = $1", message_id, wamid
-            )
+            await conn.execute("UPDATE messages SET wamid = $2 WHERE id = $1", message_id, wamid)
 
     async def set_message_delivery_status(self, message_id: int, status: str) -> None:
         async with self._pool.acquire() as conn:
@@ -2082,9 +2130,7 @@ class PostgresConversationStore:
         # a row exists but the guard rejected the write. The WHERE clause is a faithful mirror of
         # should_apply_delivery_status() in app/core/delivery_status.py -- keep the two in sync.
         async with self._pool.acquire() as conn:
-            exists = await conn.fetchval(
-                "SELECT 1 FROM messages WHERE wamid = $1", wamid
-            )
+            exists = await conn.fetchval("SELECT 1 FROM messages WHERE wamid = $1", wamid)
             if exists is None:
                 return "not_found"
             # last_error_code = COALESCE($3, last_error_code): capture Meta's delivery-failure code
@@ -2110,7 +2156,9 @@ class PostgresConversationStore:
                 "     )"
                 "   )"
                 " RETURNING id",
-                wamid, status, error_code,
+                wamid,
+                status,
+                error_code,
             )
         return "applied" if applied_id is not None else "unchanged"
 
@@ -2247,9 +2295,7 @@ class PostgresConversationStore:
             )
         return int(row["n"]) if row is not None else 0
 
-    async def count_unread_messages_batch(
-        self, conversation_ids: list[int]
-    ) -> dict[int, int]:
+    async def count_unread_messages_batch(self, conversation_ids: list[int]) -> dict[int, int]:
         # Page-wide count_unread_messages in ONE round trip (LEFT JOIN + GROUP BY), replacing the
         # admin thread list's per-row count. Every requested id is present (defaulted to 0) even if
         # it has no unread rows, so the caller never has to distinguish absent from zero. The join
@@ -2274,9 +2320,13 @@ class PostgresConversationStore:
 
 def _exchange_from_row(row: asyncpg.Record) -> ExchangeRequest:
     return ExchangeRequest(
-        id=row["id"], order_gid=row["order_gid"], order_name=row["order_name"],
-        phone_e164=row["phone_e164"], requested_size=row["requested_size"],
-        status=row["status"], requested_at=row["requested_at"].isoformat(),
+        id=row["id"],
+        order_gid=row["order_gid"],
+        order_name=row["order_name"],
+        phone_e164=row["phone_e164"],
+        requested_size=row["requested_size"],
+        status=row["status"],
+        requested_at=row["requested_at"].isoformat(),
         return_tracking_url=row["return_tracking_url"],
         replacement_tracking_url=row["replacement_tracking_url"],
         updated_at=row["updated_at"].isoformat(),
@@ -2288,7 +2338,11 @@ class PostgresExchangeStore:
         self._pool = pool
 
     async def create(
-        self, order_gid: str, order_name: str, phone_e164: str, requested_size: str,
+        self,
+        order_gid: str,
+        order_name: str,
+        phone_e164: str,
+        requested_size: str,
     ) -> ExchangeRequest:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -2297,7 +2351,10 @@ class PostgresExchangeStore:
                 "VALUES ($1, $2, $3, $4) "
                 "RETURNING id, order_gid, order_name, phone_e164, requested_size, status, "
                 "requested_at, return_tracking_url, replacement_tracking_url, updated_at",
-                order_gid, order_name, phone_e164, requested_size,
+                order_gid,
+                order_name,
+                phone_e164,
+                requested_size,
             )
         return _exchange_from_row(row)
 
@@ -2311,9 +2368,7 @@ class PostgresExchangeStore:
             )
         return [_exchange_from_row(r) for r in rows]
 
-    async def list_for_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[ExchangeRequest]]:
+    async def list_for_phones(self, phones: list[str]) -> dict[str, list[ExchangeRequest]]:
         # Page-wide list_for_phone in ONE round trip for the admin thread list. Groups by phone.
         if not phones:
             return {}
@@ -2353,7 +2408,8 @@ class PostgresExchangeStore:
         async with self._pool.acquire() as conn:
             await conn.execute(
                 "UPDATE exchange_requests SET status = $1, updated_at = now() WHERE id = $2",
-                status, id,
+                status,
+                id,
             )
 
     async def set_return_tracking_url(self, id: int, url: str) -> None:
@@ -2361,7 +2417,8 @@ class PostgresExchangeStore:
             await conn.execute(
                 "UPDATE exchange_requests SET return_tracking_url = $1, updated_at = now() "
                 "WHERE id = $2",
-                url, id,
+                url,
+                id,
             )
 
     async def set_replacement_tracking_url(self, id: int, url: str) -> None:
@@ -2369,7 +2426,8 @@ class PostgresExchangeStore:
             await conn.execute(
                 "UPDATE exchange_requests SET replacement_tracking_url = $1, updated_at = now() "
                 "WHERE id = $2",
-                url, id,
+                url,
+                id,
             )
 
 
@@ -2380,7 +2438,9 @@ _CASE_COLUMNS = (
 )
 # Closed mapping: the only source of a column name ever interpolated into SQL.
 _NOTIFY_COLUMN: dict[str, str] = {
-    "alert": "alert_sent_at", "1h": "reminder_1h_at", "4h": "reminder_4h_at",
+    "alert": "alert_sent_at",
+    "1h": "reminder_1h_at",
+    "4h": "reminder_4h_at",
     "36h": "reminder_36h_at",
 }
 _OPEN_CASE_ATTEMPTS = 3
@@ -2402,8 +2462,12 @@ class PostgresCaseStore:
         self._pool = pool
 
     async def open_case(
-        self, conversation_id: int, phone_e164: str, category: CaseCategory,
-        urgency: CaseUrgency, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        category: CaseCategory,
+        urgency: CaseUrgency,
+        now: datetime,
     ) -> tuple[SupportCase, bool]:
         # The partial unique index makes "one open case per conversation" atomic: a racing
         # second insert does nothing and we return the winner's row. If the winner was
@@ -2446,20 +2510,23 @@ class PostgresCaseStore:
                     "THEN NULL ELSE reminder_36h_at END, "
                     "awaiting_human_since = COALESCE(awaiting_human_since, $2) "
                     "WHERE id = $1 AND status = 'open'",
-                    case_id, now,
+                    case_id,
+                    now,
                 )
             else:
                 await conn.execute(
                     "UPDATE support_cases SET last_customer_msg_at = $2 "
                     "WHERE id = $1 AND status = 'open'",
-                    case_id, now,
+                    case_id,
+                    now,
                 )
 
     async def mark_acked(self, case_id: int, now: datetime) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(
                 "UPDATE support_cases SET last_ack_at = $2 WHERE id = $1 AND status = 'open'",
-                case_id, now,
+                case_id,
+                now,
             )
 
     async def record_human_reply(
@@ -2469,7 +2536,8 @@ class PostgresCaseStore:
             updated = await conn.execute(
                 "UPDATE support_cases SET last_human_reply_at = $2, awaiting_human_since = NULL "
                 "WHERE conversation_id = $1 AND status = 'open'",
-                conversation_id, now,
+                conversation_id,
+                now,
             )
             if _rows_affected(updated) == 0:
                 # If a concurrent open_case wins this insert, DO NOTHING leaves that case
@@ -2480,7 +2548,9 @@ class PostgresCaseStore:
                     "last_human_reply_at, alert_sent_at) "
                     "VALUES ($1, $2, 'manual', 'normal', 'open', $3, NULL, $3, $3, $3) "
                     "ON CONFLICT (conversation_id) WHERE status = 'open' DO NOTHING",
-                    conversation_id, phone_e164, now,
+                    conversation_id,
+                    phone_e164,
+                    now,
                 )
 
     async def claim_notification(self, case_id: int, kind: NotifyKind, now: datetime) -> bool:
@@ -2489,7 +2559,8 @@ class PostgresCaseStore:
             row = await conn.fetchrow(
                 f"UPDATE support_cases SET {column} = $2 "
                 f"WHERE id = $1 AND status = 'open' AND {column} IS NULL RETURNING id",
-                case_id, now,
+                case_id,
+                now,
             )
         return row is not None
 
@@ -2520,7 +2591,9 @@ class PostgresCaseStore:
             await conn.execute(
                 "UPDATE support_cases SET status = 'resolved', resolved_at = $2, resolved_by = $3 "
                 "WHERE id = $1 AND status = 'open'",
-                case_id, now, by,
+                case_id,
+                now,
+                by,
             )
 
     async def resolve_open_for_conversation(
@@ -2530,7 +2603,9 @@ class PostgresCaseStore:
             row = await conn.fetchrow(
                 "UPDATE support_cases SET status = 'resolved', resolved_at = $2, resolved_by = $3 "
                 "WHERE conversation_id = $1 AND status = 'open' RETURNING id",
-                conversation_id, now, by,
+                conversation_id,
+                now,
+                by,
             )
         return row is not None
 
@@ -2575,8 +2650,14 @@ class PostgresIntakeStore:
         self._pool = pool
 
     async def start(
-        self, conversation_id: int, phone_e164: str, kind: ComplaintKind, order_needed: bool,
-        order_gid: str | None, order_name: str | None, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        kind: ComplaintKind,
+        order_needed: bool,
+        order_gid: str | None,
+        order_name: str | None,
+        now: datetime,
     ) -> tuple[ComplaintIntake, bool]:
         # The partial unique index makes "one collecting intake per conversation" atomic, the
         # same bounded insert-or-select retry as PostgresCaseStore.open_case.
@@ -2588,7 +2669,13 @@ class PostgresIntakeStore:
                     "VALUES ($1, $2, $3, $4, $5, $6, $7, $7) "
                     "ON CONFLICT (conversation_id) WHERE status = 'collecting' DO NOTHING "
                     f"RETURNING {_INTAKE_COLUMNS}",
-                    conversation_id, phone_e164, kind, order_needed, order_gid, order_name, now,
+                    conversation_id,
+                    phone_e164,
+                    kind,
+                    order_needed,
+                    order_gid,
+                    order_name,
+                    now,
                 )
                 if row is not None:
                     return _intake_from_row(row), True
@@ -2625,9 +2712,17 @@ class PostgresIntakeStore:
                 "product_asks = $8, photo_asks = $9, video_asks = $10, "
                 "last_customer_msg_at = $11, declined_items = $12 "
                 "WHERE id = $1 AND status = 'collecting' RETURNING id",
-                intake.id, intake.order_gid, intake.order_name, intake.product_text,
-                intake.photo_count, intake.video_count, intake.order_asks, intake.product_asks,
-                intake.photo_asks, intake.video_asks, intake.last_customer_msg_at,
+                intake.id,
+                intake.order_gid,
+                intake.order_name,
+                intake.product_text,
+                intake.photo_count,
+                intake.video_count,
+                intake.order_asks,
+                intake.product_asks,
+                intake.photo_asks,
+                intake.video_asks,
+                intake.last_customer_msg_at,
                 list(intake.declined),
             )
         return row is not None
@@ -2637,7 +2732,8 @@ class PostgresIntakeStore:
             row = await conn.fetchrow(
                 "UPDATE complaint_intakes SET status = 'handed_over', handed_over_reason = $2 "
                 "WHERE id = $1 AND status = 'collecting' RETURNING id",
-                intake_id, reason,
+                intake_id,
+                reason,
             )
         return row is not None
 
@@ -2699,15 +2795,27 @@ class PostgresMediaStore:
         self._pool = pool
 
     async def record(
-        self, conversation_id: int, phone_e164: str, intake_id: int | None, kind: MediaKind,
-        wa_media_id: str, mime: str, now: datetime,
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        intake_id: int | None,
+        kind: MediaKind,
+        wa_media_id: str,
+        mime: str,
+        now: datetime,
     ) -> int | None:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 "INSERT INTO complaint_media (conversation_id, phone_e164, intake_id, kind, "
                 "wa_media_id, mime, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) "
                 "ON CONFLICT (wa_media_id) DO NOTHING RETURNING id",
-                conversation_id, phone_e164, intake_id, kind, wa_media_id, mime, now,
+                conversation_id,
+                phone_e164,
+                intake_id,
+                kind,
+                wa_media_id,
+                mime,
+                now,
             )
         return int(row["id"]) if row is not None else None
 

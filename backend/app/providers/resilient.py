@@ -102,7 +102,10 @@ class ResilientProvider:
                 last_error = exc
                 logger.warning(
                     "llm attempt %d of %d failed: model=%s kind=%s",
-                    index + 1, len(models), attempt_model, exc.kind.value,
+                    index + 1,
+                    len(models),
+                    attempt_model,
+                    exc.kind.value,
                 )
         if last_error is None:
             raise ProviderError("no LLM attempt was made")

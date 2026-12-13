@@ -75,7 +75,12 @@ class PendingDeliveryConfirmation:
 # shipment_status values that take a fulfillment out of the delayed-in-transit sweep (delivered or
 # returned, a failed attempt -- out of scope for this message -- or already out for delivery).
 TRANSIT_SWEEP_EXCLUDED_STATES: tuple[str, ...] = (
-    "delivered", "failure", "rto", "undelivered", "cancelled", "out_for_delivery",
+    "delivered",
+    "failure",
+    "rto",
+    "undelivered",
+    "cancelled",
+    "out_for_delivery",
     "attempted_delivery",
 )
 DELAYED_DEDUPE_PREFIX = "fulfillment_delayed_in_transit:"
@@ -381,7 +386,11 @@ class IngestStore(Protocol):
     # lower ship-age bound: out-for-delivery is driven by status change, so a freshly shipped
     # fulfillment is a candidate too -- the delay window applies only in is_delayed_in_transit.
     async def find_transit_candidates(
-        self, *, shipped_after: datetime, checked_before: datetime, limit: int,
+        self,
+        *,
+        shipped_after: datetime,
+        checked_before: datetime,
+        limit: int,
     ) -> list[TransitCandidate]: ...
 
     # Release rows the cron drain CLAIMED but then SKIPPED (its per-run time budget expired before
@@ -500,9 +509,7 @@ class IngestStore(Protocol):
         self, now: datetime, limit: int = 50
     ) -> list[PendingDeliveryConfirmation]: ...
 
-    async def set_delivery_confirmation_state(
-        self, fulfillment_gid: str, state: str
-    ) -> None: ...
+    async def set_delivery_confirmation_state(self, fulfillment_gid: str, state: str) -> None: ...
 
     # Writes our OWN normalized shipment_status + cached ad2ship tracking snapshot onto a mirrored
     # fulfillment. shipment_status is MONOTONIC: progression is in_transit -> out_for_delivery ->
@@ -510,9 +517,14 @@ class IngestStore(Protocol):
     # shipment_status is already one of {delivered, failure, rto}, an incoming call does NOT change
     # it -- but the tracking_* fields + checked_at ARE written unconditionally regardless.
     async def set_fulfillment_shipment_status(
-        self, fulfillment_gid: str, shipment_status: str,
-        *, tracking_city: str | None = None, tracking_hub: str | None = None,
-        last_scan: str | None = None, expected_date: str | None = None,
+        self,
+        fulfillment_gid: str,
+        shipment_status: str,
+        *,
+        tracking_city: str | None = None,
+        tracking_hub: str | None = None,
+        last_scan: str | None = None,
+        expected_date: str | None = None,
         checked_at: datetime | None = None,
     ) -> None: ...
 
@@ -531,9 +543,7 @@ class IngestStore(Protocol):
     # matching the single-phone OR predicate), capped at 10 orders per phone like the single-phone
     # method. Returned Order objects deliberately carry EMPTY line_items/fulfillments -- this is a
     # list-tailored read, not a full-order load. An empty `phones` returns {}.
-    async def find_mirrored_orders_by_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[Order]]: ...
+    async def find_mirrored_orders_by_phones(self, phones: list[str]) -> dict[str, list[Order]]: ...
 
     # One-scalar "latest activity" signal for the admin chat cheap-poll (2026-08-29 egress work):
     # MAX(created_at) across this customer's outbound_messages / order_actions / inbound_images and
@@ -596,9 +606,7 @@ class ConversationStore(Protocol):
     # (the single-row analogue of find_messages_by_user_id(..., limit=1)), in ONE round trip via
     # DISTINCT ON. A user_id with no messages is simply absent from the returned dict. Read-only --
     # never creates a conversation row. An empty list -> {}.
-    async def last_messages_by_user_ids(
-        self, user_ids: list[str]
-    ) -> dict[str, StoredMessage]: ...
+    async def last_messages_by_user_ids(self, user_ids: list[str]) -> dict[str, StoredMessage]: ...
 
     # Explicit "genuine customer activity just happened" bump. This is the ONLY place
     # last_active_at is written to now() after the row is first created -- get_or_create no longer
@@ -725,9 +733,7 @@ class ConversationStore(Protocol):
     # {conversation_id: unread_count} for every id, in ONE round trip. Ids with zero unread are
     # still present (value 0) so the caller never has to distinguish "no row" from "zero unread".
     # An empty list -> {}.
-    async def count_unread_messages_batch(
-        self, conversation_ids: list[int]
-    ) -> dict[int, int]: ...
+    async def count_unread_messages_batch(self, conversation_ids: list[int]) -> dict[int, int]: ...
 
     # Page-wide batched get_paused_until for the admin thread LIST: {conversation_id: paused_until}
     # for every id, in ONE round trip. A conversation with no pause maps to None. An empty list ->
@@ -752,7 +758,11 @@ class ExchangeStore(Protocol):
     """
 
     async def create(
-        self, order_gid: str, order_name: str, phone_e164: str, requested_size: str,
+        self,
+        order_gid: str,
+        order_name: str,
+        phone_e164: str,
+        requested_size: str,
     ) -> ExchangeRequest: ...
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]: ...
@@ -760,9 +770,7 @@ class ExchangeStore(Protocol):
     # Page-wide batched list_for_phone for the admin thread LIST (2026-08-29 egress work):
     # {phone_e164: [ExchangeRequest, ...]} for every phone, in ONE round trip. A phone with no
     # exchange requests is absent from the dict. An empty list -> {}.
-    async def list_for_phones(
-        self, phones: list[str]
-    ) -> dict[str, list[ExchangeRequest]]: ...
+    async def list_for_phones(self, phones: list[str]) -> dict[str, list[ExchangeRequest]]: ...
 
     # One-scalar "latest exchange activity" signal for the admin chat cheap-poll: MAX(updated_at)
     # over this customer's exchange_requests (updated_at is bumped by set_status /
@@ -783,8 +791,14 @@ class ExchangeStore(Protocol):
 class CaseStore(Protocol):
     """Open support cases (a customer waiting for a human)."""
 
-    async def open_case(self, conversation_id: int, phone_e164: str, category: CaseCategory,
-                        urgency: CaseUrgency, now: datetime) -> tuple[SupportCase, bool]: ...
+    async def open_case(
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        category: CaseCategory,
+        urgency: CaseUrgency,
+        now: datetime,
+    ) -> tuple[SupportCase, bool]: ...
     async def get_open(self, conversation_id: int) -> SupportCase | None: ...
     async def touch_customer(self, case_id: int, now: datetime, *, complaint: bool) -> None: ...
     async def mark_acked(self, case_id: int, now: datetime) -> None: ...
@@ -805,9 +819,16 @@ class CaseStore(Protocol):
 class IntakeStore(Protocol):
     """Complaint intakes (evidence collected before a damaged/wrong-item handoff)."""
 
-    async def start(self, conversation_id: int, phone_e164: str, kind: ComplaintKind,
-                    order_needed: bool, order_gid: str | None, order_name: str | None,
-                    now: datetime) -> tuple[ComplaintIntake, bool]: ...
+    async def start(
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        kind: ComplaintKind,
+        order_needed: bool,
+        order_gid: str | None,
+        order_name: str | None,
+        now: datetime,
+    ) -> tuple[ComplaintIntake, bool]: ...
     async def get(self, intake_id: int) -> ComplaintIntake | None: ...
     async def get_collecting(self, conversation_id: int) -> ComplaintIntake | None: ...
     async def save_progress(self, intake: ComplaintIntake) -> bool: ...
@@ -823,9 +844,16 @@ class IntakeStore(Protocol):
 class MediaStore(Protocol):
     """Customer media recorded for complaints (complaint_media)."""
 
-    async def record(self, conversation_id: int, phone_e164: str, intake_id: int | None,
-                     kind: MediaKind, wa_media_id: str, mime: str,
-                     now: datetime) -> int | None: ...
+    async def record(
+        self,
+        conversation_id: int,
+        phone_e164: str,
+        intake_id: int | None,
+        kind: MediaKind,
+        wa_media_id: str,
+        mime: str,
+        now: datetime,
+    ) -> int | None: ...
     async def get(self, media_id: int) -> ComplaintMedia | None: ...
     async def list_for_conversation(self, conversation_id: int) -> list[ComplaintMedia]: ...
     async def delete_by_phone(self, phone_e164: str) -> int: ...

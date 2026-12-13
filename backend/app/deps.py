@@ -106,9 +106,22 @@ def get_container() -> Container:
         tokens = TokenManager(http, config, settings)
         shopify = ShopifyClient(http, tokens, settings)
         _container = Container(
-            settings, vault, config_repo, config, http, tokens, shopify, ingest, messages,
-            conversations, exchanges, pool=pool, health=health,
-            cases=cases, intakes=intakes, media=media,
+            settings,
+            vault,
+            config_repo,
+            config,
+            http,
+            tokens,
+            shopify,
+            ingest,
+            messages,
+            conversations,
+            exchanges,
+            pool=pool,
+            health=health,
+            cases=cases,
+            intakes=intakes,
+            media=media,
         )
     return _container
 

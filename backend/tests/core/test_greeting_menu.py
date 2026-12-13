@@ -21,7 +21,7 @@ from app.core.greeting_menu import (
         ("hii", True),
         ("Hiiii!!", True),
         ("hello", True),
-        ("Hello \U0001F44B", True),
+        ("Hello \U0001f44b", True),
         ("hlo", True),
         ("hey", True),
         ("hi there", True),

@@ -7,10 +7,19 @@ PHONE = "+918861661613"
 
 def _auth(gid: str, name: str, cancelled: bool) -> AuthorizedOrder:
     order = Order(
-        gid=gid, name=name, email=None, phone=PHONE, shipping_phone=None, billing_phone=None,
-        financial_status="PENDING", fulfillment_status=None,
+        gid=gid,
+        name=name,
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status=None,
         cancelled_at="2026-12-06T16:41:00Z" if cancelled else None,
-        tags=(), payment_gateway_names=("cash_on_delivery",), total=None, customer_locale=None,
+        tags=(),
+        payment_gateway_names=("cash_on_delivery",),
+        total=None,
+        customer_locale=None,
     )
     return AuthorizedOrder(order=order, verified_phone=PHONE)
 
@@ -39,9 +48,7 @@ def test_cancel_date_is_shown_in_ist_not_utc() -> None:
 
 
 def test_naive_timestamp_is_treated_as_utc() -> None:
-    notes = cancel_notes_for(
-        [_auth("g1", "tavas6026", True)], [_tap("g1", "2026-12-06T20:00:00")]
-    )
+    notes = cancel_notes_for([_auth("g1", "tavas6026", True)], [_tap("g1", "2026-12-06T20:00:00")])
     assert notes is not None
     assert "07 Dec 2026" in notes
 

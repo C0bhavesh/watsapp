@@ -118,7 +118,5 @@ def test_body_cap_chunked_no_length_411(client: TestClient) -> None:
     def gen() -> Iterator[bytes]:
         yield b'{"password": "test-admin-pass"}'
 
-    r = client.post(
-        "/admin/login", content=gen(), headers={"content-type": "application/json"}
-    )
+    r = client.post("/admin/login", content=gen(), headers={"content-type": "application/json"})
     assert r.status_code == 411

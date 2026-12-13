@@ -19,16 +19,24 @@ SENT_TS = str(int(time.time()) - 60)
 
 
 def event(text: str, message_id: str) -> InboundText:
-    return InboundText(
-        message_id=message_id, wa_id="919999999999", text=text, timestamp=SENT_TS
-    )
+    return InboundText(message_id=message_id, wa_id="919999999999", text=text, timestamp=SENT_TS)
 
 
 def owned_order(name: str, gid: str) -> AuthorizedOrder:
     order = Order(
-        gid=gid, name=name, email=None, phone=PHONE, shipping_phone=None, billing_phone=None,
-        financial_status="PENDING", fulfillment_status=None, cancelled_at=None, tags=(),
-        payment_gateway_names=("cash_on_delivery",), total=None, customer_locale=None,
+        gid=gid,
+        name=name,
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("cash_on_delivery",),
+        total=None,
+        customer_locale=None,
     )
     return AuthorizedOrder(order=order, verified_phone=PHONE)
 
@@ -37,8 +45,10 @@ def media_event(kind: str, message_id: str, caption: str | None = None) -> Inbou
     marker = VIDEO_MARKER if kind == "video" else PHOTO_MARKER
     mime = "video/mp4" if kind == "video" else "image/jpeg"
     return InboundText(
-        message_id=message_id, wa_id="919999999999",
-        text=f"{caption}\n\n{marker}" if caption else marker, timestamp=SENT_TS,
+        message_id=message_id,
+        wa_id="919999999999",
+        text=f"{caption}\n\n{marker}" if caption else marker,
+        timestamp=SENT_TS,
         media=MediaRef("video" if kind == "video" else "photo", f"MEDIA.{message_id}", mime),
     )
 

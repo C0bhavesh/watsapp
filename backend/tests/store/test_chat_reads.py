@@ -14,6 +14,7 @@ from app.store.postgres import _parse_cursor
 
 # --- ConversationStore.find_messages_by_user_id ---
 
+
 async def test_find_messages_by_user_id_returns_history_without_creating() -> None:
     store = InMemoryConversationStore()
     conv_id = await store.get_or_create("919664290413")
@@ -36,6 +37,7 @@ async def test_find_messages_by_user_id_unknown_user_returns_empty_no_create() -
 
 
 # --- ConversationStore.recent_conversations ---
+
 
 async def test_recent_conversations_ordered_by_last_active_desc() -> None:
     store = InMemoryConversationStore()
@@ -114,15 +116,24 @@ async def test_touch_missing_conversation_is_noop() -> None:
 
 # --- IngestStore.find_outbound_by_phone ---
 
+
 async def _seed_outbound(store: InMemoryIngestStore, gid: str, phone: str) -> None:
     mapping = MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="Suman", email=None, language="en",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="Suman",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json='{"template": "cod_confirmation"}',
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json='{"template": "cod_confirmation"}',
     )
     await store.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
 
@@ -150,6 +161,7 @@ async def test_find_outbound_by_phone_no_match_returns_empty() -> None:
 
 
 # --- IngestStore outbound delivery-status tracking (Task 3) ---
+
 
 async def _send_outbound(store: InMemoryIngestStore, gid: str, phone: str, wamid: str) -> None:
     await _seed_outbound(store, gid, phone)
@@ -237,6 +249,7 @@ async def test_apply_outbound_delivery_status_none_error_code_preserves_existing
 
 # --- IngestStore outbound retry-info + retry-record (Task 2) ---
 
+
 async def test_get_outbound_retry_info_returns_current_state() -> None:
     store = InMemoryIngestStore()
     await _send_outbound(store, "gid://shopify/Order/1", "+919664290413", "wamid.RETRY1")
@@ -295,6 +308,7 @@ async def test_record_outbound_retry_with_no_new_wamid_increments_count_only() -
 
 # --- IngestStore.find_order_actions_by_wa_ids (multi-key) ---
 
+
 async def test_find_order_actions_by_wa_ids_returns_matching_rows() -> None:
     store = InMemoryIngestStore()
     await store.record_order_action(
@@ -322,9 +336,7 @@ async def test_find_order_actions_by_wa_ids_matches_any_candidate_key() -> None:
         "gid://shopify/Order/1", "confirm", "919664290413", "m1", "ok", None
     )
 
-    rows = await store.find_order_actions_by_wa_ids(
-        ["+919664290413", "919664290413"], limit=10
-    )
+    rows = await store.find_order_actions_by_wa_ids(["+919664290413", "919664290413"], limit=10)
 
     assert len(rows) == 1
     assert rows[0].order_gid == "gid://shopify/Order/1"
@@ -334,9 +346,7 @@ async def test_find_order_actions_by_wa_ids_no_actor_never_matches() -> None:
     # actor_wa_id can be None (system-recorded actions, e.g. reconcile's "system" actor uses a
     # literal string, but other paths may pass None) -- must not raise or false-match.
     store = InMemoryIngestStore()
-    await store.record_order_action(
-        "gid://shopify/Order/1", "cancelled", None, None, "ok", None
-    )
+    await store.record_order_action("gid://shopify/Order/1", "cancelled", None, None, "ok", None)
 
     rows = await store.find_order_actions_by_wa_ids(["919664290413"], limit=10)
 
@@ -344,6 +354,7 @@ async def test_find_order_actions_by_wa_ids_no_actor_never_matches() -> None:
 
 
 # --- IngestStore.find_order_actions_by_order_gid (by order + action, across actors) ---
+
 
 async def test_find_order_actions_by_order_gid_spans_actors_and_filters_action() -> None:
     store = InMemoryIngestStore()
@@ -381,6 +392,7 @@ async def test_find_order_actions_by_order_gid_unknown_order_is_empty() -> None:
 
 # --- IngestStore.claim_size_edit (atomic single-edit claim) ---
 
+
 async def test_claim_size_edit_allows_one_started_row_per_order() -> None:
     store = InMemoryIngestStore()
     gid = "gid://shopify/Order/7"
@@ -414,6 +426,7 @@ async def test_claim_size_edit_is_serialised_under_concurrency() -> None:
 
 
 # --- IngestStore.distinct_outbound_phones / distinct_order_action_wa_ids ---
+
 
 async def test_distinct_outbound_phones_dedupes() -> None:
     store = InMemoryIngestStore()
@@ -589,19 +602,27 @@ async def test_distinct_order_action_wa_ids_before_and_phone_like() -> None:
 
 
 async def _mirror_order(
-    store: InMemoryIngestStore, gid: str, name: str, phone: str, first: str, last: str,
+    store: InMemoryIngestStore,
+    gid: str,
+    name: str,
+    phone: str,
+    first: str,
+    last: str,
     updated_at: str,
 ) -> None:
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": gid,
-        "name": name,
-        "phone": phone,
-        "updated_at": updated_at,
-        "customer": {
-            "admin_graphql_api_id": gid.replace("Order", "Customer"),
-            "first_name": first, "last_name": last,
-        },
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": gid,
+            "name": name,
+            "phone": phone,
+            "updated_at": updated_at,
+            "customer": {
+                "admin_graphql_api_id": gid.replace("Order", "Customer"),
+                "first_name": first,
+                "last_name": last,
+            },
+        }
+    )
     assert order is not None
     await store.upsert_order_mirror(order)
 
@@ -609,11 +630,21 @@ async def _mirror_order(
 async def test_search_order_phones_matches_order_name() -> None:
     store = InMemoryIngestStore()
     await _mirror_order(
-        store, "gid://shopify/Order/1", "tavas4156", "+919384880222", "Amita", "Chadha",
+        store,
+        "gid://shopify/Order/1",
+        "tavas4156",
+        "+919384880222",
+        "Amita",
+        "Chadha",
         "2026-08-15T10:00:00+05:30",
     )
     await _mirror_order(
-        store, "gid://shopify/Order/2", "tavas9999", "+917000000000", "Other", "Person",
+        store,
+        "gid://shopify/Order/2",
+        "tavas9999",
+        "+917000000000",
+        "Other",
+        "Person",
         "2026-08-16T10:00:00+05:30",
     )
 
@@ -626,7 +657,12 @@ async def test_search_order_phones_matches_bare_order_number() -> None:
     # "4156" (or "#4156") must find order "tavas4156" -- mirrors chats.js normalizeOrderQuery.
     store = InMemoryIngestStore()
     await _mirror_order(
-        store, "gid://shopify/Order/1", "tavas4156", "+919384880222", "Amita", "Chadha",
+        store,
+        "gid://shopify/Order/1",
+        "tavas4156",
+        "+919384880222",
+        "Amita",
+        "Chadha",
         "2026-08-15T10:00:00+05:30",
     )
 
@@ -638,7 +674,12 @@ async def test_search_order_phones_matches_bare_order_number() -> None:
 async def test_search_order_phones_matches_customer_name_case_insensitive() -> None:
     store = InMemoryIngestStore()
     await _mirror_order(
-        store, "gid://shopify/Order/1", "tavas4156", "+919384880222", "Amita", "Chadha",
+        store,
+        "gid://shopify/Order/1",
+        "tavas4156",
+        "+919384880222",
+        "Amita",
+        "Chadha",
         "2026-08-15T10:00:00+05:30",
     )
 
@@ -650,11 +691,21 @@ async def test_search_order_phones_matches_customer_name_case_insensitive() -> N
 async def test_search_order_phones_before_cursor_excludes_newer() -> None:
     store = InMemoryIngestStore()
     await _mirror_order(
-        store, "gid://shopify/Order/old", "tavas1000", "+911111111111", "Kira", "One",
+        store,
+        "gid://shopify/Order/old",
+        "tavas1000",
+        "+911111111111",
+        "Kira",
+        "One",
         "2026-08-10T10:00:00+00:00",
     )
     await _mirror_order(
-        store, "gid://shopify/Order/new", "tavas2000", "+915555555555", "Kira", "Two",
+        store,
+        "gid://shopify/Order/new",
+        "tavas2000",
+        "+915555555555",
+        "Kira",
+        "Two",
         "2026-08-20T10:00:00+00:00",
     )
 
@@ -664,6 +715,7 @@ async def test_search_order_phones_before_cursor_excludes_newer() -> None:
 
 
 # --- ConversationStore.get_user_id ---
+
 
 async def test_get_user_id_returns_normalized_user_for_thread() -> None:
     store = InMemoryConversationStore()
@@ -680,6 +732,7 @@ async def test_get_user_id_unknown_thread_returns_none() -> None:
 
 # --- ConversationStore.append_message stamps created_at (dual-impl parity) ---
 
+
 async def test_append_message_stamps_created_at() -> None:
     store = InMemoryConversationStore()
     conv_id = await store.get_or_create("+919664290413")
@@ -691,6 +744,7 @@ async def test_append_message_stamps_created_at() -> None:
 
 
 # --- ConversationStore wamid + delivery-status tracking (Task 2) ---
+
 
 async def test_append_message_returns_the_new_message_id() -> None:
     store = InMemoryConversationStore()
@@ -767,6 +821,7 @@ async def test_apply_message_delivery_status_failed_captures_error_code() -> Non
 
 
 # --- ConversationStore message retry-info + retry-record (Task 3) ---
+
 
 async def test_get_message_retry_info_returns_current_state() -> None:
     store = InMemoryConversationStore()
@@ -850,9 +905,7 @@ async def test_save_and_find_inbound_images_by_phone() -> None:
 
 async def test_find_inbound_images_by_phone_no_match_returns_empty() -> None:
     store = InMemoryIngestStore()
-    await store.save_inbound_image(
-        "+919664290413", "wamid.ABC123", "image/jpeg", b"data"
-    )
+    await store.save_inbound_image("+919664290413", "wamid.ABC123", "image/jpeg", b"data")
     entries = await store.find_inbound_images_by_phone("+910000000000")
     assert entries == []
 
@@ -876,14 +929,25 @@ async def test_get_inbound_image_missing_id_returns_none() -> None:
 
 # --- Batched thread-list enrichment (2026-08-29 egress work) ---
 
+
 async def test_find_mirrored_orders_by_phones_groups_by_queried_phone() -> None:
     store = InMemoryIngestStore()
     await _mirror_order(
-        store, "gid://shopify/Order/1", "tavas1", "+919384880222", "Amita", "Chadha",
+        store,
+        "gid://shopify/Order/1",
+        "tavas1",
+        "+919384880222",
+        "Amita",
+        "Chadha",
         "2026-08-15T10:00:00+05:30",
     )
     await _mirror_order(
-        store, "gid://shopify/Order/2", "tavas2", "+917000000000", "Other", "Person",
+        store,
+        "gid://shopify/Order/2",
+        "tavas2",
+        "+917000000000",
+        "Other",
+        "Person",
         "2026-08-16T10:00:00+05:30",
     )
 
@@ -899,13 +963,15 @@ async def test_find_mirrored_orders_by_phones_groups_by_queried_phone() -> None:
 
 async def test_find_mirrored_orders_by_phones_matches_shipping_phone() -> None:
     store = InMemoryIngestStore()
-    order = order_from_webhook_payload({
-        "admin_graphql_api_id": "gid://shopify/Order/9",
-        "name": "tavas9",
-        "phone": None,
-        "shipping_address": {"phone": "+919384880222"},
-        "updated_at": "2026-08-15T10:00:00+05:30",
-    })
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/9",
+            "name": "tavas9",
+            "phone": None,
+            "shipping_address": {"phone": "+919384880222"},
+            "updated_at": "2026-08-15T10:00:00+05:30",
+        }
+    )
     assert order is not None
     await store.upsert_order_mirror(order)
 
@@ -986,6 +1052,7 @@ async def test_get_paused_until_batch_matches_per_row() -> None:
 
 # --- Cheap "has this thread changed" signal (2026-08-29 egress work) ---
 
+
 async def test_thread_activity_returns_user_message_and_pause() -> None:
     store = InMemoryConversationStore()
     conv = await store.get_or_create("+919384880222")
@@ -1012,6 +1079,7 @@ async def test_thread_activity_latest_message_moves_on_new_message() -> None:
     await store.append_message(conv, "user", "first")
     before = (await store.thread_activity(conv)).latest_message_at  # type: ignore[union-attr]
     import time as _t
+
     _t.sleep(0.01)
     await store.append_message(conv, "assistant", "reply")
     after = (await store.thread_activity(conv)).latest_message_at  # type: ignore[union-attr]
@@ -1039,7 +1107,12 @@ async def test_ingest_latest_activity_reflects_order_mirror_write() -> None:
     store = InMemoryIngestStore()
     phone = "+919384880222"
     await _mirror_order(
-        store, "gid://shopify/Order/1", "tavas1", phone, "Amita", "Chadha",
+        store,
+        "gid://shopify/Order/1",
+        "tavas1",
+        phone,
+        "Amita",
+        "Chadha",
         "2026-08-15T10:00:00+05:30",
     )
     assert await store.latest_activity_for_phone(phone, [phone]) is not None
@@ -1050,15 +1123,14 @@ async def test_exchange_list_for_phones_groups_and_latest_activity() -> None:
     r1 = await store.create("gid://shopify/Order/1", "tavas1", "+919384880222", "M")
     await store.create("gid://shopify/Order/2", "tavas2", "+917000000000", "L")
 
-    by_phone = await store.list_for_phones(
-        ["+919384880222", "+917000000000", "+910000000000"]
-    )
+    by_phone = await store.list_for_phones(["+919384880222", "+917000000000", "+910000000000"])
     assert set(by_phone) == {"+919384880222", "+917000000000"}
     assert [r.order_name for r in by_phone["+919384880222"]] == ["tavas1"]
 
     before = await store.latest_activity_for_phone("+919384880222")
     assert before is not None
     import time as _t
+
     _t.sleep(0.01)
     await store.set_status(r1.id, "return_picked_up")
     after = await store.latest_activity_for_phone("+919384880222")

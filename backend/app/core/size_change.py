@@ -42,8 +42,15 @@ _WORD_ALIASES = {
 }
 
 SizeChangeReason = Literal[
-    "ok", "cancelled", "dispatched", "already_changed", "line_unknown",
-    "no_size_option", "same_size", "size_unavailable", "price_differs",
+    "ok",
+    "cancelled",
+    "dispatched",
+    "already_changed",
+    "line_unknown",
+    "no_size_option",
+    "same_size",
+    "size_unavailable",
+    "price_differs",
 ]
 Disposition = Literal["offer", "case", "too_late", "cancelled", "same_size"]
 
@@ -239,7 +246,7 @@ def encode_size_payload(
 def decode_size_payload(payload: str) -> SizePayload | None:
     if not payload.startswith(_PAYLOAD_PREFIX) or len(payload) > _MAX_PAYLOAD_LEN:
         return None
-    parts = payload[len(_PAYLOAD_PREFIX):].split("|")
+    parts = payload[len(_PAYLOAD_PREFIX) :].split("|")
     if len(parts) != 4 or not all(part.startswith("gid://") for part in parts):
         return None
     return SizePayload(parts[0], parts[1], parts[2], parts[3])
@@ -254,5 +261,5 @@ def decode_keep_payload(payload: str) -> str | None:
     """The order gid from a Keep button id, or None if it is not a well-formed Keep payload."""
     if not payload.startswith(_KEEP_PREFIX):
         return None
-    gid = payload[len(_KEEP_PREFIX):]
+    gid = payload[len(_KEEP_PREFIX) :]
     return gid if gid.startswith("gid://") else None

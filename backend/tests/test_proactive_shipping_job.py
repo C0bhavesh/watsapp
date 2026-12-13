@@ -42,8 +42,14 @@ def sends(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 def _tracking(status: str, last_scan_on: date | None) -> Ad2shipTracking:
     return Ad2shipTracking(
-        status=status, status_label=status, current_city=None, current_hub=None,
-        last_scan=None, last_scan_remark=None, last_scan_at=None, expected_date=None,
+        status=status,
+        status_label=status,
+        current_city=None,
+        current_hub=None,
+        last_scan=None,
+        last_scan_remark=None,
+        last_scan_at=None,
+        expected_date=None,
         last_scan_on=last_scan_on,
     )
 
@@ -64,15 +70,34 @@ def _ad2ship(
 async def _seed(n: int, days_ago: float = 5) -> str:
     store = get_container().ingest
     order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
-    await store.upsert_order_mirror(Order(
-        gid=order_gid, name=f"tavas{n}", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
-        cancelled_at=None, tags=(), payment_gateway_names=(), total=None, customer_locale=None,
-    ))
-    await store.upsert_fulfillment(order_gid, Fulfillment(
-        gid=fgid, status="success", tracking_company="Delhivery", tracking_number=f"AWB{n}",
-        tracking_url=None, created_at=(NOW - timedelta(days=days_ago)).isoformat(),
-    ))
+    await store.upsert_order_mirror(
+        Order(
+            gid=order_gid,
+            name=f"tavas{n}",
+            email=None,
+            phone=PHONE,
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="PENDING",
+            fulfillment_status="FULFILLED",
+            cancelled_at=None,
+            tags=(),
+            payment_gateway_names=(),
+            total=None,
+            customer_locale=None,
+        )
+    )
+    await store.upsert_fulfillment(
+        order_gid,
+        Fulfillment(
+            gid=fgid,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number=f"AWB{n}",
+            tracking_url=None,
+            created_at=(NOW - timedelta(days=days_ago)).isoformat(),
+        ),
+    )
     return fgid
 
 
@@ -85,7 +110,8 @@ async def test_switch_off_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     fetched = _ad2ship(monkeypatch, {})
     await _seed(1001)
     assert await run_proactive_shipping(get_container()) == {
-        "checked": 0, "reason": "proactive_shipping off",
+        "checked": 0,
+        "reason": "proactive_shipping off",
     }
     assert fetched == []
 
@@ -99,7 +125,8 @@ async def test_no_scan_for_n_days_sends_the_delayed_message_once(
     assert result["delayed"] == 1
     key = f"fulfillment_delayed_in_transit:{fgid}"
     assert _payload(key) == {
-        "template": "order_delayed_in_transit", "language": "en",
+        "template": "order_delayed_in_transit",
+        "language": "en",
         "body_params": ["-", "tavas1002"],
     }
     assert sends == [4.0]
@@ -155,9 +182,13 @@ async def test_delivered_or_rto_is_recorded_and_never_messaged(
     monkeypatch: pytest.MonkeyPatch, sends: list[float]
 ) -> None:
     delivered, rto = await _seed(1005), await _seed(1006)
-    _ad2ship(monkeypatch, {
-        "AWB1005": _tracking("delivered", TODAY), "AWB1006": _tracking("rto_in_transit", TODAY),
-    })
+    _ad2ship(
+        monkeypatch,
+        {
+            "AWB1005": _tracking("delivered", TODAY),
+            "AWB1006": _tracking("rto_in_transit", TODAY),
+        },
+    )
     result = await run_proactive_shipping(get_container())
     assert result["settled"] == 2 and sends == []
     for fgid, expected in ((delivered, "delivered"), (rto, "rto")):
@@ -179,10 +210,13 @@ async def test_one_failing_row_does_not_stop_the_batch(
 ) -> None:
     await _seed(1008)
     await _seed(1009)
-    _ad2ship(monkeypatch, {
-        "AWB1008": _tracking("in_transit", TODAY - timedelta(days=5)),
-        "AWB1009": _tracking("in_transit", TODAY - timedelta(days=5)),
-    })
+    _ad2ship(
+        monkeypatch,
+        {
+            "AWB1008": _tracking("in_transit", TODAY - timedelta(days=5)),
+            "AWB1009": _tracking("in_transit", TODAY - timedelta(days=5)),
+        },
+    )
     store = get_container().ingest
     real = store.get_mirrored_order
 

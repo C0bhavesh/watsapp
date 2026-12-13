@@ -60,7 +60,7 @@ def parse_menu_row_id(row_id: str) -> MenuChoice | None:
     """The menu choice for a tapped row id ("menu:track"), or None for any other id."""
     if not row_id.startswith(MENU_ROW_PREFIX):
         return None
-    tail = row_id[len(MENU_ROW_PREFIX):]
+    tail = row_id[len(MENU_ROW_PREFIX) :]
     for choice in MENU_CHOICES:
         if tail == choice:
             return choice

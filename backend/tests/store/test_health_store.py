@@ -88,26 +88,36 @@ async def test_count_stuck_outbound_ignores_terminal_rows() -> None:
 async def test_count_outbound_failures_window_and_knob() -> None:
     s = InMemoryHealthStore()
     s.outbound_failures = 2  # baseline knob still supported
-    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
-                   last_error_code="500")
+    s.add_outbound(
+        "failed", created_at=NOW, updated_at=NOW - timedelta(hours=1), last_error_code="500"
+    )
     assert await s.count_outbound_failures(NOW - timedelta(hours=24)) == 3
     assert await s.count_outbound_failures(NOW - timedelta(minutes=30)) == 2  # row outside window
 
 
 async def test_count_never_sent_expired_in_window() -> None:
     s = InMemoryHealthStore()
-    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
-                   last_error_code="never_sent_expired")
-    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(hours=1),
-                   last_error_code="500")  # an ordinary failure, not never-sent
+    s.add_outbound(
+        "failed",
+        created_at=NOW,
+        updated_at=NOW - timedelta(hours=1),
+        last_error_code="never_sent_expired",
+    )
+    s.add_outbound(
+        "failed", created_at=NOW, updated_at=NOW - timedelta(hours=1), last_error_code="500"
+    )  # an ordinary failure, not never-sent
     assert await s.count_never_sent_expired(NOW - timedelta(hours=24)) == 1
     assert await s.count_never_sent_expired(NOW - timedelta(minutes=30)) == 0  # outside the window
 
 
 async def test_ensure_rejected_cursor_seeds_past_existing_rows_and_is_idempotent() -> None:
     s = InMemoryHealthStore()
-    s.add_outbound("undeliverable", created_at=NOW - timedelta(hours=2),
-                   updated_at=NOW - timedelta(hours=1), last_error_code="131026")
+    s.add_outbound(
+        "undeliverable",
+        created_at=NOW - timedelta(hours=2),
+        updated_at=NOW - timedelta(hours=1),
+        last_error_code="131026",
+    )
     first = await s.ensure_rejected_cursor(REJECTED_KEY, NOW - timedelta(days=1))
     assert first == NOW - timedelta(hours=1)  # seeded to the newest existing row, never alerts it
     # a later call never moves an already-initialised cursor, even as new rows arrive
@@ -125,12 +135,21 @@ async def test_ensure_rejected_cursor_uses_default_when_no_rows() -> None:
 async def test_peek_rejected_counts_only_rejected_codes_and_reports_max() -> None:
     s = InMemoryHealthStore()
     cursor = await s.ensure_rejected_cursor(REJECTED_KEY, NOW - timedelta(hours=1))
-    s.add_outbound("undeliverable", created_at=NOW, updated_at=NOW - timedelta(minutes=30),
-                   last_error_code="131026")
-    s.add_outbound("failed", created_at=NOW, updated_at=NOW - timedelta(minutes=10),
-                   last_error_code="transport_error")  # retryable -> excluded
-    s.add_outbound("failed", created_at=NOW, updated_at=NOW,
-                   last_error_code="never_sent_expired")  # excluded (not a rejected code)
+    s.add_outbound(
+        "undeliverable",
+        created_at=NOW,
+        updated_at=NOW - timedelta(minutes=30),
+        last_error_code="131026",
+    )
+    s.add_outbound(
+        "failed",
+        created_at=NOW,
+        updated_at=NOW - timedelta(minutes=10),
+        last_error_code="transport_error",
+    )  # retryable -> excluded
+    s.add_outbound(
+        "failed", created_at=NOW, updated_at=NOW, last_error_code="never_sent_expired"
+    )  # excluded (not a rejected code)
     assert await s.peek_rejected(cursor, REJECTED_CODES) == (1, NOW - timedelta(minutes=30))
 
 
@@ -139,21 +158,33 @@ async def test_peek_rejected_includes_async_delivery_failed_rows() -> None:
     # state stays e.g. 'template_sent' but delivery_status='failed' with a non-retryable code.
     s = InMemoryHealthStore()
     cursor = await s.ensure_rejected_cursor(REJECTED_KEY, NOW - timedelta(hours=1))
-    s.add_outbound("template_sent", created_at=NOW - timedelta(hours=2),
-                   updated_at=NOW - timedelta(minutes=20), delivery_status="failed",
-                   last_error_code="131026")
+    s.add_outbound(
+        "template_sent",
+        created_at=NOW - timedelta(hours=2),
+        updated_at=NOW - timedelta(minutes=20),
+        delivery_status="failed",
+        last_error_code="131026",
+    )
     # a delivery_status='failed' with a RETRYABLE code is not an immediate rejection
-    s.add_outbound("template_sent", created_at=NOW - timedelta(hours=2),
-                   updated_at=NOW - timedelta(minutes=5), delivery_status="failed",
-                   last_error_code="transport_error")
+    s.add_outbound(
+        "template_sent",
+        created_at=NOW - timedelta(hours=2),
+        updated_at=NOW - timedelta(minutes=5),
+        delivery_status="failed",
+        last_error_code="transport_error",
+    )
     assert await s.peek_rejected(cursor, REJECTED_CODES) == (1, NOW - timedelta(minutes=20))
 
 
 async def test_peek_rejected_does_not_advance_the_cursor() -> None:
     s = InMemoryHealthStore()
     cursor = await s.ensure_rejected_cursor(REJECTED_KEY, NOW - timedelta(hours=1))
-    s.add_outbound("undeliverable", created_at=NOW, updated_at=NOW - timedelta(minutes=5),
-                   last_error_code="131026")
+    s.add_outbound(
+        "undeliverable",
+        created_at=NOW,
+        updated_at=NOW - timedelta(minutes=5),
+        last_error_code="131026",
+    )
     first = await s.peek_rejected(cursor, REJECTED_CODES)
     second = await s.peek_rejected(cursor, REJECTED_CODES)  # cursor unmoved -> same answer
     assert first == second == (1, NOW - timedelta(minutes=5))
@@ -163,8 +194,7 @@ async def test_peek_rejected_watermark_is_strict() -> None:
     s = InMemoryHealthStore()
     cursor = NOW - timedelta(hours=1)
     # a row whose updated_at EQUALS the cursor is not counted (not duplicated)
-    s.add_outbound("undeliverable", created_at=cursor, updated_at=cursor,
-                   last_error_code="131026")
+    s.add_outbound("undeliverable", created_at=cursor, updated_at=cursor, last_error_code="131026")
     assert await s.peek_rejected(cursor, REJECTED_CODES) == (0, None)
     # a row strictly after the cursor is counted (not missed)
     nxt = cursor + timedelta(microseconds=1)

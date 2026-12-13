@@ -43,7 +43,10 @@ async def test_damaged_handoff_with_one_order_asks_for_the_product_first(
     intake = await h.c.intakes.get_collecting(cid)
     assert intake is not None
     assert (intake.kind, intake.order_gid, intake.order_name, intake.order_needed) == (
-        "damaged", "gid://shopify/Order/1001", "tavas1001", False
+        "damaged",
+        "gid://shopify/Order/1001",
+        "tavas1001",
+        False,
     )
     assert intake.product_asks == 1
 
@@ -136,7 +139,7 @@ async def test_lone_emoji_answering_a_question_never_starts_an_intake(
     await h.c.conversations.append_message(cid, "assistant", "Should I check your order?")
     h.owned_orders = [owned_order("tavas1001", "g1")]
     h.replies = [AgentReply("Checking now", handoff=True, complaint_kind="damaged")]
-    await conv.run_turn(h.c, event("\U0001F44D", "wamid.e1"))
+    await conv.run_turn(h.c, event("\U0001f44d", "wamid.e1"))
     assert h.sent == ["Checking now"]
     assert await h.c.intakes.get_collecting(cid) is None
     assert await h.c.cases.get_open(cid) is None
@@ -179,6 +182,7 @@ async def test_complaint_on_an_existing_open_case_keeps_the_case_flow(
 
 
 # --- Round 1 corrections -----------------------------------------------------------------
+
 
 async def test_two_racing_intake_starts_ask_only_once(
     h: Harness, ops: list[tuple[str, str]]
@@ -426,7 +430,9 @@ async def test_full_evidence_hands_over_with_one_ack_and_one_evidence_alert(
     latest = await h.c.intakes.latest_for_conversation(cid)
     assert latest is not None
     assert (latest.status, latest.handed_over_reason, latest.case_id) == (
-        "handed_over", "complete", case.id
+        "handed_over",
+        "complete",
+        case.id,
     )
 
 
@@ -476,7 +482,7 @@ async def test_each_item_is_asked_at_most_twice_then_handed_over(
 async def test_lone_emoji_during_an_intake_is_ignored(h: Harness) -> None:
     await _start_single_order(h)
     before = list(h.sent)
-    await conv.run_turn(h.c, event("\U0001F44E", "wamid.s2"))
+    await conv.run_turn(h.c, event("\U0001f44e", "wamid.s2"))
     assert h.sent == before
     intake = await h.c.intakes.get_collecting(await h.conversation_id())
     assert intake is not None and intake.product_asks == 1

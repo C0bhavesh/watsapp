@@ -60,9 +60,7 @@ async def _setup(
 def _record_typing(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
 
-    async def fake_typing(
-        http: object, cfg: object, message_id: str, timeout: float = 3.0
-    ) -> None:
+    async def fake_typing(http: object, cfg: object, message_id: str, timeout: float = 3.0) -> None:
         calls.append(message_id)
 
     monkeypatch.setattr("app.core.conversation.send_typing_indicator", fake_typing)
@@ -71,7 +69,9 @@ def _record_typing(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _event(message_id: str) -> InboundText:
     return InboundText(
-        message_id=message_id, wa_id="919999999999", text="where is my order",
+        message_id=message_id,
+        wa_id="919999999999",
+        text="where is my order",
         timestamp="1699999999",
     )
 
@@ -136,9 +136,7 @@ async def test_typing_failure_does_not_break_the_turn(
         sent.append(body)
         return SendResult(ok=True, status_code=200, wamid="wamid.out", error=None)
 
-    async def boom_typing(
-        http: object, cfg: object, message_id: str, timeout: float = 3.0
-    ) -> None:
+    async def boom_typing(http: object, cfg: object, message_id: str, timeout: float = 3.0) -> None:
         raise RuntimeError("typing blew up")
 
     monkeypatch.setattr("app.core.conversation.send_text", fake_send_text)

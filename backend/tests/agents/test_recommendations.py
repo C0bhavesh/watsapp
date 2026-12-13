@@ -62,9 +62,7 @@ async def test_run_recommends_from_real_search_results() -> None:
         )
     ]
     shopify = _FakeShopify(products=products)
-    provider = _FixedProvider(
-        '{"reply": "These Gold Jhumka Earrings would pair beautifully!"}'
-    )
+    provider = _FixedProvider('{"reply": "These Gold Jhumka Earrings would pair beautifully!"}')
     result = await run(_context(provider, "what goes with a red kurti"), shopify)
     assert "Jhumka" in result.text
 

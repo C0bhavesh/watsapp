@@ -1,0 +1,5 @@
+# Revisions to ignore in `git blame` (bulk formatting, no behaviour change).
+# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# style: apply ruff format (ruff 0.16.2, one-time pass over backend/)
+db7fde940c69fba827087ca577459923b26664f6

@@ -85,8 +85,7 @@ async def test_claim_sql_is_atomic_transactional_and_skip_locked() -> None:
     assert expiry_in_txn is True
     assert "SET state = 'failed'" in expiry_sql
     assert (
-        "WHERE state IN ('queued', 'processing')"
-        "   AND created_at < now() - interval '60 minutes'"
+        "WHERE state IN ('queued', 'processing')   AND created_at < now() - interval '60 minutes'"
     ) in expiry_sql
     assert expiry_args == (NEVER_SENT_EXPIRED_CODE,)
 
@@ -104,10 +103,7 @@ async def test_claim_sql_is_atomic_transactional_and_skip_locked() -> None:
     # Claims ONLY genuinely 'queued' rows now (no stale-'processing' reclaim arm -- those are made
     # terminal 'failed'/'stale_processing' by expiry (2) above, never re-sent). The created_at >=
     # 60-minute guard rides on the same predicate (defence-in-depth alongside expiry (1)).
-    assert (
-        "WHERE state = 'queued'"
-        "   AND created_at >= now() - interval '60 minutes'"
-    ) in sql
+    assert ("WHERE state = 'queued'   AND created_at >= now() - interval '60 minutes'") in sql
     assert "RETURNING id, dedupe_key, phone_e164, payload_json, attempts, retry_count" in sql
     assert args == (25,)
     assert claims == [

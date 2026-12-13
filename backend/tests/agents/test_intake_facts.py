@@ -25,8 +25,10 @@ from app.providers.base import CompletionResult, Message, ProviderError
         ({"product": "Blue  kurta\n(size M)"}, RawIntakeFacts(product_text="Blue kurta (size M)")),
         ({"product": "null"}, EMPTY_FACTS),
         ({"product": "  "}, EMPTY_FACTS),
-        ({"declined": ["video", "photo", "refund", 3]},
-         RawIntakeFacts(declined=frozenset({"video", "photo"}))),
+        (
+            {"declined": ["video", "photo", "refund", 3]},
+            RawIntakeFacts(declined=frozenset({"video", "photo"})),
+        ),
         ({"declined": "video"}, EMPTY_FACTS),
         ({"wants_person": True}, RawIntakeFacts(wants_person=True)),
         ({"wants_person": "true"}, RawIntakeFacts(wants_person=True)),
@@ -51,8 +53,13 @@ class _Provider:
         self.messages: list[Message] = []
 
     async def complete(
-        self, model: str, messages: list[Message], api_key: str, timeout: float,
-        *, extra_params: dict[str, object] | None = None,
+        self,
+        model: str,
+        messages: list[Message],
+        api_key: str,
+        timeout: float,
+        *,
+        extra_params: dict[str, object] | None = None,
     ) -> CompletionResult:
         self.messages = messages
         if self.error:
@@ -61,11 +68,20 @@ class _Provider:
 
 
 async def test_extract_sends_the_customer_text_as_user_data_and_parses_the_reply() -> None:
-    provider = _Provider(json.dumps({"order": "tavas1001", "product": "kurta", "declined": [],
-                                     "wants_person": False}))
+    provider = _Provider(
+        json.dumps(
+            {"order": "tavas1001", "product": "kurta", "declined": [], "wants_person": False}
+        )
+    )
     facts = await extract_intake_facts(
-        provider, "m", "k", None, text="order 1001, kurta torn", kind="damaged",
-        pending=["order", "product"], order_names=["tavas1001", "tavas1002"],
+        provider,
+        "m",
+        "k",
+        None,
+        text="order 1001, kurta torn",
+        kind="damaged",
+        pending=["order", "product"],
+        order_names=["tavas1001", "tavas1002"],
     )
     assert facts == RawIntakeFacts(order_name="tavas1001", product_text="kurta")
     system, user = provider.messages
@@ -78,15 +94,27 @@ async def test_extract_sends_the_customer_text_as_user_data_and_parses_the_reply
 
 async def test_provider_failure_degrades_to_empty_facts() -> None:
     facts = await extract_intake_facts(
-        _Provider(error=True), "m", "k", None, text="x", kind="wrong_item",
-        pending=["photo"], order_names=[],
+        _Provider(error=True),
+        "m",
+        "k",
+        None,
+        text="x",
+        kind="wrong_item",
+        pending=["photo"],
+        order_names=[],
     )
     assert facts == EMPTY_FACTS
 
 
 async def test_unparseable_reply_degrades_to_empty_facts() -> None:
     facts = await extract_intake_facts(
-        _Provider("sure, here you go"), "m", "k", None, text="x", kind="damaged",
-        pending=["photo"], order_names=[],
+        _Provider("sure, here you go"),
+        "m",
+        "k",
+        None,
+        text="x",
+        kind="damaged",
+        pending=["photo"],
+        order_names=[],
     )
     assert facts == EMPTY_FACTS

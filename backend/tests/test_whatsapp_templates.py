@@ -10,30 +10,53 @@ from app.channels.whatsapp_templates import (
 )
 
 CFG = WhatsAppConfig(
-    access_token="EAAsecrettoken123", app_secret="sec", verify_token="vtok",
-    phone_number_id="123", waba_id="456", api_version="v23.0",
+    access_token="EAAsecrettoken123",
+    app_secret="sec",
+    verify_token="vtok",
+    phone_number_id="123",
+    waba_id="456",
+    api_version="v23.0",
 )
 
 COD = {
-    "name": "cod_confirmation", "language": "en", "status": "APPROVED", "category": "UTILITY",
+    "name": "cod_confirmation",
+    "language": "en",
+    "status": "APPROVED",
+    "category": "UTILITY",
     "components": [
         {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": ["x"]}},
-        {"type": "BODY", "text": "Hi {{customer_name}},\n\n*Confirm* order {{order_id}} \U0001F60A",
-         "example": {"body_text_named_params": [
-             {"param_name": "customer_name", "example": "A"},
-             {"param_name": "order_id", "example": "B"}]}},
+        {
+            "type": "BODY",
+            "text": "Hi {{customer_name}},\n\n*Confirm* order {{order_id}} \U0001f60a",
+            "example": {
+                "body_text_named_params": [
+                    {"param_name": "customer_name", "example": "A"},
+                    {"param_name": "order_id", "example": "B"},
+                ]
+            },
+        },
         {"type": "FOOTER", "text": "Thetavas"},
-        {"type": "BUTTONS", "buttons": [
-            {"type": "QUICK_REPLY", "text": "Confirm Order"},
-            {"type": "QUICK_REPLY", "text": "Cancel Order"}]},
+        {
+            "type": "BUTTONS",
+            "buttons": [
+                {"type": "QUICK_REPLY", "text": "Confirm Order"},
+                {"type": "QUICK_REPLY", "text": "Cancel Order"},
+            ],
+        },
     ],
 }
 SHIPPED = {
-    "name": "order_shipped", "language": "en", "status": "APPROVED",
+    "name": "order_shipped",
+    "language": "en",
+    "status": "APPROVED",
     "components": [{"type": "BODY", "text": "Hi {{1}}, order {{2}} shipped via {{3}}. {{4}}"}],
 }
-PENDING = {"name": "draft_t", "language": "en", "status": "PENDING",
-           "components": [{"type": "BODY", "text": "x"}]}
+PENDING = {
+    "name": "draft_t",
+    "language": "en",
+    "status": "PENDING",
+    "components": [{"type": "BODY", "text": "x"}],
+}
 
 
 def client_with(handler) -> httpx.AsyncClient:
@@ -59,19 +82,28 @@ def test_parse_positional_template_has_no_named_params() -> None:
 
 
 def test_parse_text_header_keeps_text() -> None:
-    item = {"name": "t", "language": "en", "status": "APPROVED", "components": [
-        {"type": "HEADER", "format": "TEXT", "text": "Order update"},
-        {"type": "BODY", "text": "b"}]}
+    item = {
+        "name": "t",
+        "language": "en",
+        "status": "APPROVED",
+        "components": [
+            {"type": "HEADER", "format": "TEXT", "text": "Order update"},
+            {"type": "BODY", "text": "b"},
+        ],
+    }
     d = parse_template(item)
     assert d is not None and d.header_format == "TEXT" and d.header_text == "Order update"
 
 
-@pytest.mark.parametrize("item", [
-    PENDING,
-    {"name": "x", "language": "en", "status": "APPROVED", "components": []},
-    {"name": "x", "language": "en", "status": "APPROVED"},
-    {"language": "en", "status": "APPROVED", "components": [{"type": "BODY", "text": "b"}]},
-])
+@pytest.mark.parametrize(
+    "item",
+    [
+        PENDING,
+        {"name": "x", "language": "en", "status": "APPROVED", "components": []},
+        {"name": "x", "language": "en", "status": "APPROVED"},
+        {"language": "en", "status": "APPROVED", "components": [{"type": "BODY", "text": "b"}]},
+    ],
+)
 def test_parse_rejects_unusable_items(item: dict[str, object]) -> None:
     assert parse_template(item) is None
 
@@ -110,10 +142,16 @@ async def test_fetch_follows_paging_cursor_not_next_url() -> None:
         calls.append(after)
         assert request.url.host == "graph.facebook.com"
         if after is None:
-            return httpx.Response(200, json={
-                "data": [COD],
-                "paging": {"cursors": {"after": "CUR1"},
-                           "next": "https://graph.facebook.com/x?access_token=LEAK"}})
+            return httpx.Response(
+                200,
+                json={
+                    "data": [COD],
+                    "paging": {
+                        "cursors": {"after": "CUR1"},
+                        "next": "https://graph.facebook.com/x?access_token=LEAK",
+                    },
+                },
+            )
         return httpx.Response(200, json={"data": [SHIPPED]})
 
     catalog = await fetch_template_catalog(client_with(handler), CFG)
@@ -126,8 +164,9 @@ async def test_fetch_caps_pages() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         n["calls"] += 1
-        return httpx.Response(200, json={
-            "data": [], "paging": {"cursors": {"after": "again"}, "next": "https://x"}})
+        return httpx.Response(
+            200, json={"data": [], "paging": {"cursors": {"after": "again"}, "next": "https://x"}}
+        )
 
     await fetch_template_catalog(client_with(handler), CFG)
     assert n["calls"] == 10
@@ -135,9 +174,16 @@ async def test_fetch_caps_pages() -> None:
 
 async def test_fetch_error_redacts_token() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"error": {
-            "code": 190, "type": "OAuthException",
-            "message": "Invalid OAuth access token EAAsecrettoken123 and EAAother999"}})
+        return httpx.Response(
+            401,
+            json={
+                "error": {
+                    "code": 190,
+                    "type": "OAuthException",
+                    "message": "Invalid OAuth access token EAAsecrettoken123 and EAAother999",
+                }
+            },
+        )
 
     with pytest.raises(TemplateFetchError) as exc:
         await fetch_template_catalog(client_with(handler), CFG)

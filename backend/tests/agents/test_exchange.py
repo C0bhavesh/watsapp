@@ -21,14 +21,24 @@ class _FakeExchangeStore:
         self._next_id = 1
 
     async def create(
-        self, order_gid: str, order_name: str, phone_e164: str, requested_size: str,
+        self,
+        order_gid: str,
+        order_name: str,
+        phone_e164: str,
+        requested_size: str,
     ) -> ExchangeRequest:
         self.created.append((order_gid, order_name, phone_e164, requested_size))
         row = ExchangeRequest(
-            id=self._next_id, order_gid=order_gid, order_name=order_name,
-            phone_e164=phone_e164, requested_size=requested_size, status="requested",
-            requested_at="2026-08-20T00:00:00+00:00", return_tracking_url=None,
-            replacement_tracking_url=None, updated_at="2026-08-20T00:00:00+00:00",
+            id=self._next_id,
+            order_gid=order_gid,
+            order_name=order_name,
+            phone_e164=phone_e164,
+            requested_size=requested_size,
+            status="requested",
+            requested_at="2026-08-20T00:00:00+00:00",
+            return_tracking_url=None,
+            replacement_tracking_url=None,
+            updated_at="2026-08-20T00:00:00+00:00",
         )
         self._next_id += 1
         return row
@@ -52,7 +62,12 @@ class _CapturingProvider:
         self.captured_messages: list[Message] | None = None
 
     async def complete(
-        self, model: str, messages: list[Message], api_key: str, timeout: float, *,
+        self,
+        model: str,
+        messages: list[Message],
+        api_key: str,
+        timeout: float,
+        *,
         extra_params: dict[str, object] | None = None,
     ) -> CompletionResult:
         self.captured_messages = messages
@@ -60,34 +75,60 @@ class _CapturingProvider:
 
 
 def _order(
-    gid: str = "gid://o/1", name: str = "tavas1", phone: str = "+919999999999",
+    gid: str = "gid://o/1",
+    name: str = "tavas1",
+    phone: str = "+919999999999",
     cancelled_at: str | None = None,
     fulfillments: tuple[Fulfillment, ...] | None = None,
 ) -> Order:
     if fulfillments is None:
         fulfillments = (
             Fulfillment(
-                gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-                tracking_number="AWB1", tracking_url="https://track/AWB1",
+                gid="gid://f/1",
+                status="SUCCESS",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track/AWB1",
                 delivered_at=_ELIGIBLE_DELIVERED_AT,
             ),
         )
     return Order(
-        gid=gid, name=name, email=None, phone=phone, shipping_phone=None,
-        billing_phone=None, financial_status="paid", fulfillment_status="FULFILLED",
-        cancelled_at=cancelled_at, tags=(), payment_gateway_names=(), total=None,
-        customer_locale=None, fulfillments=fulfillments,
+        gid=gid,
+        name=name,
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="paid",
+        fulfillment_status="FULFILLED",
+        cancelled_at=cancelled_at,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
+        fulfillments=fulfillments,
     )
 
 
 def _context(
-    provider: _CapturingProvider, user_text: str, orders: list[AuthorizedOrder],
+    provider: _CapturingProvider,
+    user_text: str,
+    orders: list[AuthorizedOrder],
     exchange_requests: list[ExchangeRequest] | None = None,
 ) -> AgentContext:
     return AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text=user_text, history=[],
-        orders=orders, is_vip=False, knowledge={}, provider=provider, model="m", api_key="k",
-        extra_params=None, reveal_fields=DEFAULT_REVEAL_FIELDS,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text=user_text,
+        history=[],
+        orders=orders,
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
+        reveal_fields=DEFAULT_REVEAL_FIELDS,
         exchange_requests=exchange_requests or [],
     )
 
@@ -107,8 +148,11 @@ async def test_prompt_includes_ineligible_fact_for_an_old_order() -> None:
     order = _order(
         fulfillments=(
             Fulfillment(
-                gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-                tracking_number="AWB1", tracking_url="https://track/AWB1",
+                gid="gid://f/1",
+                status="SUCCESS",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track/AWB1",
                 delivered_at=_INELIGIBLE_DELIVERED_AT,
             ),
         ),
@@ -148,11 +192,15 @@ async def test_create_exchange_for_an_eligible_known_order_creates_a_record() ->
 async def test_create_exchange_for_an_ineligible_order_is_silently_ignored() -> None:
     store = _FakeExchangeStore()
     order = _order(
-        gid="gid://o/42", name="tavas42",
+        gid="gid://o/42",
+        name="tavas42",
         fulfillments=(
             Fulfillment(
-                gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-                tracking_number="AWB1", tracking_url="https://track/AWB1",
+                gid="gid://f/1",
+                status="SUCCESS",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track/AWB1",
                 delivered_at=_INELIGIBLE_DELIVERED_AT,  # long past the 48h window
             ),
         ),
@@ -194,9 +242,15 @@ async def test_existing_exchange_requests_are_rendered_for_status_questions() ->
     order = _order()
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     existing = ExchangeRequest(
-        id=7, order_gid="gid://o/1", order_name="tavas1", phone_e164="+919999999999",
-        requested_size="M", status="return_picked_up", requested_at="2026-08-19T00:00:00+00:00",
-        return_tracking_url="https://track/return1", replacement_tracking_url=None,
+        id=7,
+        order_gid="gid://o/1",
+        order_name="tavas1",
+        phone_e164="+919999999999",
+        requested_size="M",
+        status="return_picked_up",
+        requested_at="2026-08-19T00:00:00+00:00",
+        return_tracking_url="https://track/return1",
+        replacement_tracking_url=None,
         updated_at="2026-08-19T12:00:00+00:00",
     )
     await run(
@@ -219,9 +273,16 @@ async def test_create_exchange_is_blocked_when_the_order_already_has_a_request()
     order = _order(gid="gid://o/42", name="tavas42")
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     existing = ExchangeRequest(
-        id=1, order_gid="gid://o/42", order_name="tavas42", phone_e164="+919999999999",
-        requested_size="M", status="requested", requested_at=_ELIGIBLE_DELIVERED_AT,
-        return_tracking_url=None, replacement_tracking_url=None, updated_at=_ELIGIBLE_DELIVERED_AT,
+        id=1,
+        order_gid="gid://o/42",
+        order_name="tavas42",
+        phone_e164="+919999999999",
+        requested_size="M",
+        status="requested",
+        requested_at=_ELIGIBLE_DELIVERED_AT,
+        return_tracking_url=None,
+        replacement_tracking_url=None,
+        updated_at=_ELIGIBLE_DELIVERED_AT,
     )
     reply = (
         '{"reply": "Done!", "handoff": false, '
@@ -229,7 +290,8 @@ async def test_create_exchange_is_blocked_when_the_order_already_has_a_request()
     )
     provider = _CapturingProvider(reply)
     result = await run(
-        _context(provider, "size L please", [authorized], exchange_requests=[existing]), store,
+        _context(provider, "size L please", [authorized], exchange_requests=[existing]),
+        store,
     )
     assert store.created == []
     # The reply text is still whatever the model composed -- only the write is blocked -- but a
@@ -263,9 +325,7 @@ async def test_create_exchange_is_rejected_when_size_is_too_long() -> None:
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     reply = (
         '{"reply": "Done!", "handoff": false, '
-        '"create_exchange": {"order_gid": "gid://o/42", "size": "'
-        + ("x" * 21)
-        + '"}}'
+        '"create_exchange": {"order_gid": "gid://o/42", "size": "' + ("x" * 21) + '"}}'
     )
     provider = _CapturingProvider(reply)
     await run(_context(provider, "size please", [authorized]), store)
@@ -283,9 +343,16 @@ async def test_create_exchange_is_blocked_when_the_existing_request_is_qc_failed
     order = _order(gid="gid://o/42", name="tavas42")
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     existing = ExchangeRequest(
-        id=1, order_gid="gid://o/42", order_name="tavas42", phone_e164="+919999999999",
-        requested_size="M", status="qc_failed", requested_at=_ELIGIBLE_DELIVERED_AT,
-        return_tracking_url=None, replacement_tracking_url=None, updated_at=_ELIGIBLE_DELIVERED_AT,
+        id=1,
+        order_gid="gid://o/42",
+        order_name="tavas42",
+        phone_e164="+919999999999",
+        requested_size="M",
+        status="qc_failed",
+        requested_at=_ELIGIBLE_DELIVERED_AT,
+        return_tracking_url=None,
+        replacement_tracking_url=None,
+        updated_at=_ELIGIBLE_DELIVERED_AT,
     )
     reply = (
         '{"reply": "Done!", "handoff": false, '
@@ -293,7 +360,8 @@ async def test_create_exchange_is_blocked_when_the_existing_request_is_qc_failed
     )
     provider = _CapturingProvider(reply)
     await run(
-        _context(provider, "size L please", [authorized], exchange_requests=[existing]), store,
+        _context(provider, "size L please", [authorized], exchange_requests=[existing]),
+        store,
     )
     assert store.created == []
 
@@ -307,11 +375,15 @@ async def test_rejected_create_exchange_claim_logs_a_warning(
     undiscoverable."""
     store = _FakeExchangeStore()
     order = _order(
-        gid="gid://o/42", name="tavas42",
+        gid="gid://o/42",
+        name="tavas42",
         fulfillments=(
             Fulfillment(
-                gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-                tracking_number="AWB1", tracking_url="https://track/AWB1",
+                gid="gid://f/1",
+                status="SUCCESS",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track/AWB1",
                 delivered_at=_INELIGIBLE_DELIVERED_AT,
             ),
         ),
@@ -335,7 +407,11 @@ class _RaisingExchangeStore:
     be logged (final-review fix wave, finding 1)."""
 
     async def create(
-        self, order_gid: str, order_name: str, phone_e164: str, requested_size: str,
+        self,
+        order_gid: str,
+        order_name: str,
+        phone_e164: str,
+        requested_size: str,
     ) -> ExchangeRequest:
         raise RuntimeError("store is down")
 
@@ -367,7 +443,8 @@ async def test_store_failure_on_create_still_returns_the_composed_reply_and_logs
     provider = _CapturingProvider(reply)
     with caplog.at_level(logging.ERROR, logger="app.agents.exchange"):
         result = await run(
-            _context(provider, "size M please", [authorized]), _RaisingExchangeStore(),
+            _context(provider, "size M please", [authorized]),
+            _RaisingExchangeStore(),
         )
     assert result.text == "Done!"
     assert "gid://o/42" in caplog.text

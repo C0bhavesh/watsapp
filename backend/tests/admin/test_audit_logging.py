@@ -52,9 +52,7 @@ def test_credential_change_audited_without_value(
     assert "the-secret-value" not in caplog.text
 
 
-def test_controls_change_audited(
-    client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_controls_change_audited(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     login(client)
     base = client.get("/admin/controls").json()
     with caplog.at_level(logging.INFO, logger="app.admin"):
@@ -62,9 +60,7 @@ def test_controls_change_audited(
     assert "admin_audit action=controls_set resource=controls outcome=success" in caplog.text
 
 
-def test_knowledge_change_audited(
-    client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_knowledge_change_audited(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     login(client)
     with caplog.at_level(logging.INFO, logger="app.admin"):
         r = client.put("/admin/knowledge/brand_voice", json={"content": "Be kind."})
@@ -81,18 +77,24 @@ def test_erasure_audited_without_phone(
 ) -> None:
     login(client)
     mapping = MappingUpsert(
-        order_gid="gid://shopify/Order/1", order_name="tavas1", order_number_int=1,
-        phone_e164=PHONE, customer_name="T", email="t@e.c", language="en",
-        financial_status_at_create="pending", is_cod=True,
+        order_gid="gid://shopify/Order/1",
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=PHONE,
+        customer_name="T",
+        email="t@e.c",
+        language="en",
+        financial_status_at_create="pending",
+        is_cod=True,
     )
     outbound = OutboundDraft(
-        dedupe_key="order_created:gid://shopify/Order/1", kind="order_confirmation",
-        phone_e164=PHONE, payload_json="{}",
+        dedupe_key="order_created:gid://shopify/Order/1",
+        kind="order_confirmation",
+        phone_e164=PHONE,
+        payload_json="{}",
     )
     asyncio.run(
-        get_container().ingest.ingest_order_created(
-            "wh-1", "orders/create", mapping, outbound
-        )
+        get_container().ingest.ingest_order_created("wh-1", "orders/create", mapping, outbound)
     )
     with caplog.at_level(logging.INFO, logger="app.admin"):
         r = client.post("/admin/erasure", json={"phone": PHONE})
@@ -101,10 +103,7 @@ def test_erasure_audited_without_phone(
     # app master key), NOT the literal "phone" and NEVER the number itself.
     key = get_container().settings.app_master_key
     fingerprint = hmac.new(key.encode(), PHONE.encode(), hashlib.sha256).hexdigest()[:16]
-    assert (
-        f"admin_audit action=erasure resource=phone:{fingerprint} outcome=success"
-        in caplog.text
-    )
+    assert f"admin_audit action=erasure resource=phone:{fingerprint} outcome=success" in caplog.text
     # The blast radius (row count) is logged so a reviewer needn't touch the response body.
     assert "deleted=2" in caplog.text
     # The erased phone number is PII and must never appear in the audit log.
@@ -146,5 +145,5 @@ def test_sanitize_path_strips_control_chars_and_bounds_length() -> None:
     out = _sanitize_path(malicious)
     assert "\n" not in out
     assert "\r" not in out
-    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7f for ch in out)
+    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in out)
     assert len(out) <= _MAX_RESOURCE_LEN

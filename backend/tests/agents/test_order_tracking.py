@@ -26,11 +26,22 @@ def _order(
     created_at: str | None = None,
 ) -> Order:
     return Order(
-        gid=f"gid://{name}", name=name, email="c@example.com", phone=phone,
-        shipping_phone=None, billing_phone=None, financial_status="paid",
-        fulfillment_status=fulfillment_status, cancelled_at=cancelled_at, tags=tags,
-        payment_gateway_names=payment_gateway_names, total=None, customer_locale=None,
-        line_items=line_items, fulfillments=fulfillments, customer=customer,
+        gid=f"gid://{name}",
+        name=name,
+        email="c@example.com",
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="paid",
+        fulfillment_status=fulfillment_status,
+        cancelled_at=cancelled_at,
+        tags=tags,
+        payment_gateway_names=payment_gateway_names,
+        total=None,
+        customer_locale=None,
+        line_items=line_items,
+        fulfillments=fulfillments,
+        customer=customer,
         created_at=created_at,
     )
 
@@ -54,8 +65,11 @@ class _UnownedShopify:
 
 
 _TRACKED = Fulfillment(
-    gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-    tracking_number="AWB0099887766", tracking_url="https://track/AWB0099887766",
+    gid="gid://f/1",
+    status="SUCCESS",
+    tracking_company="Delhivery",
+    tracking_number="AWB0099887766",
+    tracking_url="https://track/AWB0099887766",
 )
 
 
@@ -105,9 +119,18 @@ def _context(
     reveal_fields: tuple[str, ...] = DEFAULT_REVEAL_FIELDS,
 ) -> AgentContext:
     return AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text=user_text, history=[],
-        orders=orders, is_vip=False, knowledge={}, provider=provider, model="m", api_key="k",
-        extra_params=None, reveal_fields=reveal_fields,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text=user_text,
+        history=[],
+        orders=orders,
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
+        reveal_fields=reveal_fields,
     )
 
 
@@ -159,7 +182,9 @@ async def test_prepaid_undispatched_order_is_not_cancel_eligible() -> None:
     provider = _CapturingProvider(text='{"reply": "Let me check."}')
     order = AuthorizedOrder(
         order=_order(
-            "tavas1", "+919999999999", fulfillment_status="UNFULFILLED",
+            "tavas1",
+            "+919999999999",
+            fulfillment_status="UNFULFILLED",
             payment_gateway_names=(),  # prepaid: no COD gateway, no "cod" tag
         ),
         verified_phone="+919999999999",
@@ -179,7 +204,9 @@ async def test_prepaid_order_with_cod_tag_is_not_cancel_eligible() -> None:
     provider = _CapturingProvider(text='{"reply": "Let me check."}')
     order = AuthorizedOrder(
         order=_order(
-            "tavas1", "+919999999999", fulfillment_status="UNFULFILLED",
+            "tavas1",
+            "+919999999999",
+            fulfillment_status="UNFULFILLED",
             payment_gateway_names=(),  # prepaid gateway...
             tags=("cod",),  # ...but an app-writable "cod" tag is present
         ),
@@ -388,9 +415,18 @@ async def test_order_number_format_hint_is_rendered_into_the_prompt() -> None:
     provider = _CapturingProvider(text='{"reply": "Could you double check your order ID?"}')
     hint = "The customer mentioned a number that doesn't match our order ID format."
     context = AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text="my order id is 965",
-        history=[], orders=[], is_vip=False, knowledge={}, provider=provider, model="m",
-        api_key="k", extra_params=None, order_number_format_hint=hint,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text="my order id is 965",
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
+        order_number_format_hint=hint,
     )
 
     await run(context)
@@ -411,9 +447,18 @@ async def test_unmatched_order_number_hint_is_rendered_into_the_prompt() -> None
 
     provider = _CapturingProvider(text='{"reply": "I could not find that order."}')
     context = AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text="where is tavas6543",
-        history=[], orders=[], is_vip=False, knowledge={}, provider=provider, model="m",
-        api_key="k", extra_params=None, order_number_format_hint=hint,
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text="where is tavas6543",
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
+        order_number_format_hint=hint,
     )
 
     await run(context)
@@ -428,9 +473,18 @@ async def test_unmatched_order_number_hint_is_rendered_into_the_prompt() -> None
 async def _captured_system_prompt(**context_overrides: object) -> str:
     provider = _CapturingProvider(text='{"reply": "ok"}')
     context = AgentContext(
-        wa_id="919999999999", phone_e164="+919999999999", user_text="why was my order cancelled",
-        history=[], orders=[], is_vip=False, knowledge={}, provider=provider, model="m",
-        api_key="k", extra_params=None, **context_overrides,  # type: ignore[arg-type]
+        wa_id="919999999999",
+        phone_e164="+919999999999",
+        user_text="why was my order cancelled",
+        history=[],
+        orders=[],
+        is_vip=False,
+        knowledge={},
+        provider=provider,
+        model="m",
+        api_key="k",
+        extra_params=None,
+        **context_overrides,  # type: ignore[arg-type]
     )
     await run(context)
     return _system_prompt(provider)
@@ -542,7 +596,9 @@ async def test_non_cod_order_has_no_cash_on_delivery_note() -> None:
     provider = _CapturingProvider(text='{"reply": "Your payment went through."}')
     order = AuthorizedOrder(
         order=_order(
-            "tavas9", "+919999999999", fulfillment_status="UNFULFILLED",
+            "tavas9",
+            "+919999999999",
+            fulfillment_status="UNFULFILLED",
             payment_gateway_names=(),  # prepaid: no COD gateway
         ),
         verified_phone="+919999999999",
@@ -554,9 +610,17 @@ async def test_non_cod_order_has_no_cash_on_delivery_note() -> None:
 
 def _customer(state: str = "Gujarat") -> Customer:
     return Customer(
-        gid="gid://c/1", first_name=None, last_name=None, email=None, phone=None,
-        address_line1=None, address_line2=None, city=None, state=state,
-        postal_code=None, country=None,
+        gid="gid://c/1",
+        first_name=None,
+        last_name=None,
+        email=None,
+        phone=None,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        state=state,
+        postal_code=None,
+        country=None,
     )
 
 
@@ -566,8 +630,10 @@ async def test_order_line_includes_estimated_delivery_when_computable() -> None:
     # regardless of run date -- order_tracking.py computes "today" from the real clock.
     created_at = datetime.now(UTC).date().isoformat() + "T00:00:00+00:00"
     order = _order(
-        "tavas1", "+919999999999",
-        customer=_customer("Gujarat"), created_at=created_at,
+        "tavas1",
+        "+919999999999",
+        customer=_customer("Gujarat"),
+        created_at=created_at,
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     await run(_context(provider, "when will my order arrive", [authorized]))
@@ -584,8 +650,11 @@ async def test_order_line_omits_estimate_for_mirror_delivered_order() -> None:
     # off the prompt so the customer is never told a stale/past "estimated delivery" date.
     provider = _CapturingProvider('{"reply": "ok"}')
     order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED",
-        customer=_customer("Gujarat"), created_at="2026-07-01T00:00:00+00:00",
+        "tavas1",
+        "+919999999999",
+        fulfillment_status="FULFILLED",
+        customer=_customer("Gujarat"),
+        created_at="2026-07-01T00:00:00+00:00",
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     await run(_context(provider, "when will my order arrive", [authorized]))
@@ -605,13 +674,17 @@ async def test_order_line_omits_estimated_delivery_without_created_at() -> None:
 async def test_order_line_omits_estimated_delivery_when_status_not_revealed() -> None:
     provider = _CapturingProvider('{"reply": "ok"}')
     order = _order(
-        "tavas1", "+919999999999",
-        customer=_customer("Gujarat"), created_at="2026-08-10T00:00:00+00:00",
+        "tavas1",
+        "+919999999999",
+        customer=_customer("Gujarat"),
+        created_at="2026-08-10T00:00:00+00:00",
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     await run(
         _context(
-            provider, "when will my order arrive", [authorized],
+            provider,
+            "when will my order arrive",
+            [authorized],
             reveal_fields=("order_number",),
         )
     )
@@ -701,17 +774,20 @@ async def test_live_tracking_uses_fresh_cache_without_http_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fresh = Fulfillment(
-        gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-        tracking_number="AWB0099887766", tracking_url="https://track/AWB0099887766",
+        gid="gid://f/1",
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number="AWB0099887766",
+        tracking_url="https://track/AWB0099887766",
         shipment_status="in_transit",
         tracking_checked_at=(datetime.now(UTC) - timedelta(minutes=5)).isoformat(),
-        tracking_city="Pune", tracking_hub="Pune_Hub",
-        tracking_last_scan="Reached hub", tracking_expected_date="2026-09-01",
+        tracking_city="Pune",
+        tracking_hub="Pune_Hub",
+        tracking_last_scan="Reached hub",
+        tracking_expected_date="2026-09-01",
     )
     provider = _CapturingProvider(text='{"reply": "On its way."}')
-    order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED", fulfillments=(fresh,)
-    )
+    order = _order("tavas1", "+919999999999", fulfillment_status="FULFILLED", fulfillments=(fresh,))
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     stub = _StubFetch(_IN_TRANSIT)
 
@@ -754,7 +830,11 @@ async def test_live_tracking_skipped_when_tracking_not_revealed(
     stub = _StubFetch(_IN_TRANSIT)
 
     await _run_with_live(
-        provider, "where is my order", [authorized], stub, monkeypatch,
+        provider,
+        "where is my order",
+        [authorized],
+        stub,
+        monkeypatch,
         reveal_fields=("order_number", "status"),
     )
 
@@ -767,16 +847,18 @@ async def test_live_tracking_skipped_for_terminal_shipment_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rto = Fulfillment(
-        gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-        tracking_number="AWB0099887766", tracking_url="https://track/AWB0099887766",
+        gid="gid://f/1",
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number="AWB0099887766",
+        tracking_url="https://track/AWB0099887766",
         shipment_status="rto",
-        tracking_city="Surat", tracking_hub="Surat_Hub",
+        tracking_city="Surat",
+        tracking_hub="Surat_Hub",
         tracking_last_scan="Returned to origin",
     )
     provider = _CapturingProvider(text='{"reply": "Let me check."}')
-    order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED", fulfillments=(rto,)
-    )
+    order = _order("tavas1", "+919999999999", fulfillment_status="FULFILLED", fulfillments=(rto,))
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     stub = _StubFetch(_IN_TRANSIT)
 
@@ -806,9 +888,7 @@ async def test_no_live_lines_when_http_and_ingest_absent() -> None:
 class _RaisingIngest:
     """An ingest whose persist call always raises -- proves a store hiccup can't lose the answer."""
 
-    async def set_fulfillment_shipment_status(
-        self, *args: object, **kwargs: object
-    ) -> None:
+    async def set_fulfillment_shipment_status(self, *args: object, **kwargs: object) -> None:
         raise RuntimeError("db down")
 
 
@@ -882,8 +962,11 @@ async def _run_with_live_result(
 
 def _tracked(gid: str) -> Fulfillment:
     return Fulfillment(
-        gid=gid, status="SUCCESS", tracking_company="Delhivery",
-        tracking_number=f"AWB{gid[-2:]}", tracking_url=f"https://track/{gid[-2:]}",
+        gid=gid,
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number=f"AWB{gid[-2:]}",
+        tracking_url=f"https://track/{gid[-2:]}",
     )
 
 
@@ -912,8 +995,11 @@ async def test_live_tracking_skipped_for_cancelled_order(
     # skip it entirely -- no courier call for an order with nothing in flight to track.
     provider = _CapturingProvider(text='{"reply": "Let me check."}')
     order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED",
-        cancelled_at="2026-08-30T10:00:00Z", fulfillments=(_TRACKED,),
+        "tavas1",
+        "+919999999999",
+        fulfillment_status="FULFILLED",
+        cancelled_at="2026-08-30T10:00:00Z",
+        fulfillments=(_TRACKED,),
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     stub = _StubFetch(_IN_TRANSIT)
@@ -949,16 +1035,23 @@ async def test_cancelled_order_still_renders_terminal_stored_state(
     # that was later cancelled/refunded still tells the customer "Returned to sender" from stored
     # columns, with NO courier call. This is the whole point of Phase B.
     rto = Fulfillment(
-        gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-        tracking_number="AWB0099887766", tracking_url="https://track/AWB0099887766",
+        gid="gid://f/1",
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number="AWB0099887766",
+        tracking_url="https://track/AWB0099887766",
         shipment_status="rto",
-        tracking_city="Surat", tracking_hub="Surat_Hub",
+        tracking_city="Surat",
+        tracking_hub="Surat_Hub",
         tracking_last_scan="Returned to origin",
     )
     provider = _CapturingProvider(text='{"reply": "Let me check."}')
     order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED",
-        cancelled_at="2026-08-30T10:00:00Z", fulfillments=(rto,),
+        "tavas1",
+        "+919999999999",
+        fulfillment_status="FULFILLED",
+        cancelled_at="2026-08-30T10:00:00Z",
+        fulfillments=(rto,),
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
     stub = _StubFetch(_IN_TRANSIT)
@@ -979,20 +1072,29 @@ async def test_stored_only_render_not_counted_against_fetch_cap(
     # one: the cap must bound only real fetches, so the one live fulfillment is NOT crowded out.
     delivered = tuple(
         Fulfillment(
-            gid=f"gid://d/{i}", status="SUCCESS", tracking_company="Delhivery",
-            tracking_number=f"AWBd{i}", tracking_url=f"https://track/d{i}",
-            shipment_status="delivered", tracking_hub=f"Hub{i}",
+            gid=f"gid://d/{i}",
+            status="SUCCESS",
+            tracking_company="Delhivery",
+            tracking_number=f"AWBd{i}",
+            tracking_url=f"https://track/d{i}",
+            shipment_status="delivered",
+            tracking_hub=f"Hub{i}",
             tracking_last_scan="Delivered",
         )
         for i in range(5)
     )
     in_flight = Fulfillment(
-        gid="gid://live/1", status="SUCCESS", tracking_company="Delhivery",
-        tracking_number="AWBlive", tracking_url="https://track/live",
+        gid="gid://live/1",
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number="AWBlive",
+        tracking_url="https://track/live",
     )
     provider = _CapturingProvider(text='{"reply": "On its way."}')
     order = _order(
-        "tavas1", "+919999999999", fulfillment_status="FULFILLED",
+        "tavas1",
+        "+919999999999",
+        fulfillment_status="FULFILLED",
         fulfillments=(*delivered, in_flight),
     )
     authorized = AuthorizedOrder(order=order, verified_phone="+919999999999")
@@ -1008,9 +1110,12 @@ async def test_stored_only_render_not_counted_against_fetch_cap(
 _RTO_DELIVERED = Ad2shipTracking(
     status="rto_delivered",  # raw ad2ship badge -- is_rto() True (startswith "rto")
     status_label="RTO Delivered",
-    current_city="Gujarat", current_hub="Surat_Hub",
-    last_scan="RTO Delivered", last_scan_remark="Returned to sender",
-    last_scan_at="2026-08-31 12:00", expected_date=None,
+    current_city="Gujarat",
+    current_hub="Surat_Hub",
+    last_scan="RTO Delivered",
+    last_scan_remark="Returned to sender",
+    last_scan_at="2026-08-31 12:00",
+    expected_date=None,
 )
 
 
@@ -1060,7 +1165,8 @@ def test_amount_shown_when_enabled_for_a_pending_cod_order() -> None:
 
 def test_amount_for_a_paid_prepaid_order_has_no_pay_on_delivery_note() -> None:
     order = _authorized(
-        total=Money("1099.00", "INR"), financial_status="PAID",
+        total=Money("1099.00", "INR"),
+        financial_status="PAID",
         payment_gateway_names=("razorpay",),
     )
     text = _order_line(order, ("order_number", "status", "amount"))
@@ -1088,6 +1194,7 @@ def test_amount_line_omitted_when_the_order_has_no_total() -> None:
 
 
 def test_non_inr_total_uses_the_currency_code() -> None:
-    order = _authorized(total=Money("12.50", "USD"), financial_status="PAID",
-                        payment_gateway_names=("stripe",))
+    order = _authorized(
+        total=Money("12.50", "USD"), financial_status="PAID", payment_gateway_names=("stripe",)
+    )
     assert "Order total: 12.50 USD" in _order_line(order, ("status", "amount"))

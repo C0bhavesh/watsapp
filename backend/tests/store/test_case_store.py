@@ -58,7 +58,7 @@ async def _postgres_harness() -> AsyncIterator[Harness]:
     # re-running is safe.
     sql = _SCHEMA.read_text()
     async with pool.acquire() as conn:
-        await conn.execute(sql[sql.index("-- Support cases"):])
+        await conn.execute(sql[sql.index("-- Support cases") :])
     conversations = PostgresConversationStore(pool)
     phones: list[str] = []
 
@@ -68,14 +68,11 @@ async def _postgres_harness() -> AsyncIterator[Harness]:
 
     async def fetch(case_id: int) -> SupportCase:
         async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT * FROM support_cases WHERE id = $1", case_id
-            )
+            row = await conn.fetchrow("SELECT * FROM support_cases WHERE id = $1", case_id)
         assert row is not None
         return SupportCase(**{key: row[key] for key in row.keys()})
 
-    h = Harness(PostgresCaseStore(pool), new_conversation, fetch, _unique_phone(),
-                _unique_phone())
+    h = Harness(PostgresCaseStore(pool), new_conversation, fetch, _unique_phone(), _unique_phone())
     try:
         yield h
     finally:
@@ -84,7 +81,8 @@ async def _postgres_harness() -> AsyncIterator[Harness]:
                 await conn.execute("DELETE FROM support_cases WHERE phone_e164 = $1", phone)
                 await conn.execute(
                     "DELETE FROM messages WHERE conversation_id IN "
-                    "(SELECT id FROM conversations WHERE user_id = $1)", phone,
+                    "(SELECT id FROM conversations WHERE user_id = $1)",
+                    phone,
                 )
                 await conn.execute("DELETE FROM conversations WHERE user_id = $1", phone)
         await pool.close()
@@ -235,9 +233,9 @@ async def test_resolve_closes_the_case_and_allows_a_new_one(h: Harness) -> None:
     conv = await h.new_conversation(h.phone)
     other = await h.new_conversation(h.other_phone)
     case, _ = await h.store.open_case(conv, h.phone, "courier", "normal", T0)
-    assert await h.store.resolve_open_for_conversation(
-        conv, T0 + timedelta(hours=2), "admin"
-    ) is True
+    assert (
+        await h.store.resolve_open_for_conversation(conv, T0 + timedelta(hours=2), "admin") is True
+    )
     assert await h.store.get_open(conv) is None
     assert await h.store.claim_notification(case.id, "4h", T0) is False  # resolved: no claims
     _, created = await h.store.open_case(conv, h.phone, "refund", "normal", T0 + timedelta(days=1))
@@ -282,7 +280,8 @@ async def test_list_open_excludes_resolved_and_delete_by_phone_removes_all(h: Ha
     await h.store.open_case(conv_b, h.other_phone, "refund", "normal", T0)
     await h.store.resolve(a.id, T0, "auto")
     open_for_pair = [
-        c.conversation_id for c in await h.store.list_open()
+        c.conversation_id
+        for c in await h.store.list_open()
         if c.conversation_id in (conv_a, conv_b)
     ]
     assert open_for_pair == [conv_b]
@@ -349,11 +348,23 @@ class _FakePool:
 
 def _case_row() -> _Row:
     return _Row(
-        id=1, conversation_id=7, phone_e164="+919000000000", category="courier",
-        urgency="normal", status="open", opened_at=T0, awaiting_human_since=T0,
-        last_customer_msg_at=T0, last_human_reply_at=None, last_ack_at=None,
-        alert_sent_at=None, reminder_1h_at=None, reminder_4h_at=None,
-        reminder_36h_at=None, resolved_at=None, resolved_by=None,
+        id=1,
+        conversation_id=7,
+        phone_e164="+919000000000",
+        category="courier",
+        urgency="normal",
+        status="open",
+        opened_at=T0,
+        awaiting_human_since=T0,
+        last_customer_msg_at=T0,
+        last_human_reply_at=None,
+        last_ack_at=None,
+        alert_sent_at=None,
+        reminder_1h_at=None,
+        reminder_4h_at=None,
+        reminder_36h_at=None,
+        resolved_at=None,
+        resolved_by=None,
     )
 
 

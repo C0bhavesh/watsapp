@@ -37,9 +37,7 @@ async def test_delivered_page_parses_as_customer_delivery() -> None:
     assert t.expected_date is None  # only a "Delivered Date" box present
 
 
-@pytest.mark.parametrize(
-    "fixture", sorted(FIX.glob("rto_delivered_*.html")), ids=lambda p: p.name
-)
+@pytest.mark.parametrize("fixture", sorted(FIX.glob("rto_delivered_*.html")), ids=lambda p: p.name)
 @pytest.mark.asyncio
 async def test_rto_page_parses_as_rto(fixture: pathlib.Path) -> None:
     html = fixture.read_text(encoding="utf-8")

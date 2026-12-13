@@ -73,9 +73,7 @@ async def test_handoff_opens_a_case_sends_the_fixed_ack_and_alerts_the_owner(
     assert case.alert_sent_at is not None
     assert await h.c.conversations.get_handoff_attempted_at(cid) is not None
     thread = await h.c.conversations.find_messages_by_user_id(PHONE, limit=10)
-    assert [(m.role, m.content) for m in thread][-1] == (
-        "assistant", copy_for("case_opened", "en")
-    )
+    assert [(m.role, m.content) for m in thread][-1] == ("assistant", copy_for("case_opened", "en"))
 
 
 async def test_threat_language_opens_an_urgent_case_even_if_the_llm_did_not_hand_off(

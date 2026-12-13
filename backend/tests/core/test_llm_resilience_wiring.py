@@ -26,8 +26,13 @@ class _Flaky:
         self.calls: list[str] = []
 
     async def complete(
-        self, model: str, messages: list[Message], api_key: str, timeout: float,
-        *, extra_params: dict[str, object] | None = None,
+        self,
+        model: str,
+        messages: list[Message],
+        api_key: str,
+        timeout: float,
+        *,
+        extra_params: dict[str, object] | None = None,
     ) -> CompletionResult:
         self.calls.append(model)
         if len(self.calls) <= self.fail_first or model in self.always_fail:

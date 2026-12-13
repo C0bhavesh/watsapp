@@ -131,9 +131,7 @@ def _order_context_line(order: AuthorizedOrder, now: datetime, size_change_enabl
     return line
 
 
-def _order_context(
-    orders: list[AuthorizedOrder], now: datetime, size_change_enabled: bool
-) -> str:
+def _order_context(orders: list[AuthorizedOrder], now: datetime, size_change_enabled: bool) -> str:
     if not orders:
         return "No order is linked to this WhatsApp number yet. Ask for their order number."
     return "\n".join(_order_context_line(o, now, size_change_enabled) for o in orders)
@@ -141,8 +139,7 @@ def _order_context(
 
 def _existing_request_line(request: ExchangeRequest) -> str:
     tracking = (
-        f", return tracking: {request.return_tracking_url}"
-        if request.return_tracking_url else ""
+        f", return tracking: {request.return_tracking_url}" if request.return_tracking_url else ""
     )
     return (
         f"- order {request.order_name}: exchange to size {request.requested_size}, "
@@ -195,7 +192,8 @@ def _validated_create_exchange(
     if not stripped_size or len(stripped_size) > _MAX_SIZE_LENGTH:
         logger.warning(
             "exchange create_exchange rejected for order %s: size blank or over %d chars",
-            order_gid, _MAX_SIZE_LENGTH,
+            order_gid,
+            _MAX_SIZE_LENGTH,
         )
         return None
     matching = next((o for o in orders if o.order.gid == order_gid), None)
@@ -204,7 +202,8 @@ def _validated_create_exchange(
         return None
     if not check_exchange_eligibility(matching.order, now).eligible:
         logger.warning(
-            "exchange create_exchange rejected for order %s: order not eligible", order_gid,
+            "exchange create_exchange rejected for order %s: order not eligible",
+            order_gid,
         )
         return None
     # Repeat-write guard: an eligible order stays eligible for the rest of its 48h window, so
@@ -291,7 +290,10 @@ async def run(context: AgentContext, exchanges: ExchangeStore) -> AgentReply:
     ]
     try:
         result = await context.provider.complete(
-            context.model, messages, context.api_key, context.timeout,
+            context.model,
+            messages,
+            context.api_key,
+            context.timeout,
             extra_params=context.extra_params,
         )
     except ProviderError:
@@ -313,7 +315,10 @@ async def run(context: AgentContext, exchanges: ExchangeStore) -> AgentReply:
             if facts is not None:
                 return AgentReply(text=reply_text, handoff=False, size_change=facts)
         validated = _validated_create_exchange(
-            data, context.orders, context.exchange_requests, now,
+            data,
+            context.orders,
+            context.exchange_requests,
+            now,
         )
         if validated is not None:
             order_gid, order_name, size = validated
@@ -325,7 +330,9 @@ async def run(context: AgentContext, exchanges: ExchangeStore) -> AgentReply:
                 # landed is unknown to them either way, same as any other silent-reject case
                 # above. Logged (not swallowed) so it is operator-discoverable.
                 logger.exception(
-                    "exchange request write failed for order %s (%s)", order_name, order_gid,
+                    "exchange request write failed for order %s (%s)",
+                    order_name,
+                    order_gid,
                 )
             else:
                 # The admin panel only surfaces an exchange request by joining onto a MIRRORED
@@ -336,7 +343,9 @@ async def run(context: AgentContext, exchanges: ExchangeStore) -> AgentReply:
                 # keeps it discoverable via log search regardless of mirror status (final-review
                 # fix wave, finding 4).
                 logger.info(
-                    "exchange request created for order %s (%s)", order_name, order_gid,
+                    "exchange request created for order %s (%s)",
+                    order_name,
+                    order_gid,
                 )
 
     return AgentReply(text=reply_text, handoff=handoff)

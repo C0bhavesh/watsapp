@@ -78,9 +78,7 @@ async def test_job_registered_and_runs_via_cron_endpoint() -> None:
 
     transport = httpx.ASGITransport(app=fastapi_app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/internal/jobs/retention_purge", headers={"X-Cron-Secret": CRON}
-        )
+        resp = await client.post("/internal/jobs/retention_purge", headers={"X-Cron-Secret": CRON})
     assert resp.status_code == 200
     # Default retention_days=0 -> disabled no-op (no policy invented until Q15 is answered).
     assert resp.json() == {"job": "retention_purge", "result": {"status": "disabled"}}

@@ -30,11 +30,7 @@ def _human_date(created_at: str | None) -> str | None:
 
 def _customer_tap_for(gid: str, actions: Sequence[OrderActionEntry]) -> OrderActionEntry | None:
     for entry in actions:
-        if (
-            entry.order_gid == gid
-            and entry.action == "cancel_requested"
-            and entry.result == "ok"
-        ):
+        if entry.order_gid == gid and entry.action == "cancel_requested" and entry.result == "ok":
             return entry
     return None
 

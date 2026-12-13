@@ -22,17 +22,30 @@ PHONE = "+919664290413"
 
 def _order(gid: str, cancelled: bool = False) -> Order:
     return Order(
-        gid=gid, name="tavas3733", email=None, phone=PHONE, shipping_phone=None,
-        billing_phone=None, financial_status="PENDING", fulfillment_status="FULFILLED",
-        cancelled_at="2026-12-09T00:00:00Z" if cancelled else None, tags=(),
-        payment_gateway_names=("Cash on Delivery (COD)",), total=None, customer_locale=None,
+        gid=gid,
+        name="tavas3733",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="FULFILLED",
+        cancelled_at="2026-12-09T00:00:00Z" if cancelled else None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=None,
+        customer_locale=None,
     )
 
 
 def _fulfillment(gid: str) -> Fulfillment:
     return Fulfillment(
-        gid=gid, status="success", tracking_company="Delhivery", tracking_number="AWB1",
-        tracking_url=None, created_at=datetime.now(UTC).isoformat(),
+        gid=gid,
+        status="success",
+        tracking_company="Delhivery",
+        tracking_number="AWB1",
+        tracking_url=None,
+        created_at=datetime.now(UTC).isoformat(),
     )
 
 

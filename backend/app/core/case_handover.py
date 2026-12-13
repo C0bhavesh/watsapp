@@ -24,8 +24,13 @@ logger = logging.getLogger("app.core.case_handover")
 
 
 async def hand_over_to_team(
-    c: Container, wa_cfg: WhatsAppConfig, controls: AdminControls, wa_id: str, language: str,
-    *, owner_alert_text: str | None = None,
+    c: Container,
+    wa_cfg: WhatsAppConfig,
+    controls: AdminControls,
+    wa_id: str,
+    language: str,
+    *,
+    owner_alert_text: str | None = None,
 ) -> bool:
     """Open (or re-use) a support case for the sender and page the owner for a NEW one.
 
@@ -61,9 +66,7 @@ async def _fallback(
 ) -> None:
     try:
         conversation_id = await open_conversation(c.conversations, phone)
-        await c.conversations.pause_until(
-            conversation_id, datetime.now(UTC) + HANDOFF_PAUSE_WINDOW
-        )
+        await c.conversations.pause_until(conversation_id, datetime.now(UTC) + HANDOFF_PAUSE_WINDOW)
     except Exception as exc:
         logger.warning("size-change hand-over: fallback pause failed type=%s", type(exc).__name__)
     await send_owner_text(c, wa_cfg, controls.owner_alert_number, fallback_alert_text(phone))

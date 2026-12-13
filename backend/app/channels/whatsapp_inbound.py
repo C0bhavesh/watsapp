@@ -165,9 +165,7 @@ def _parse_message(msg: Any) -> InboundEvent | None:
         text = text_obj.get("body") if isinstance(text_obj, dict) else None
         if not isinstance(text, str):
             return None
-        return InboundText(
-            message_id=message_id, wa_id=wa_id, text=text, timestamp=timestamp_str
-        )
+        return InboundText(message_id=message_id, wa_id=wa_id, text=text, timestamp=timestamp_str)
 
     if msg_type == "button":
         button = msg.get("button")

@@ -87,11 +87,14 @@ async def _hand_over(
         try:
             await _page_owner(c, cfg, controls.owner_alert_number, case, handed, now)
         except Exception as exc:  # noqa: BLE001 - an alert failure must not skip the customer ack
-            logger.warning("stalled intake owner page failed: case=%s type=%s", case.id,
-                           type(exc).__name__)
-    if cfg is not None and send_decision(
-        controls.send_mode, controls.allowlist_phones, intake.phone_e164
-    ) == "send":
+            logger.warning(
+                "stalled intake owner page failed: case=%s type=%s", case.id, type(exc).__name__
+            )
+    if (
+        cfg is not None
+        and send_decision(controls.send_mode, controls.allowlist_phones, intake.phone_e164)
+        == "send"
+    ):
         acked = await _tell_customer(
             c, cfg, intake, copy_for("case_opened", controls.default_language)
         )
@@ -99,8 +102,9 @@ async def _hand_over(
             try:
                 await c.cases.mark_acked(case.id, now)
             except Exception as exc:  # noqa: BLE001 - a missed ack stamp must not undo an open case
-                logger.warning("stalled intake case not acked: case=%s type=%s", case.id,
-                               type(exc).__name__)
+                logger.warning(
+                    "stalled intake case not acked: case=%s type=%s", case.id, type(exc).__name__
+                )
     return True
 
 
@@ -108,8 +112,9 @@ async def _link(c: Container, intake_id: int, case_id: int) -> None:
     try:
         await c.intakes.link_case(intake_id, case_id)
     except Exception as exc:  # noqa: BLE001 - a link failure must not undo an opened/handed case
-        logger.warning("stalled intake not linked: intake=%s type=%s", intake_id,
-                       type(exc).__name__)
+        logger.warning(
+            "stalled intake not linked: intake=%s type=%s", intake_id, type(exc).__name__
+        )
 
 
 async def _tell_customer(
@@ -122,12 +127,14 @@ async def _tell_customer(
         result = await send_text(c.http, cfg, intake.phone_e164, text)
     except Exception as exc:  # noqa: BLE001 - a persist/send failure here must never escape and
         # strand the already handed-over, case-opened, owner-paged intake.
-        logger.warning("stalled intake ack not sent: intake=%s type=%s", intake.id,
-                       type(exc).__name__)
+        logger.warning(
+            "stalled intake ack not sent: intake=%s type=%s", intake.id, type(exc).__name__
+        )
         return False
     if not result.ok:
-        logger.warning("stalled intake ack failed: intake=%s status=%s", intake.id,
-                       result.status_code)
+        logger.warning(
+            "stalled intake ack failed: intake=%s status=%s", intake.id, result.status_code
+        )
         return False
     if result.wamid:
         try:
@@ -138,8 +145,12 @@ async def _tell_customer(
 
 
 async def _page_owner(
-    c: Container, cfg: WhatsAppConfig, owner: str, case: SupportCase,
-    intake: ComplaintIntake, now: datetime,
+    c: Container,
+    cfg: WhatsAppConfig,
+    owner: str,
+    case: SupportCase,
+    intake: ComplaintIntake,
+    now: datetime,
 ) -> None:
     if not await c.cases.claim_notification(case.id, "alert", now):
         return

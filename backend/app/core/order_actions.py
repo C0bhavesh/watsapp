@@ -61,6 +61,7 @@ _MUTATION_AUDIT_ACTION: dict[str, str] = {
     "size_confirm": SIZE_CHANGE_ACTION,
 }
 
+
 def _shopify_error_detail(exc: ShopifyError) -> str | None:
     """A secret-free audit detail: a GraphQL error's structured messages/codes, else None.
 
@@ -105,7 +106,7 @@ def _parse_payload(payload: str) -> tuple[str, str] | None:
         ("order:cancel:", "cancel"),
     ):
         if payload.startswith(prefix):
-            gid = payload[len(prefix):]
+            gid = payload[len(prefix) :]
             return (action, gid) if gid.startswith("gid://") else None
     return None
 
@@ -189,7 +190,11 @@ async def dispatch_button(c: Container, event: Event) -> None:
         audit_action = _MUTATION_AUDIT_ACTION.get(action)
         if audit_action is not None:
             await c.ingest.record_order_action(
-                gid, audit_action, event.wa_id, event.message_id, "error",
+                gid,
+                audit_action,
+                event.wa_id,
+                event.message_id,
+                "error",
                 _shopify_error_detail(exc),
             )
         await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
@@ -199,8 +204,13 @@ async def dispatch_button(c: Container, event: Event) -> None:
 
 
 async def _handle_confirm(
-    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder,
-    controls: AdminControls, lang: str, gid: str,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    lang: str,
+    gid: str,
 ) -> None:
     order = auth.order
     if order.is_cancelled():
@@ -220,7 +230,12 @@ async def _handle_confirm(
 
 
 async def _handle_cancel_request(
-    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder, lang: str, gid: str,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    lang: str,
+    gid: str,
 ) -> None:
     order = auth.order
     if order.is_cancelled():
@@ -238,7 +253,10 @@ async def _handle_cancel_request(
         return
     # Two-phase: the first tap ONLY asks. No mutation until the confirm tap.
     await _safe_send_buttons(
-        c, cfg, event.wa_id, copy_for("cancel_are_you_sure", lang),
+        c,
+        cfg,
+        event.wa_id,
+        copy_for("cancel_are_you_sure", lang),
         [
             (f"order:cancel:confirm:{gid}", copy_for("cancel_yes_title", lang)),
             (f"order:cancel:abort:{gid}", copy_for("cancel_no_title", lang)),
@@ -247,8 +265,13 @@ async def _handle_cancel_request(
 
 
 async def _handle_cancel_confirm(
-    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder,
-    controls: AdminControls, lang: str, gid: str,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    lang: str,
+    gid: str,
 ) -> None:
     order = auth.order
     if order.is_cancelled():
@@ -298,8 +321,13 @@ async def _handle_cancel_confirm(
 
 
 async def _handle_size_confirm(
-    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder,
-    controls: AdminControls, lang: str, gid: str,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    lang: str,
+    gid: str,
 ) -> None:
     """Apply a confirmed pre-dispatch size change, re-checking everything against the fresh live
     order. The only mutation point. Any failed re-check opens a case and says it could not be done
@@ -339,7 +367,14 @@ async def _handle_size_confirm(
     except ShopifyError as exc:
         logger.warning("size-change tap: variants read failed type=%s", type(exc).__name__)
         await _size_change_case(
-            c, cfg, event, controls, gid, lang, "read_failed", None,
+            c,
+            cfg,
+            event,
+            controls,
+            gid,
+            lang,
+            "read_failed",
+            None,
             detail=_shopify_error_detail(exc),
         )
         return
@@ -403,13 +438,20 @@ async def _handle_size_confirm(
         return
     try:
         await c.shopify.edit_order_variant(
-            auth, old_variant_gid=line.variant_gid, new_variant_gid=decision.target.gid,
-            quantity=line.live_quantity, expected_total=order.total,
+            auth,
+            old_variant_gid=line.variant_gid,
+            new_variant_gid=decision.target.gid,
+            quantity=line.live_quantity,
+            expected_total=order.total,
         )
     except SizeEditError as exc:
         logger.warning("size-change tap: edit refused reason=%s", exc.reason)
         await c.ingest.record_order_action(
-            gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "error",
+            gid,
+            SIZE_CHANGE_ACTION,
+            event.wa_id,
+            event.message_id,
+            "error",
             json.dumps({"reason": exc.reason}),
         )
         await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
@@ -425,7 +467,11 @@ async def _handle_size_confirm(
             "size-change tap: edit failed type=%s transport=%s", type(exc).__name__, transport
         )
         await c.ingest.record_order_action(
-            gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "error",
+            gid,
+            SIZE_CHANGE_ACTION,
+            event.wa_id,
+            event.message_id,
+            "error",
             _shopify_error_detail(exc),
         )
         owner_text = size_change_unknown_outcome_alert_text(order.name) if transport else None
@@ -445,7 +491,9 @@ async def _handle_size_confirm(
     await _record_size_change_committed(c, auth, event, gid)
     new_size = size_of_variant(decision.target) or requested_size or ""
     await _safe_send_text(
-        c, cfg, event.wa_id,
+        c,
+        cfg,
+        event.wa_id,
         copy_for("size_change_done", lang).format(
             order=order.name, product=line.title, new=new_size
         ),
@@ -468,7 +516,11 @@ async def _record_size_change_committed(
 
 
 async def _handle_size_keep(
-    c: Container, cfg: WhatsAppConfig, event: Event, auth: AuthorizedOrder, lang: str,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    lang: str,
 ) -> None:
     """A Keep tap: no mutation. If the order already carries the size-changed tag (the swap was
     already applied, e.g. a Confirm landed first), say so rather than the misleading 'your order
@@ -480,12 +532,24 @@ async def _handle_size_keep(
 
 
 async def _size_change_case(
-    c: Container, cfg: WhatsAppConfig, event: Event, controls: AdminControls, gid: str, lang: str,
-    reason: str, size: str | None, *, detail: str | None = None,
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    controls: AdminControls,
+    gid: str,
+    lang: str,
+    reason: str,
+    size: str | None,
+    *,
+    detail: str | None = None,
 ) -> None:
     """Record the failed size change, hand the customer to the team, and send the safe reply."""
     await c.ingest.record_order_action(
-        gid, SIZE_CHANGE_ACTION, event.wa_id, event.message_id, "error",
+        gid,
+        SIZE_CHANGE_ACTION,
+        event.wa_id,
+        event.message_id,
+        "error",
         detail if detail is not None else json.dumps({"reason": reason}),
     )
     await hand_over_to_team(c, cfg, controls, event.wa_id, lang)

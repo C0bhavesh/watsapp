@@ -45,9 +45,17 @@ def test_order_number_from_name_ignores_unicode_digits() -> None:
 
 def _customer(gid: str = "gid://shopify/Customer/1", **overrides: object) -> Customer:
     base = dict(
-        gid=gid, first_name="Suman", last_name="Bayala", email="c@example.com",
-        phone="+919999999999", address_line1="12 MG Road", address_line2=None,
-        city="Bengaluru", state="Karnataka", postal_code="560001", country="India",
+        gid=gid,
+        first_name="Suman",
+        last_name="Bayala",
+        email="c@example.com",
+        phone="+919999999999",
+        address_line1="12 MG Road",
+        address_line2=None,
+        city="Bengaluru",
+        state="Karnataka",
+        postal_code="560001",
+        country="India",
     )
     base.update(overrides)
     return Customer(**base)  # type: ignore[arg-type]
@@ -55,14 +63,26 @@ def _customer(gid: str = "gid://shopify/Customer/1", **overrides: object) -> Cus
 
 def _order(gid: str = "gid://shopify/Order/1", **overrides: object) -> Order:
     base = dict(
-        gid=gid, name="tavas3733", email="c@example.com", phone=None,
-        shipping_phone="+919999999999", billing_phone=None, financial_status="PENDING",
-        fulfillment_status="UNFULFILLED", cancelled_at=None, tags=("COD",),
+        gid=gid,
+        name="tavas3733",
+        email="c@example.com",
+        phone=None,
+        shipping_phone="+919999999999",
+        billing_phone=None,
+        financial_status="PENDING",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=("COD",),
         payment_gateway_names=("Cash on Delivery (COD)",),
-        total=Money("949.00", "INR"), customer_locale="en",
+        total=Money("949.00", "INR"),
+        customer_locale="en",
         line_items=(
-            LineItem(title="Blue Kurti", quantity=1, variant_title="Blue / M",
-                      price=Money("999.00", "INR")),
+            LineItem(
+                title="Blue Kurti",
+                quantity=1,
+                variant_title="Blue / M",
+                price=Money("999.00", "INR"),
+            ),
         ),
         customer=_customer(),
     )
@@ -72,8 +92,11 @@ def _order(gid: str = "gid://shopify/Order/1", **overrides: object) -> Order:
 
 def _fulfillment(gid: str = "gid://shopify/Fulfillment/1", **overrides: object) -> Fulfillment:
     base = dict(
-        gid=gid, status="success", tracking_company="Delhivery",
-        tracking_number="AWB123", tracking_url="https://track/AWB123",
+        gid=gid,
+        status="success",
+        tracking_company="Delhivery",
+        tracking_number="AWB123",
+        tracking_url="https://track/AWB123",
         created_at="2026-08-14T00:00:00+00:00",
     )
     base.update(overrides)
@@ -257,7 +280,9 @@ async def test_upsert_order_mirror_normalizes_phones_on_write() -> None:
     store = InMemoryIngestStore()
     await store.upsert_order_mirror(
         _order(
-            phone="+91 96642 90413", shipping_phone="09664290413", billing_phone=None,
+            phone="+91 96642 90413",
+            shipping_phone="09664290413",
+            billing_phone=None,
             customer=_customer(phone="9664290413"),
         )
     )
@@ -277,9 +302,9 @@ async def test_upsert_order_mirror_keeps_an_unparseable_phone_verbatim_in_memory
 async def test_upsert_order_mirror_replaces_items_not_appends() -> None:
     store = InMemoryIngestStore()
     await store.upsert_order_mirror(_order())
-    updated = _order(line_items=(
-        LineItem(title="New Item", quantity=2, variant_title=None, price=None),
-    ))
+    updated = _order(
+        line_items=(LineItem(title="New Item", quantity=2, variant_title=None, price=None),)
+    )
     await store.upsert_order_mirror(updated)
     items = store.order_items["gid://shopify/Order/1"]  # type: ignore[attr-defined]
     assert len(items) == 1
@@ -412,19 +437,19 @@ async def test_pg_mirror_normalizes_phones_at_the_write_choke_point() -> None:
     conn = _RecordingConn()
     await _pg(conn).upsert_order_mirror(
         _order(
-            phone="+91 96642 90413", shipping_phone="09664290413", billing_phone=None,
+            phone="+91 96642 90413",
+            shipping_phone="09664290413",
+            billing_phone=None,
             customer=_customer(phone="9664290413"),
         )
     )
 
     orders_sql = [args for sql, args in conn.executed if sql.startswith("INSERT INTO orders")]
-    assert orders_sql[0][5] == "+919664290413"       # $6  phone
-    assert orders_sql[0][6] == "+919664290413"       # $7  shipping_phone
-    assert orders_sql[0][7] is None                  # $8  billing_phone stays None
-    customers_sql = [
-        args for sql, args in conn.executed if sql.startswith("INSERT INTO customers")
-    ]
-    assert customers_sql[0][4] == "+919664290413"    # $5  customer phone
+    assert orders_sql[0][5] == "+919664290413"  # $6  phone
+    assert orders_sql[0][6] == "+919664290413"  # $7  shipping_phone
+    assert orders_sql[0][7] is None  # $8  billing_phone stays None
+    customers_sql = [args for sql, args in conn.executed if sql.startswith("INSERT INTO customers")]
+    assert customers_sql[0][4] == "+919664290413"  # $5  customer phone
 
 
 async def test_pg_mirror_keeps_an_unparseable_phone_verbatim() -> None:
@@ -465,9 +490,7 @@ async def test_pg_line_items_are_capped_and_inserted_in_one_batch() -> None:
 
 async def test_pg_mirror_upsert_writes_created_at() -> None:
     conn = _RecordingConn()
-    await _pg(conn).upsert_order_mirror(
-        _order(created_at="2026-07-28T03:14:46-04:00")
-    )
+    await _pg(conn).upsert_order_mirror(_order(created_at="2026-07-28T03:14:46-04:00"))
     orders_sql = [
         (sql, args) for sql, args in conn.executed if sql.startswith("INSERT INTO orders")
     ]
@@ -532,12 +555,18 @@ async def test_find_mirrored_orders_by_phone_matches_buyer_or_shipping_phone() -
     store = InMemoryIngestStore()
     phone = "+919876500000"
     await store.upsert_order_mirror(
-        _order(gid="gid://buyer", phone=phone, shipping_phone=None, billing_phone=None,
-               customer=None)
+        _order(
+            gid="gid://buyer", phone=phone, shipping_phone=None, billing_phone=None, customer=None
+        )
     )
     await store.upsert_order_mirror(
-        _order(gid="gid://ship-only", phone=None, shipping_phone=phone, billing_phone=None,
-               customer=None)
+        _order(
+            gid="gid://ship-only",
+            phone=None,
+            shipping_phone=phone,
+            billing_phone=None,
+            customer=None,
+        )
     )
     results = await store.find_mirrored_orders_by_phone(phone)
     assert {o.gid for o in results} == {"gid://buyer", "gid://ship-only"}
@@ -549,8 +578,13 @@ async def test_find_mirrored_orders_by_phone_ignores_a_billing_only_match() -> N
     store = InMemoryIngestStore()
     phone = "+919876500000"
     await store.upsert_order_mirror(
-        _order(gid="gid://bill-only", phone=None, shipping_phone=None, billing_phone=phone,
-               customer=None)
+        _order(
+            gid="gid://bill-only",
+            phone=None,
+            shipping_phone=None,
+            billing_phone=phone,
+            customer=None,
+        )
     )
     assert await store.find_mirrored_orders_by_phone(phone) == []
 
@@ -570,8 +604,12 @@ async def test_find_mirrored_orders_by_phone_caps_at_ten() -> None:
     for i in range(15):
         await store.upsert_order_mirror(
             _order(
-                gid=f"gid://{i}", name=f"tavas{i}", phone=phone,
-                shipping_phone=None, billing_phone=None, customer=None,
+                gid=f"gid://{i}",
+                name=f"tavas{i}",
+                phone=phone,
+                shipping_phone=None,
+                billing_phone=None,
+                customer=None,
             )
         )
     results = await store.find_mirrored_orders_by_phone(phone)
@@ -581,11 +619,22 @@ async def test_find_mirrored_orders_by_phone_caps_at_ten() -> None:
 def _fake_order_row(gid: str, name: str = "tavas1") -> dict[str, object]:
     """A minimal `orders LEFT JOIN customers` row (customer absent) for `_order_from_row`."""
     return {
-        "gid": gid, "name": name, "email": None, "phone": None,
-        "shipping_phone": None, "billing_phone": None, "financial_status": None,
-        "fulfillment_status": None, "cancelled_at": None, "tags": None,
-        "payment_gateway_names": None, "total_amount": None, "total_currency": None,
-        "customer_locale": None, "updated_at": None, "order_created_at": None,
+        "gid": gid,
+        "name": name,
+        "email": None,
+        "phone": None,
+        "shipping_phone": None,
+        "billing_phone": None,
+        "financial_status": None,
+        "fulfillment_status": None,
+        "cancelled_at": None,
+        "tags": None,
+        "payment_gateway_names": None,
+        "total_amount": None,
+        "total_currency": None,
+        "customer_locale": None,
+        "updated_at": None,
+        "order_created_at": None,
         "c_gid": None,
     }
 
@@ -636,19 +685,43 @@ async def test_find_mirrored_orders_by_phone_pg_batch_fetches_items_without_n_pl
     # fulfillments via `= ANY($1)` -- not one round-trip per order (the N+1 the review flagged).
     order_rows = [_fake_order_row("gid://a"), _fake_order_row("gid://b")]
     item_rows = [
-        {"order_gid": "gid://a", "title": "A-item", "sku": None, "quantity": 1,
-         "variant_title": None, "price_amount": None, "price_currency": None},
-        {"order_gid": "gid://b", "title": "B-item", "sku": None, "quantity": 2,
-         "variant_title": None, "price_amount": "10.00", "price_currency": "INR"},
+        {
+            "order_gid": "gid://a",
+            "title": "A-item",
+            "sku": None,
+            "quantity": 1,
+            "variant_title": None,
+            "price_amount": None,
+            "price_currency": None,
+        },
+        {
+            "order_gid": "gid://b",
+            "title": "B-item",
+            "sku": None,
+            "quantity": 2,
+            "variant_title": None,
+            "price_amount": "10.00",
+            "price_currency": "INR",
+        },
     ]
     fulfillment_rows = [
-        {"order_gid": "gid://a", "gid": "gid://f/a", "status": "success",
-         "tracking_company": "Delhivery", "tracking_number": "AWB-A",
-         "tracking_url": "https://track/AWB-A", "created_at": None,
-         "shopify_updated_at": datetime(2026, 8, 14, 3, 20, tzinfo=UTC),
-         "delivered_at": datetime(2026, 8, 15, 11, 30, tzinfo=UTC),
-         "shipment_status": None, "tracking_checked_at": None, "tracking_city": None,
-         "tracking_hub": None, "tracking_last_scan": None, "tracking_expected_date": None},
+        {
+            "order_gid": "gid://a",
+            "gid": "gid://f/a",
+            "status": "success",
+            "tracking_company": "Delhivery",
+            "tracking_number": "AWB-A",
+            "tracking_url": "https://track/AWB-A",
+            "created_at": None,
+            "shopify_updated_at": datetime(2026, 8, 14, 3, 20, tzinfo=UTC),
+            "delivered_at": datetime(2026, 8, 15, 11, 30, tzinfo=UTC),
+            "shipment_status": None,
+            "tracking_checked_at": None,
+            "tracking_city": None,
+            "tracking_hub": None,
+            "tracking_last_scan": None,
+            "tracking_expected_date": None,
+        },
     ]
     conn = _FakeReadConn(order_rows, item_rows, fulfillment_rows)
     store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
@@ -754,8 +827,7 @@ async def test_upsert_order_mirror_pg_persists_carried_fulfillments() -> None:
     await _pg(conn).upsert_order_mirror(order)
 
     fulfillment_inserts = [
-        (sql, args) for sql, args in conn.executed
-        if sql.startswith("INSERT INTO fulfillments")
+        (sql, args) for sql, args in conn.executed if sql.startswith("INSERT INTO fulfillments")
     ]
     assert len(fulfillment_inserts) == 1
     assert "AWB-BF" in fulfillment_inserts[0][1]
@@ -835,21 +907,15 @@ async def test_upsert_order_mirror_pg_dedupes_customer_and_order_and_items(
         _order(
             gid=gid,
             customer=_customer(gid=customer_gid, city="Mumbai"),
-            line_items=(
-                LineItem(title="New Item", quantity=2, variant_title=None, price=None),
-            ),
+            line_items=(LineItem(title="New Item", quantity=2, variant_title=None, price=None),),
         )
     )
     async with pool.acquire() as conn:
         customer_count = await conn.fetchval(
             "SELECT count(*) FROM customers WHERE gid = $1", customer_gid
         )
-        order_count = await conn.fetchval(
-            "SELECT count(*) FROM orders WHERE gid = $1", gid
-        )
-        items = await conn.fetch(
-            "SELECT title FROM order_items WHERE order_gid = $1", gid
-        )
+        order_count = await conn.fetchval("SELECT count(*) FROM orders WHERE gid = $1", gid)
+        items = await conn.fetch("SELECT title FROM order_items WHERE order_gid = $1", gid)
     assert customer_count == 1
     assert order_count == 1
     assert [str(r["title"]) for r in items] == ["New Item"]
@@ -902,13 +968,15 @@ async def test_upsert_order_mirror_pg_older_delivery_does_not_revert_the_address
     unchanged = "2026-01-01T00:00:00+00:00"
     await store.upsert_order_mirror(
         _order(
-            gid=gid, updated_at="2026-08-11T12:00:00+00:00",
+            gid=gid,
+            updated_at="2026-08-11T12:00:00+00:00",
             customer=_customer(gid=customer_gid, city="Pune", updated_at=unchanged),
         )
     )
     await store.upsert_order_mirror(
         _order(
-            gid=gid, updated_at="2026-08-11T09:00:00+00:00",
+            gid=gid,
+            updated_at="2026-08-11T09:00:00+00:00",
             customer=_customer(gid=customer_gid, city="Mumbai", updated_at=unchanged),
         )
     )
@@ -1048,8 +1116,11 @@ async def test_find_mirrored_orders_by_phone_pg_caps_at_ten_most_recent(pool: La
     for i in range(12):
         await store.upsert_order_mirror(
             _order(
-                gid=f"gid://shopify/Order/{uuid.uuid4()}", phone=phone,
-                shipping_phone=None, billing_phone=None, customer=None,
+                gid=f"gid://shopify/Order/{uuid.uuid4()}",
+                phone=phone,
+                shipping_phone=None,
+                billing_phone=None,
+                customer=None,
                 updated_at=f"2026-08-{i + 1:02d}T00:00:00+00:00",
             )
         )

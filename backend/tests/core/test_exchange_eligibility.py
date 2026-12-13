@@ -9,17 +9,31 @@ def _order(
     fulfillments: tuple[Fulfillment, ...] = (),
 ) -> Order:
     return Order(
-        gid="gid://o/1", name="tavas1", email=None, phone=None, shipping_phone=None,
-        billing_phone=None, financial_status=None, fulfillment_status=None,
-        cancelled_at=cancelled_at, tags=(), payment_gateway_names=(), total=None,
-        customer_locale=None, fulfillments=fulfillments,
+        gid="gid://o/1",
+        name="tavas1",
+        email=None,
+        phone=None,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=None,
+        cancelled_at=cancelled_at,
+        tags=(),
+        payment_gateway_names=(),
+        total=None,
+        customer_locale=None,
+        fulfillments=fulfillments,
     )
 
 
 def _delivered(at: str) -> Fulfillment:
     return Fulfillment(
-        gid="gid://f/1", status="SUCCESS", tracking_company="Delhivery",
-        tracking_number="AWB1", tracking_url="https://track/AWB1", delivered_at=at,
+        gid="gid://f/1",
+        status="SUCCESS",
+        tracking_company="Delhivery",
+        tracking_number="AWB1",
+        tracking_url="https://track/AWB1",
+        delivered_at=at,
     )
 
 

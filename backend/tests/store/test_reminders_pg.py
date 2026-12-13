@@ -24,16 +24,24 @@ async def pool():
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
     return MappingUpsert(
-        order_gid=gid, order_name="tavas1", order_number_int=1, phone_e164=phone,
-        customer_name="A", email="a@b.c", language="hi",
-        financial_status_at_create="PENDING", is_cod=True,
+        order_gid=gid,
+        order_name="tavas1",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email="a@b.c",
+        language="hi",
+        financial_status_at_create="PENDING",
+        is_cod=True,
     )
 
 
 async def _seed(store: PostgresIngestStore, gid: str, phone: str, payload: dict[str, str]) -> None:
     draft = OutboundDraft(
-        dedupe_key=f"order_created:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json=json.dumps(payload),
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json=json.dumps(payload),
     )
     await store.ingest_order_created(
         f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft
@@ -69,9 +77,9 @@ async def test_find_stale_template_sent_age_and_status_filter(pool: LazyPool) ->
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     payload = {"template": "order_confirmation_cod", "language": "hi"}
-    in_window = f"gid://shopify/Order/{uuid.uuid4()}"     # ~2h past template_sent -> stale
-    recent_ts = f"gid://shopify/Order/{uuid.uuid4()}"     # just sent -> too recent, not stale
-    too_old = f"gid://shopify/Order/{uuid.uuid4()}"       # 30h past -> ceiling excludes
+    in_window = f"gid://shopify/Order/{uuid.uuid4()}"  # ~2h past template_sent -> stale
+    recent_ts = f"gid://shopify/Order/{uuid.uuid4()}"  # just sent -> too recent, not stale
+    too_old = f"gid://shopify/Order/{uuid.uuid4()}"  # 30h past -> ceiling excludes
     old_confirmed = f"gid://shopify/Order/{uuid.uuid4()}"  # old but tapped -> excluded
     for gid in (in_window, recent_ts, too_old, old_confirmed):
         await _seed(store, gid, phone, payload)
@@ -153,8 +161,10 @@ async def test_enqueue_outbound_on_conflict_do_nothing(pool: LazyPool) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     reminder = OutboundDraft(
-        dedupe_key=f"order_reminder:{gid}", kind="order_confirmation",
-        phone_e164=phone, payload_json="{}",
+        dedupe_key=f"order_reminder:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json="{}",
     )
     first_id = await store.enqueue_outbound(reminder)
     assert isinstance(first_id, int)

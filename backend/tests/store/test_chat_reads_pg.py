@@ -3,6 +3,8 @@ without TEST_DATABASE_URL (confirmed UNSET in this environment; never point it a
 
 import os
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
@@ -15,21 +17,56 @@ from app.store.postgres import (
     PostgresExchangeStore,
     PostgresIngestStore,
 )
+from tests.pg_cleanup import cleanup_pg
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
-async def pool():
+async def pool() -> AsyncIterator[LazyPool]:
     p = LazyPool(DSN)
     yield p
     await p.close()
 
 
-async def test_find_messages_by_user_id_pg(pool: LazyPool) -> None:
+@dataclass
+class _Keys:
+    """Per-run keys a test created, deleted (scoped to exactly these) when the fixture tears down.
+
+    ``order_gids`` covers order_mappings / exchange_requests / order_actions / orders and the
+    derived ``order_created:<gid>`` outbound rows; pass any other outbound dedupe key via
+    ``dedupe_keys`` and the ingest webhook ids via ``webhook_ids``."""
+
+    user_ids: list[str] = field(default_factory=list)
+    order_gids: list[str] = field(default_factory=list)
+    customer_gids: list[str] = field(default_factory=list)
+    dedupe_keys: list[str] = field(default_factory=list)
+    webhook_ids: list[str] = field(default_factory=list)
+    inbound_phones: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def keys(pool: LazyPool) -> AsyncIterator[_Keys]:
+    k = _Keys()
+    try:
+        yield k
+    finally:
+        await cleanup_pg(
+            pool,
+            user_ids=k.user_ids,
+            order_gids=k.order_gids,
+            customer_gids=k.customer_gids,
+            dedupe_keys=k.dedupe_keys,
+            webhook_ids=k.webhook_ids,
+            inbound_phones=k.inbound_phones,
+        )
+
+
+async def test_find_messages_by_user_id_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"919664290413-{uuid.uuid4()}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     await store.append_message(conv_id, "user", "hi")
 
@@ -49,16 +86,19 @@ async def test_find_messages_by_user_id_unknown_pg(pool: LazyPool) -> None:
 # --- ConversationStore wamid + delivery-status tracking (Task 2) ---
 
 
-async def test_append_message_returns_id_pg(pool: LazyPool) -> None:
+async def test_append_message_returns_id_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
-    conv_id = await store.get_or_create(f"+91{uuid.uuid4().int % 10**10:010d}")
+    user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
+    conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "hello")
     assert isinstance(msg_id, int)
 
 
-async def test_set_wamid_then_apply_delivery_status_pg(pool: LazyPool) -> None:
+async def test_set_wamid_then_apply_delivery_status_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "your order shipped")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -77,9 +117,12 @@ async def test_apply_delivery_status_unknown_wamid_returns_not_found_pg(pool: La
     assert applied == "not_found"
 
 
-async def test_apply_delivery_status_respects_ordering_guard_pg(pool: LazyPool) -> None:
+async def test_apply_delivery_status_respects_ordering_guard_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "hi")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -95,9 +138,12 @@ async def test_apply_delivery_status_respects_ordering_guard_pg(pool: LazyPool) 
     assert messages[-1].delivery_status == "read"
 
 
-async def test_apply_message_delivery_status_duplicate_failed_pg(pool: LazyPool) -> None:
+async def test_apply_message_delivery_status_duplicate_failed_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "hi")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -113,9 +159,10 @@ async def test_apply_message_delivery_status_duplicate_failed_pg(pool: LazyPool)
 # --- ConversationStore message retry-info + retry-record (Task 3) ---
 
 
-async def test_get_message_retry_info_returns_current_state_pg(pool: LazyPool) -> None:
+async def test_get_message_retry_info_returns_current_state_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "your order shipped")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -138,9 +185,11 @@ async def test_get_message_retry_info_unknown_wamid_returns_none_pg(pool: LazyPo
 
 async def test_record_message_retry_with_new_wamid_resets_delivery_status_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "your order shipped")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -160,9 +209,11 @@ async def test_record_message_retry_with_new_wamid_resets_delivery_status_pg(
 
 async def test_record_message_retry_with_no_new_wamid_increments_count_only_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     msg_id = await store.append_message(conv_id, "assistant", "your order shipped")
     wamid = f"wamid.{uuid.uuid4()}"
@@ -178,9 +229,10 @@ async def test_record_message_retry_with_no_new_wamid_increments_count_only_pg(
     assert messages[-1].delivery_status == "failed"
 
 
-async def test_get_user_id_pg(pool: LazyPool) -> None:
+async def test_get_user_id_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
 
     assert await store.get_user_id(conv_id) == user_id
@@ -194,9 +246,10 @@ async def _last_active_pg(store: PostgresConversationStore, user_id: str) -> str
     return None
 
 
-async def test_get_or_create_no_bump_then_touch_pg(pool: LazyPool) -> None:
+async def test_get_or_create_no_bump_then_touch_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     await store.append_message(conv_id, "user", "hi")  # qualify for recent_conversations
     first = await _last_active_pg(store, user_id)
@@ -218,6 +271,7 @@ async def test_touch_missing_conversation_is_noop_pg(pool: LazyPool) -> None:
 
 async def test_recent_conversations_excludes_message_less_conversation_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     # The bug: a conversation row created via get_or_create for a customer who has only ever
     # received OUTBOUND messages (no inbound chat -> no rows in `messages`) picks up the column's
@@ -225,6 +279,7 @@ async def test_recent_conversations_excludes_message_less_conversation_pg(
     # recent activity, permanently outranking real recency from other sources.
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     await store.get_or_create(user_id)  # no append_message call -- mirrors the real bug
 
     assert await _last_active_pg(store, user_id) is None
@@ -232,10 +287,12 @@ async def test_recent_conversations_excludes_message_less_conversation_pg(
 
 async def test_recent_conversations_includes_conversation_with_messages_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     # Regression guard: the message-less filter must not over-exclude a genuine chat thread.
     store = PostgresConversationStore(pool)
     user_id = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     await store.append_message(conv_id, "user", "where is my order")
 
@@ -313,7 +370,7 @@ async def test_claim_size_edit_allows_one_started_row_per_order_pg(pool: LazyPoo
             )
 
 
-async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
+async def test_distinct_outbound_phones_recency_pg(pool: LazyPool, keys: _Keys) -> None:
     # Two phones enqueued oldest-first; the newer one must lead (MAX(created_at) DESC), and each
     # returned pair carries a real ISO recency stamp -- not the identifier-string ordering.
     store = PostgresIngestStore(pool)
@@ -321,6 +378,9 @@ async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
     newer = f"+91{uuid.uuid4().int % 10**10:010d}"
     for phone in (older, newer):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
+        webhook_id = f"wh-{uuid.uuid4()}"
+        keys.order_gids.append(gid)
+        keys.webhook_ids.append(webhook_id)
         mapping = MappingUpsert(
             order_gid=gid,
             order_name="tavaspg",
@@ -338,7 +398,7 @@ async def test_distinct_outbound_phones_recency_pg(pool: LazyPool) -> None:
             phone_e164=phone,
             payload_json="{}",
         )
-        await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
+        await store.ingest_order_created(webhook_id, "orders/create", mapping, draft)
 
     rows = await store.distinct_outbound_phones(limit=100)
     seen = [(p, ts) for p, ts in rows if p in (older, newer)]
@@ -371,8 +431,13 @@ async def test_distinct_order_action_wa_ids_recency_pg(pool: LazyPool) -> None:
             )
 
 
-async def _send_outbound_pg(store: PostgresIngestStore, phone: str, wamid: str) -> None:
+async def _send_outbound_pg(
+    store: PostgresIngestStore, phone: str, wamid: str, keys: _Keys
+) -> None:
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    webhook_id = f"wh-{uuid.uuid4()}"
+    keys.order_gids.append(gid)
+    keys.webhook_ids.append(webhook_id)
     mapping = MappingUpsert(
         order_gid=gid,
         order_name="tavaspg2",
@@ -390,16 +455,18 @@ async def _send_outbound_pg(store: PostgresIngestStore, phone: str, wamid: str) 
         phone_e164=phone,
         payload_json='{"template": "cod_confirmation"}',
     )
-    result = await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
+    result = await store.ingest_order_created(webhook_id, "orders/create", mapping, draft)
     assert result.outbound_id is not None
     await store.mark_outbound_sent(result.outbound_id, wamid)
 
 
-async def test_apply_outbound_delivery_status_updates_by_wamid_pg(pool: LazyPool) -> None:
+async def test_apply_outbound_delivery_status_updates_by_wamid_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
 
     applied = await store.apply_outbound_delivery_status(wamid, "delivered")
 
@@ -416,11 +483,13 @@ async def test_apply_outbound_delivery_status_unknown_wamid_returns_not_found_pg
     assert applied == "not_found"
 
 
-async def test_apply_outbound_delivery_status_respects_ordering_guard_pg(pool: LazyPool) -> None:
+async def test_apply_outbound_delivery_status_respects_ordering_guard_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
     await store.apply_outbound_delivery_status(wamid, "read")
 
     # found but not applied: the row IS in this table but the guard blocks the read->delivered
@@ -432,11 +501,13 @@ async def test_apply_outbound_delivery_status_respects_ordering_guard_pg(pool: L
     assert entries[-1].delivery_status == "read"
 
 
-async def test_apply_outbound_delivery_status_duplicate_failed_pg(pool: LazyPool) -> None:
+async def test_apply_outbound_delivery_status_duplicate_failed_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
 
     first = await store.apply_outbound_delivery_status(wamid, "failed")
     second = await store.apply_outbound_delivery_status(wamid, "failed")
@@ -448,11 +519,13 @@ async def test_apply_outbound_delivery_status_duplicate_failed_pg(pool: LazyPool
 # --- IngestStore outbound retry-info + retry-record (Task 2) ---
 
 
-async def test_get_outbound_retry_info_returns_current_state_pg(pool: LazyPool) -> None:
+async def test_get_outbound_retry_info_returns_current_state_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
 
     info = await store.get_outbound_retry_info(wamid)
 
@@ -470,11 +543,12 @@ async def test_get_outbound_retry_info_unknown_wamid_returns_none_pg(pool: LazyP
 
 async def test_record_outbound_retry_with_new_wamid_resets_delivery_status_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
     await store.apply_outbound_delivery_status(wamid, "failed")
     seeded = await store.get_outbound_retry_info(wamid)
     assert seeded is not None
@@ -492,11 +566,12 @@ async def test_record_outbound_retry_with_new_wamid_resets_delivery_status_pg(
 
 async def test_record_outbound_retry_with_no_new_wamid_increments_count_only_pg(
     pool: LazyPool,
+    keys: _Keys,
 ) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     wamid = f"wamid.{uuid.uuid4()}"
-    await _send_outbound_pg(store, phone, wamid)
+    await _send_outbound_pg(store, phone, wamid, keys)
     await store.apply_outbound_delivery_status(wamid, "failed")
     seeded = await store.get_outbound_retry_info(wamid)
     assert seeded is not None
@@ -510,9 +585,12 @@ async def test_record_outbound_retry_with_no_new_wamid_increments_count_only_pg(
     assert entries[-1].delivery_status == "failed"
 
 
-async def test_find_outbound_by_phone_pg(pool: LazyPool) -> None:
+async def test_find_outbound_by_phone_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    webhook_id = f"wh-{uuid.uuid4()}"
+    keys.order_gids.append(gid)
+    keys.webhook_ids.append(webhook_id)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     mapping = MappingUpsert(
         order_gid=gid,
@@ -531,7 +609,7 @@ async def test_find_outbound_by_phone_pg(pool: LazyPool) -> None:
         phone_e164=phone,
         payload_json='{"template": "cod_confirmation"}',
     )
-    await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
+    await store.ingest_order_created(webhook_id, "orders/create", mapping, draft)
 
     rows = await store.find_outbound_by_phone(phone, limit=10)
 
@@ -542,13 +620,18 @@ async def test_find_outbound_by_phone_pg(pool: LazyPool) -> None:
 # --- Keyset pagination (`before`) + server-side search (`phone_like` / search_order_phones) ---
 
 
-async def test_distinct_outbound_phones_before_and_phone_like_pg(pool: LazyPool) -> None:
+async def test_distinct_outbound_phones_before_and_phone_like_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     marker = uuid.uuid4().int % 10**6
     old = f"+9188{marker:06d}00"
     new = f"+9188{marker:06d}99"
     for phone in (old, new):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
+        webhook_id = f"wh-{uuid.uuid4()}"
+        keys.order_gids.append(gid)
+        keys.webhook_ids.append(webhook_id)
         mapping = MappingUpsert(
             order_gid=gid,
             order_name="tavaspg",
@@ -566,7 +649,7 @@ async def test_distinct_outbound_phones_before_and_phone_like_pg(pool: LazyPool)
             phone_e164=phone,
             payload_json="{}",
         )
-        await store.ingest_order_created(f"wh-{uuid.uuid4()}", "orders/create", mapping, draft)
+        await store.ingest_order_created(webhook_id, "orders/create", mapping, draft)
 
     # phone_like narrows to just this pair's shared substring.
     hits = await store.distinct_outbound_phones(limit=100, phone_like=f"88{marker:06d}")
@@ -582,10 +665,11 @@ async def test_distinct_outbound_phones_before_and_phone_like_pg(pool: LazyPool)
     assert newest not in [all_pairs[p] for p in returned]
 
 
-async def test_recent_conversations_phone_like_pg(pool: LazyPool) -> None:
+async def test_recent_conversations_phone_like_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     marker = uuid.uuid4().hex[:8]
     user_id = f"+9199{marker}"
+    keys.user_ids.append(user_id)
     conv_id = await store.get_or_create(user_id)
     await store.append_message(conv_id, "user", "hi")
 
@@ -594,9 +678,11 @@ async def test_recent_conversations_phone_like_pg(pool: LazyPool) -> None:
     assert user_id in [s.user_id for s in hits]
 
 
-async def test_search_order_phones_matches_name_pg(pool: LazyPool) -> None:
+async def test_search_order_phones_matches_name_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
+    keys.customer_gids.append(gid.replace("Order", "Customer"))
     order_name = f"tavas{uuid.uuid4().int % 10**7}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     order = order_from_webhook_payload(
@@ -627,9 +713,10 @@ async def test_search_order_phones_matches_name_pg(pool: LazyPool) -> None:
 # --- IngestStore.save_inbound_image / find_inbound_images_by_phone / get_inbound_image ---
 
 
-async def test_save_and_find_inbound_images_by_phone_pg(pool: LazyPool) -> None:
+async def test_save_and_find_inbound_images_by_phone_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.inbound_phones.append(phone)
     image_id = await store.save_inbound_image(phone, f"wamid.{uuid.uuid4()}", "image/jpeg", b"data")
 
     entries = await store.find_inbound_images_by_phone(phone)
@@ -639,9 +726,10 @@ async def test_save_and_find_inbound_images_by_phone_pg(pool: LazyPool) -> None:
     assert entries[0].mime_type == "image/jpeg"
 
 
-async def test_get_inbound_image_returns_bytes_pg(pool: LazyPool) -> None:
+async def test_get_inbound_image_returns_bytes_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.inbound_phones.append(phone)
     image_id = await store.save_inbound_image(
         phone, f"wamid.{uuid.uuid4()}", "image/png", b"\x89PNGfakepng"
     )
@@ -657,12 +745,16 @@ async def test_get_inbound_image_returns_bytes_pg(pool: LazyPool) -> None:
 # --- Batched thread-list enrichment + cheap activity signal (2026-08-29 egress work) ---
 
 
-async def test_find_mirrored_orders_by_phones_groups_and_caps_pg(pool: LazyPool) -> None:
+async def test_find_mirrored_orders_by_phones_groups_and_caps_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresIngestStore(pool)
     phone_a = f"+91{uuid.uuid4().int % 10**10:010d}"
     phone_b = f"+91{uuid.uuid4().int % 10**10:010d}"
     for phone, name in ((phone_a, "amita"), (phone_b, "other")):
         gid = f"gid://shopify/Order/{uuid.uuid4()}"
+        keys.order_gids.append(gid)
+        keys.customer_gids.append(gid.replace("Order", "Customer"))
         order = order_from_webhook_payload(
             {
                 "admin_graphql_api_id": gid,
@@ -696,10 +788,13 @@ async def test_find_mirrored_orders_by_phones_empty_pg(pool: LazyPool) -> None:
     assert await store.find_mirrored_orders_by_phones([]) == {}
 
 
-async def test_get_or_create_batch_returns_ids_without_bumping_pg(pool: LazyPool) -> None:
+async def test_get_or_create_batch_returns_ids_without_bumping_pg(
+    pool: LazyPool, keys: _Keys
+) -> None:
     store = PostgresConversationStore(pool)
     u1 = f"+91{uuid.uuid4().int % 10**10:010d}"
     u2 = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.extend([u1, u2])
     existing = await store.get_or_create(u1)
 
     batch = await store.get_or_create_batch([u1, u2])
@@ -708,9 +803,10 @@ async def test_get_or_create_batch_returns_ids_without_bumping_pg(pool: LazyPool
     assert isinstance(batch[u2], int)
 
 
-async def test_last_messages_by_user_ids_most_recent_pg(pool: LazyPool) -> None:
+async def test_last_messages_by_user_ids_most_recent_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     u = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(u)
     conv = await store.get_or_create(u)
     await store.append_message(conv, "user", "first")
     await store.append_message(conv, "assistant", "latest")
@@ -721,9 +817,10 @@ async def test_last_messages_by_user_ids_most_recent_pg(pool: LazyPool) -> None:
     assert len(previews) == 1
 
 
-async def test_count_unread_and_paused_batch_pg(pool: LazyPool) -> None:
+async def test_count_unread_and_paused_batch_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     u = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(u)
     conv = await store.get_or_create(u)
     await store.append_message(conv, "user", "unread")
 
@@ -736,9 +833,10 @@ async def test_count_unread_and_paused_batch_pg(pool: LazyPool) -> None:
     assert paused[conv] == future
 
 
-async def test_thread_activity_pg(pool: LazyPool) -> None:
+async def test_thread_activity_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresConversationStore(pool)
     u = f"+91{uuid.uuid4().int % 10**10:010d}"
+    keys.user_ids.append(u)
     conv = await store.get_or_create(u)
     await store.append_message(conv, "user", "hi")
 
@@ -750,11 +848,12 @@ async def test_thread_activity_pg(pool: LazyPool) -> None:
     assert await store.thread_activity(-1) is None
 
 
-async def test_ingest_latest_activity_reflects_order_pg(pool: LazyPool) -> None:
+async def test_ingest_latest_activity_reflects_order_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresIngestStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     assert await store.latest_activity_for_phone(phone, [phone]) is None
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
     order = order_from_webhook_payload(
         {
             "admin_graphql_api_id": gid,
@@ -769,10 +868,11 @@ async def test_ingest_latest_activity_reflects_order_pg(pool: LazyPool) -> None:
     assert await store.latest_activity_for_phone(phone, [phone]) is not None
 
 
-async def test_exchange_list_for_phones_and_latest_activity_pg(pool: LazyPool) -> None:
+async def test_exchange_list_for_phones_and_latest_activity_pg(pool: LazyPool, keys: _Keys) -> None:
     store = PostgresExchangeStore(pool)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    keys.order_gids.append(gid)
     created = await store.create(gid, "tavas1", phone, "M")
 
     by_phone = await store.list_for_phones([phone, f"+91{uuid.uuid4().int % 10**10:010d}"])

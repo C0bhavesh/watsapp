@@ -1,22 +1,45 @@
 import asyncio
 import os
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 
 import pytest
 
 from app.store.base import MappingUpsert, OutboundDraft
 from app.store.pg_factory import LazyPool
 from app.store.postgres import PostgresIngestStore
+from tests.pg_cleanup import cleanup_pg
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
-async def pool():
+async def pool() -> AsyncIterator[LazyPool]:
     p = LazyPool(DSN)
     yield p
     await p.close()
+
+
+@dataclass
+class _Tracker:
+    """Collects the per-run keys a test seeds so the fixture can delete exactly those rows.
+
+    ``cleanup_pg`` removes order_actions / order_mappings / orders and the derived
+    ``order_created:<gid>`` outbound rows for every order_gid, plus the processed_webhooks rows."""
+
+    order_gids: list[str] = field(default_factory=list)
+    webhook_ids: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+async def tracked(pool: LazyPool) -> AsyncIterator[_Tracker]:
+    t = _Tracker()
+    try:
+        yield t
+    finally:
+        await cleanup_pg(pool, order_gids=t.order_gids, webhook_ids=t.webhook_ids)
 
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
@@ -33,16 +56,17 @@ def _mapping(gid: str, phone: str) -> MappingUpsert:
     )
 
 
-async def _seed(store: PostgresIngestStore, gid: str, phone: str) -> None:
+async def _seed(store: PostgresIngestStore, gid: str, phone: str, tracked: _Tracker) -> None:
+    webhook_id = f"wh-{uuid.uuid4()}"
+    tracked.order_gids.append(gid)
+    tracked.webhook_ids.append(webhook_id)
     draft = OutboundDraft(
         dedupe_key=f"order_created:{gid}",
         kind="order_confirmation",
         phone_e164=phone,
         payload_json="{}",
     )
-    await store.ingest_order_created(
-        f"wh-{uuid.uuid4()}", "orders/create", _mapping(gid, phone), draft
-    )
+    await store.ingest_order_created(webhook_id, "orders/create", _mapping(gid, phone), draft)
 
 
 async def _state(pool: LazyPool, id_: int) -> str:
@@ -50,11 +74,13 @@ async def _state(pool: LazyPool, id_: int) -> str:
         return str(await conn.fetchval("SELECT state FROM outbound_messages WHERE id = $1", id_))
 
 
-async def test_claim_transitions_to_processing_then_mark_sent(pool: LazyPool) -> None:
+async def test_claim_transitions_to_processing_then_mark_sent(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid, phone)
+    await _seed(store, gid, phone, tracked)
     claims = await store.claim_queued_outbound(limit=50)
     mine = [c for c in claims if c.dedupe_key == f"order_created:{gid}"]
     assert len(mine) == 1
@@ -69,7 +95,9 @@ async def test_claim_transitions_to_processing_then_mark_sent(pool: LazyPool) ->
     assert wamid == "wamid.abc"
 
 
-async def test_concurrent_claims_never_return_the_same_row(pool: LazyPool) -> None:
+async def test_concurrent_claims_never_return_the_same_row(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # The real duplicate-send guard: two overlapping cron runs claiming at the same time must
     # partition the queued rows, never both receive one. FOR UPDATE SKIP LOCKED + the atomic
     # 'queued' -> 'processing' flip make every claimed id unique across concurrent callers.
@@ -79,7 +107,7 @@ async def test_concurrent_claims_never_return_the_same_row(pool: LazyPool) -> No
     for i in range(10):
         gid = f"gid://shopify/Order/{tag}-{i}"
         phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-        await _seed(store, gid, phone)
+        await _seed(store, gid, phone, tracked)
         seeded.append(f"order_created:{gid}")
 
     batches = await asyncio.gather(*(store.claim_queued_outbound(limit=5) for _ in range(4)))
@@ -94,7 +122,7 @@ async def test_concurrent_claims_never_return_the_same_row(pool: LazyPool) -> No
         assert await _state(pool, c.id) == "processing"
 
 
-async def test_claim_skips_non_queued_states(pool: LazyPool) -> None:
+async def test_claim_skips_non_queued_states(pool: LazyPool, tracked: _Tracker) -> None:
     # A mixed-state table: only a 'queued' row is claimed; sent/failed/undeliverable/processing
     # rows are all skipped by the WHERE state='queued' predicate -> never re-sent.
     store = PostgresIngestStore(pool)
@@ -103,7 +131,7 @@ async def test_claim_skips_non_queued_states(pool: LazyPool) -> None:
     for state in ("sent", "failed", "undeliverable", "processing", "queued"):
         gid = f"gid://shopify/Order/{tag}-{state}"
         phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-        await _seed(store, gid, phone)
+        await _seed(store, gid, phone, tracked)
         async with pool.acquire() as conn:
             ids[state] = int(
                 await conn.fetchval(
@@ -121,7 +149,9 @@ async def test_claim_skips_non_queued_states(pool: LazyPool) -> None:
         assert ids[terminal] not in claimed_ids
 
 
-async def test_stale_processing_row_failed_terminal_recent_is_untouched(pool: LazyPool) -> None:
+async def test_stale_processing_row_failed_terminal_recent_is_untouched(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # Owner decision (2026-12-11): a 'processing' row abandoned by a killed invocation (updated_at
     # older than the 10-minute threshold) is TERMINAL 'failed'/'stale_processing' -- NOT reclaimed,
     # since its outcome is unknown (Meta may already have accepted it) and a resend could duplicate.
@@ -131,7 +161,7 @@ async def test_stale_processing_row_failed_terminal_recent_is_untouched(pool: La
     recent_gid = f"gid://shopify/Order/{uuid.uuid4()}"
     for gid in (stale_gid, recent_gid):
         phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-        await _seed(store, gid, phone)
+        await _seed(store, gid, phone, tracked)
     async with pool.acquire() as conn:
         stale_id = int(
             await conn.fetchval(
@@ -161,7 +191,9 @@ async def test_stale_processing_row_failed_terminal_recent_is_untouched(pool: La
     assert await _state(pool, recent_id) == "processing"  # untouched, not failed
 
 
-async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(pool: LazyPool) -> None:
+async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # The inline send path: ingest_order_created returns the freshly-queued row's id, and
     # claim_outbound_by_id atomically flips ONLY that row 'queued' -> 'processing'. A second claim
     # of the same id returns None (a racing backstop drain can never double-send it), and an
@@ -177,11 +209,14 @@ async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(pool: LazyPo
         phone_e164=phone,
         payload_json="{}",
     )
+    mine_webhook = f"wh-{uuid.uuid4()}"
+    tracked.order_gids.append(mine_gid)
+    tracked.webhook_ids.append(mine_webhook)
     result = await store.ingest_order_created(
-        f"wh-{uuid.uuid4()}", "orders/create", _mapping(mine_gid, phone), draft
+        mine_webhook, "orders/create", _mapping(mine_gid, phone), draft
     )
     assert result.outbound_id is not None
-    await _seed(store, other_gid, other_phone)  # unrelated queued row
+    await _seed(store, other_gid, other_phone, tracked)  # unrelated queued row
 
     claim = await store.claim_outbound_by_id(result.outbound_id)
 
@@ -199,11 +234,11 @@ async def test_ingest_returns_outbound_id_and_claim_by_id_is_atomic(pool: LazyPo
     assert other_state == "queued"
 
 
-async def test_bump_reaches_failed_at_cap(pool: LazyPool) -> None:
+async def test_bump_reaches_failed_at_cap(pool: LazyPool, tracked: _Tracker) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid, phone)
+    await _seed(store, gid, phone, tracked)
     claim = next(
         c
         for c in await store.claim_queued_outbound(limit=50)
@@ -213,7 +248,7 @@ async def test_bump_reaches_failed_at_cap(pool: LazyPool) -> None:
     assert states == ["queued", "queued", "failed"]
 
 
-async def test_claim_expires_ancient_row_without_sending(pool: LazyPool) -> None:
+async def test_claim_expires_ancient_row_without_sending(pool: LazyPool, tracked: _Tracker) -> None:
     # Age ceiling backstop: a 'queued' row older than NEVER_SENT_MAX_AGE_MINUTES (by created_at) is
     # expired to 'failed'/'never_sent_expired' by a claim run — never claimed, never sent — so an
     # ancient message can't be resurfaced and delivered stale.
@@ -222,7 +257,7 @@ async def test_claim_expires_ancient_row_without_sending(pool: LazyPool) -> None
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid, phone)
+    await _seed(store, gid, phone, tracked)
     async with pool.acquire() as conn:
         ancient_id = int(
             await conn.fetchval(
@@ -244,13 +279,15 @@ async def test_claim_expires_ancient_row_without_sending(pool: LazyPool) -> None
     assert code == NEVER_SENT_EXPIRED_CODE
 
 
-async def test_fail_outbound_if_processing_is_state_guarded(pool: LazyPool) -> None:
+async def test_fail_outbound_if_processing_is_state_guarded(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # Flips a 'processing' row to 'failed'/code, but is a strict no-op on any other state — so a
     # 'sent' row is never clobbered and a 'queued' row is never terminally killed.
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid, phone)
+    await _seed(store, gid, phone, tracked)
     claim = next(
         c
         for c in await store.claim_queued_outbound(limit=50)
@@ -274,7 +311,9 @@ async def test_fail_outbound_if_processing_is_state_guarded(pool: LazyPool) -> N
     assert code2 == "inline_timeout"
 
 
-async def test_release_skipped_outbound_only_touches_processing(pool: LazyPool) -> None:
+async def test_release_skipped_outbound_only_touches_processing(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
     # Budget-skipped rows (claimed -> 'processing', never sent) are released back to 'queued'; the
     # guard makes it a strict no-op on any non-'processing' row, so an attempted/terminal row is
     # never resurrected.
@@ -282,8 +321,8 @@ async def test_release_skipped_outbound_only_touches_processing(pool: LazyPool) 
     gid_p = f"gid://shopify/Order/{uuid.uuid4()}"  # stays 'processing' (will be released)
     gid_f = f"gid://shopify/Order/{uuid.uuid4()}"  # attempted -> 'failed' (must be untouched)
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid_p, phone)
-    await _seed(store, gid_f, phone)
+    await _seed(store, gid_p, phone, tracked)
+    await _seed(store, gid_f, phone, tracked)
     claims = {c.dedupe_key: c for c in await store.claim_queued_outbound(limit=50)}
     claim_p = claims[f"order_created:{gid_p}"]
     claim_f = claims[f"order_created:{gid_f}"]
@@ -304,11 +343,11 @@ async def test_release_skipped_outbound_only_touches_processing(pool: LazyPool) 
     assert await _state(pool, claim_p.id) == "queued"
 
 
-async def test_set_mapping_status_reconcile_and_action(pool: LazyPool) -> None:
+async def test_set_mapping_status_reconcile_and_action(pool: LazyPool, tracked: _Tracker) -> None:
     store = PostgresIngestStore(pool)
     gid = f"gid://shopify/Order/{uuid.uuid4()}"
     phone = f"+91{uuid.uuid4().int % 10**10:010d}"
-    await _seed(store, gid, phone)
+    await _seed(store, gid, phone, tracked)
     await store.set_mapping_status(gid, "cancel_requested")
     awaiting = await store.orders_awaiting_cancel_reconcile(limit=500)
     assert gid in awaiting

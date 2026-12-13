@@ -343,6 +343,76 @@ async def test_find_order_actions_by_wa_ids_no_actor_never_matches() -> None:
     assert rows == []
 
 
+# --- IngestStore.find_order_actions_by_order_gid (by order + action, across actors) ---
+
+async def test_find_order_actions_by_order_gid_spans_actors_and_filters_action() -> None:
+    store = InMemoryIngestStore()
+    # Same order, same action, two DIFFERENT actors (buyer vs shipping phone).
+    await store.record_order_action(
+        "gid://shopify/Order/1", "size_change_requested", "919664290413", "m1", "started", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/1", "size_change_requested", "911111111111", "m2", "ok", None
+    )
+    # Noise that must NOT be returned: a different action on the same order, and the same action
+    # on a different order.
+    await store.record_order_action(
+        "gid://shopify/Order/1", "confirm", "919664290413", "m3", "ok", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/2", "size_change_requested", "919664290413", "m4", "started", None
+    )
+
+    rows = await store.find_order_actions_by_order_gid(
+        "gid://shopify/Order/1", "size_change_requested"
+    )
+
+    assert {r.result for r in rows} == {"started", "ok"}
+    assert all(r.order_gid == "gid://shopify/Order/1" for r in rows)
+    assert all(r.action == "size_change_requested" for r in rows)
+    assert len(rows) == 2
+
+
+async def test_find_order_actions_by_order_gid_unknown_order_is_empty() -> None:
+    store = InMemoryIngestStore()
+    rows = await store.find_order_actions_by_order_gid("gid://shopify/Order/404", "confirm")
+    assert rows == []
+
+
+# --- IngestStore.claim_size_edit (atomic single-edit claim) ---
+
+async def test_claim_size_edit_allows_one_started_row_per_order() -> None:
+    store = InMemoryIngestStore()
+    gid = "gid://shopify/Order/7"
+    assert await store.claim_size_edit(gid, "919664290413", "m1") is True
+    # A second claim for the SAME order loses (the one `started` row already exists).
+    assert await store.claim_size_edit(gid, "911111111111", "m2") is False
+    # It wrote exactly one started row for this order.
+    started = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
+    assert [r.result for r in started] == ["started"]
+
+
+async def test_claim_size_edit_different_orders_both_win() -> None:
+    store = InMemoryIngestStore()
+    assert await store.claim_size_edit("gid://shopify/Order/1", "919664290413", "a") is True
+    assert await store.claim_size_edit("gid://shopify/Order/2", "919664290413", "b") is True
+
+
+async def test_claim_size_edit_is_serialised_under_concurrency() -> None:
+    import asyncio
+
+    store = InMemoryIngestStore()
+    gid = "gid://shopify/Order/9"
+    results = await asyncio.gather(
+        store.claim_size_edit(gid, "a", "m1"),
+        store.claim_size_edit(gid, "b", "m2"),
+        store.claim_size_edit(gid, "c", "m3"),
+    )
+    assert results.count(True) == 1 and results.count(False) == 2
+    started = await store.find_order_actions_by_order_gid(gid, "size_change_requested")
+    assert len(started) == 1
+
+
 # --- IngestStore.distinct_outbound_phones / distinct_order_action_wa_ids ---
 
 async def test_distinct_outbound_phones_dedupes() -> None:

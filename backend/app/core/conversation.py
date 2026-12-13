@@ -37,6 +37,7 @@ from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.channels.whatsapp_sender import (
     WhatsAppSendError,
+    send_buttons,
     send_list,
     send_ops_alert,
     send_text,
@@ -87,6 +88,7 @@ from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
 from app.core.sanitize import strip_markdown
+from app.core.size_change_flow import evaluate_size_change
 from app.core.timing import timed
 from app.core.turn_batching import Batch, lead_turns, monotonic_now
 from app.deps import Container, active_llm
@@ -438,6 +440,13 @@ class _ReplyPlan:
     # A greeting menu: _deliver sends the fixed list message instead of plain text (the
     # transcript in reply_text is still what is persisted).
     send_menu: bool = False
+    # A size-change offer: _deliver sends an interactive button message (the body in reply_text is
+    # still what is persisted). Cleared when a handoff ack replaces the reply text.
+    buttons: tuple[tuple[str, str], ...] | None = None
+    # A size-change offer that hands over: the specific reason sent as a FIRST message before the
+    # fixed ack in reply_text. Both are persisted; both are sent only when will_send (owner
+    # 2026-12-12). None for every other reply.
+    pre_ack_text: str | None = None
 
 
 async def _answer_batch(
@@ -526,6 +535,8 @@ async def _answer_batch(
     is_vip = order_count >= controls.vip_order_count_threshold
     handoff = False
     complaint_kind: ComplaintKind | None = None
+    buttons: tuple[tuple[str, str], ...] | None = None
+    handoff_pre_ack: str | None = None
     send_menu = False
     menu_choice = _take_menu_choice()
     language = controls.default_language
@@ -561,6 +572,8 @@ async def _answer_batch(
             )
             reply_text, handoff = agent.text, agent.handoff
             complaint_kind = agent.complaint_kind
+            buttons = agent.buttons
+            handoff_pre_ack = agent.handoff_pre_ack
         except Exception:
             # Each agent catches ProviderError itself; anything ELSE raised in this section (a
             # KeyError in prompt formatting, an unexpected store error) used to reach run_turn's
@@ -612,7 +625,17 @@ async def _answer_batch(
     fresh = await _reload_controls(c, conversation_id, batch)
     if fresh is None:
         return False
-    plan = _ReplyPlan(reply_text, decision, existing_case, send_menu=send_menu)
+    # A handoff ack (fixed copy) replaces the reply text, so a size-change offer's buttons must be
+    # dropped with it -- never attach Confirm/Keep buttons to a case acknowledgement.
+    ack_replaces = decision is not None and decision.reply_text is not None
+    plan_buttons = None if ack_replaces else buttons
+    # A size-change OFFER handoff keeps its specific reason as a FIRST message before the ack
+    # (owner 2026-12-12); only meaningful when the ack actually replaces the reply text.
+    pre_ack_text = handoff_pre_ack if ack_replaces else None
+    plan = _ReplyPlan(
+        reply_text, decision, existing_case, send_menu=send_menu, buttons=plan_buttons,
+        pre_ack_text=pre_ack_text,
+    )
     if (
         collect_kind is not None
         and existing_case is None
@@ -733,8 +756,16 @@ async def _deliver(
     # here raises _BatchMarkFailedError by design; the `answer` closure in _run_turn catches it
     # and stops leading, so it never reaches a retry that re-answers the batch. Nothing has been
     # sent yet, so the messages simply stay unanswered for the next inbound message.
+    pre_ack_message_id: int | None = None
     try:
         async with timed("persist_turn"):
+            # A size-change offer handoff persists its reason FIRST (message 1), then the ack
+            # (message 2), so the transcript order matches what the customer sees. Both persist
+            # even in shadow; sending is gated by will_send below.
+            if plan.pre_ack_text is not None:
+                pre_ack_message_id = await persist_turn(
+                    c.conversations, conversation_id, plan.pre_ack_text
+                )
             assistant_message_id = await persist_turn(
                 c.conversations, conversation_id, reply_text
             )
@@ -789,12 +820,26 @@ async def _deliver(
     if not will_send:
         return True
 
+    # Message 1 of a size-change offer handoff: the specific reason, sent (only after the batch is
+    # marked answered, so a retry can't double-send) BEFORE the fixed ack below.
+    if plan.pre_ack_text is not None:
+        pre_result = await send_text(c.http, wa_cfg, event.wa_id, plan.pre_ack_text)
+        if pre_ack_message_id is not None and pre_result.ok and pre_result.wamid:
+            try:
+                await c.conversations.set_message_wamid(pre_ack_message_id, pre_result.wamid)
+            except Exception:
+                logger.warning("size-change offer: reason wamid not recorded (best effort)")
+
     async with timed("send_text"):
         if plan.send_menu:
             menu = menu_message(controls.default_language)
             result = await send_list(
                 c.http, wa_cfg, event.wa_id, menu.body, menu.button, menu.section_title,
                 menu.rows,
+            )
+        elif plan.buttons:
+            result = await send_buttons(
+                c.http, wa_cfg, event.wa_id, reply_text, list(plan.buttons)
             )
         else:
             result = await send_text(c.http, wa_cfg, event.wa_id, reply_text)
@@ -826,9 +871,9 @@ async def _deliver(
             if intake_step is not None and intake_step.action == "hand_over"
             else None
         )
-        await _alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case, alert_text)
+        await alert_owner(c, wa_cfg, controls.owner_alert_number, outcome_case, alert_text)
     elif fell_back:
-        await _send_owner_text(
+        await send_owner_text(
             c, wa_cfg, controls.owner_alert_number, fallback_alert_text(case_phone)
         )
     return True
@@ -1162,7 +1207,7 @@ async def _continue_intake(
     return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
-async def _alert_owner(
+async def alert_owner(
     c: Container, wa_cfg: WhatsAppConfig, owner_number: str, case: SupportCase,
     text: str | None = None,
 ) -> None:
@@ -1190,7 +1235,7 @@ async def _alert_owner(
     if not claimed:
         return
     alert_text = open_alert_text(case) if text is None else text
-    if await _send_owner_text(c, wa_cfg, owner_number, alert_text):
+    if await send_owner_text(c, wa_cfg, owner_number, alert_text):
         return
     try:
         await c.cases.release_notification(case.id, "alert")
@@ -1200,7 +1245,7 @@ async def _alert_owner(
         )
 
 
-async def _send_owner_text(
+async def send_owner_text(
     c: Container, wa_cfg: WhatsAppConfig, owner_number: str, text: str
 ) -> bool:
     """Send one owner ops alert through the approved ``ops_alert_v2`` template (deliverable
@@ -1409,7 +1454,33 @@ async def _agent_reply(
         exchange_requests=exchange_requests,
         cancel_notes=cancel_notes,
         open_case=case_open,
+        # Thread the owner's size-change kill switch to the exchange agent: the size-change
+        # guidance + JSON contract are gated at the PROMPT level (error_learnings 2026-12-12),
+        # so with the switch OFF the agent behaves exactly as before the feature. Without this
+        # flag the agent never learns the capability and the feature can never trigger live.
+        size_change_enabled=controls.size_change == "on",
     )
     async with timed("agent_run"):
         agent_reply = await _run_agent(context, intent, c)
+    if agent_reply.size_change is not None:
+        # The exchange agent only reports facts; the deterministic offer step re-fetches the order
+        # LIVE, re-checks ownership and eligibility, and returns the Confirm/Keep offer (or a fixed
+        # too-late/case reply). It never mutates. The controls switch gates it a second time (the
+        # agent only emits facts when it is on), fail-safe. Any raise here is caught by the
+        # _answer_batch handler and degrades to the fixed fallback.
+        if controls.size_change == "on":
+            async with timed("size_change_offer"):
+                outcome = await evaluate_size_change(
+                    c.shopify, c.ingest, event.wa_id, agent_reply.size_change,
+                    controls.default_language,
+                )
+            agent_reply = replace(
+                agent_reply, text=outcome.text, handoff=outcome.handoff,
+                buttons=outcome.buttons, size_change=None,
+                # When the offer hands over, keep the specific reason as a leading message: _deliver
+                # sends it first, then the case_opened ack as a second message (owner 2026-12-12).
+                handoff_pre_ack=outcome.text if outcome.handoff else None,
+            )
+        else:
+            agent_reply = replace(agent_reply, size_change=None)
     return replace(agent_reply, text=strip_markdown(agent_reply.text))

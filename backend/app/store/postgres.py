@@ -990,6 +990,47 @@ class PostgresIngestStore:
             for r in rows
         ]
 
+    async def find_order_actions_by_order_gid(
+        self, order_gid: str, action: str, limit: int = 100
+    ) -> list[OrderActionEntry]:
+        # Keyed on the ORDER (+ action) across every actor, so the size-change one-edit-per-order
+        # guard sees a started/ok row whichever authorised phone wrote it.
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT order_gid, action, result, created_at FROM order_actions"
+                " WHERE order_gid = $1 AND action = $2 ORDER BY created_at DESC LIMIT $3",
+                order_gid, action, limit,
+            )
+        return [
+            OrderActionEntry(
+                order_gid=str(r["order_gid"]),
+                action=str(r["action"]),
+                result=str(r["result"]),
+                created_at=r["created_at"].isoformat() if r["created_at"] else None,
+            )
+            for r in rows
+        ]
+
+    async def claim_size_edit(
+        self, order_gid: str, actor_wa_id: str | None, source_wamid: str | None
+    ) -> bool:
+        # Atomic single-edit claim: the partial unique index ux_order_actions_size_change_started
+        # permits one `started` row per order, so this INSERT ... ON CONFLICT DO NOTHING wins for
+        # exactly one concurrent tap -- RETURNING id is non-null only when THIS call inserted. If
+        # the index is absent (older DB), the ON CONFLICT clause raises -- deliberately NOT caught
+        # here, so the caller fails closed (opens a case, never a silent double-edit).
+        async with self._pool.acquire() as conn:
+            inserted = await conn.fetchval(
+                "INSERT INTO order_actions"
+                " (order_gid, action, actor_wa_id, source_wamid, result)"
+                " VALUES ($1, 'size_change_requested', $2, $3, 'started')"
+                " ON CONFLICT (order_gid)"
+                " WHERE action = 'size_change_requested' AND result = 'started'"
+                " DO NOTHING RETURNING id",
+                order_gid, actor_wa_id, source_wamid,
+            )
+        return inserted is not None
+
     async def distinct_outbound_phones(
         self, limit: int = 100, *, before: str | None = None, phone_like: str | None = None
     ) -> list[tuple[str, str | None]]:

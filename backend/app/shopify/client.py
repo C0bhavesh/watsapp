@@ -73,7 +73,10 @@ ORDER_FIELDS = (
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
     # (order_tracking) shows every item with no further cap, by design (owner's explicit
     # choice: show all, don't summarize/truncate a customer's own order).
-    "lineItems(first: 50) { edges { node { id title quantity "
+    # currentQuantity is the live amount still on the line after any committed order edit
+    # (quantity stays the ORIGINAL ordered amount); the size-change flow gates on it so a line
+    # already zeroed by a prior edit is never re-offered or re-edited.
+    "lineItems(first: 50) { edges { node { id title quantity currentQuantity "
     "variant { id title product { id } } sku "
     "originalUnitPriceSet { shopMoney { amount currencyCode } } } } }"
 )
@@ -155,6 +158,9 @@ def _line_items_from_node(node: dict[str, Any]) -> tuple[LineItem, ...]:
             LineItem(
                 title=str(item_node.get("title", "")),
                 quantity=int(item_node.get("quantity") or 0),
+                current_quantity=(
+                    int(cq) if isinstance(cq := item_node.get("currentQuantity"), int) else None
+                ),
                 variant_title=variant.get("title"),
                 price=(
                     Money(amount=price_node["amount"], currency=price_node["currencyCode"])

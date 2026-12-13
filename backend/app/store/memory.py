@@ -603,6 +603,50 @@ class InMemoryIngestStore:
             for row in matches[-limit:]
         ]
 
+    async def find_order_actions_by_order_gid(
+        self, order_gid: str, action: str, limit: int = 100
+    ) -> list[OrderActionEntry]:
+        matches = [
+            row for row in self.order_actions
+            if row.get("order_gid") == order_gid and row.get("action") == action
+        ]
+        return [
+            OrderActionEntry(
+                order_gid=str(row["order_gid"]),
+                action=str(row["action"]),
+                result=str(row["result"]),
+                created_at=row.get("created_at"),
+            )
+            for row in matches[-limit:]
+        ]
+
+    async def claim_size_edit(
+        self, order_gid: str, actor_wa_id: str | None, source_wamid: str | None
+    ) -> bool:
+        # Mimics the Postgres partial unique index (ux_order_actions_size_change_started): at most
+        # one `started` size-change row per order. The check-and-append has no await between the
+        # two statements, so concurrent callers (asyncio.gather) are serialised -- exactly one wins.
+        already = any(
+            row.get("order_gid") == order_gid
+            and row.get("action") == "size_change_requested"
+            and row.get("result") == "started"
+            for row in self.order_actions
+        )
+        if already:
+            return False
+        self.order_actions.append(
+            {
+                "order_gid": order_gid,
+                "action": "size_change_requested",
+                "actor_wa_id": actor_wa_id,
+                "source_wamid": source_wamid,
+                "result": "started",
+                "user_errors_json": None,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        return True
+
     async def distinct_outbound_phones(
         self, limit: int = 100, *, before: str | None = None, phone_like: str | None = None
     ) -> list[tuple[str, str | None]]:

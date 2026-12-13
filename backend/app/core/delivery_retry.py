@@ -60,7 +60,7 @@ async def _alert_owner_retry_exhausted(
 ) -> None:
     """Tell the store owner a message could not be delivered after every retry was used.
 
-    Mirrors ``core/conversation.py::_alert_owner``'s defensive shape (degrade silently if the alert
+    Mirrors ``core/conversation.py::alert_owner``'s defensive shape (degrade silently if the alert
     number is unset, never raise, log-only on a failed alert send) but with its own message -- this
     is a different situation (a delivery permanently failed) from that function's handoff-alert
     wording, so it is a separate function rather than a reuse of that private helper.

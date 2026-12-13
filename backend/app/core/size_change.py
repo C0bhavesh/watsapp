@@ -55,6 +55,9 @@ _DISPOSITIONS: dict[SizeChangeReason, Disposition] = {
 }
 
 _PAYLOAD_PREFIX = "order:size:confirm:"
+# The Keep button id prefix for a size-change offer (no mutation, just acknowledges). Defined once
+# here so the offer builder (size_change_flow) and the tap parser (order_actions) share it.
+_KEEP_PREFIX = "order:size:keep:"
 # WhatsApp interactive button reply ids are capped at 256 characters.
 _MAX_PAYLOAD_LEN = 256
 
@@ -126,6 +129,14 @@ def size_of_variant(variant: ProductVariantInfo) -> str | None:
     return entry[1] if entry is not None else None
 
 
+def other_option_values(variant: ProductVariantInfo) -> tuple[str, ...]:
+    """The variant's option values EXCEPT the size option, in original case (e.g. the colour),
+    so the offer text can name what stays fixed (a Black / L line becomes "Kurta (Black)")."""
+    entry = _size_entry(variant)
+    size_name = _clean(entry[0]) if entry is not None else None
+    return tuple(value for name, value in variant.selected_options if _clean(name) != size_name)
+
+
 def variant_in_stock(variant: ProductVariantInfo) -> bool:
     """The only availability gate: the merchant has not disabled this variant."""
     return variant.available_for_sale
@@ -142,8 +153,13 @@ def _non_size_options(variant: ProductVariantInfo) -> frozenset[tuple[str, str]]
 
 
 def live_lines(order: Order) -> list[LineItem]:
-    """The order's line items with a live quantity (>= 1), original order preserved."""
-    return [line for line in order.line_items if line.quantity >= 1]
+    """The order's line items STILL on the order (live quantity >= 1), original order preserved.
+
+    Gates on ``live_quantity`` (Shopify ``currentQuantity``), not ``quantity``: a line removed by a
+    committed size edit keeps its original quantity but drops to currentQuantity 0, and must not be
+    offered or numbered again.
+    """
+    return [line for line in order.line_items if line.live_quantity >= 1]
 
 
 def decide_size_change(
@@ -159,7 +175,7 @@ def decide_size_change(
         return SizeChangeDecision("dispatched")
     if prior_edit or any(_clean(tag) == SIZE_CHANGED_TAG for tag in order.tags):
         return SizeChangeDecision("already_changed")
-    if line.quantity < 1 or line.variant_gid is None:
+    if line.live_quantity < 1 or line.variant_gid is None:
         return SizeChangeDecision("line_unknown")
 
     old = next((v for v in variants if v.gid == line.variant_gid), None)
@@ -227,3 +243,16 @@ def decode_size_payload(payload: str) -> SizePayload | None:
     if len(parts) != 4 or not all(part.startswith("gid://") for part in parts):
         return None
     return SizePayload(parts[0], parts[1], parts[2], parts[3])
+
+
+def encode_keep_payload(order_gid: str) -> str:
+    """The Keep button id for a size-change offer (no mutation, just acknowledges keeping it)."""
+    return f"{_KEEP_PREFIX}{order_gid}"
+
+
+def decode_keep_payload(payload: str) -> str | None:
+    """The order gid from a Keep button id, or None if it is not a well-formed Keep payload."""
+    if not payload.startswith(_KEEP_PREFIX):
+        return None
+    gid = payload[len(_KEEP_PREFIX):]
+    return gid if gid.startswith("gid://") else None

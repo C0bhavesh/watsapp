@@ -84,6 +84,10 @@ class AdminControls(BaseModel):
     # approved; N days without a courier scan before the "delayed" message.
     proactive_shipping: Literal["off", "on"] = "off"
     delayed_transit_days: int = Field(default=3, ge=2, le=10)
+    # Automated pre-dispatch size change (spec 2026-12-10). OFF until the owner enables it after
+    # the live drill; while off the exchange agent behaves exactly as before (no offer, no button,
+    # no edit) and the Confirm tap refuses to mutate. The feature's only mutation gate at runtime.
+    size_change: Literal["off", "on"] = "off"
 
     @field_validator("allowlist_phones")
     @classmethod
@@ -132,6 +136,7 @@ _STR_KEYS: tuple[str, ...] = (
     "owner_alert_number",
     "llm_backup_model",
     "proactive_shipping",
+    "size_change",
 )
 _INT_KEYS: tuple[str, ...] = (
     "push_staleness_hours", "retention_days", "vip_order_count_threshold", "delayed_transit_days",

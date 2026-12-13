@@ -4,8 +4,10 @@ from app.core.size_change import (
     SIZE_CHANGE_ACTION,
     SIZE_CHANGED_TAG,
     decide_size_change,
+    decode_keep_payload,
     decode_size_payload,
     disposition_for,
+    encode_keep_payload,
     encode_size_payload,
     live_lines,
     normalize_size,
@@ -160,9 +162,27 @@ def test_dispositions() -> None:
         assert disposition_for(r) == "case"
 
 
+def test_keep_payload_round_trips_and_rejects_foreign_ids() -> None:
+    gid = "gid://shopify/Order/42"
+    payload = encode_keep_payload(gid)
+    assert payload == "order:size:keep:gid://shopify/Order/42"
+    assert decode_keep_payload(payload) == gid
+    # Not a Keep payload / malformed gid -> None.
+    assert decode_keep_payload("order:size:confirm:x") is None
+    assert decode_keep_payload("order:size:keep:not-a-gid") is None
+
+
 def test_live_lines_skips_zero_quantity_lines_and_keeps_order() -> None:
     lines = (_line(title="A"), _line(title="B", quantity=0), _line(title="C"))
     assert [ln.title for ln in live_lines(_order(line_items=lines))] == ["A", "C"]
+
+
+def test_live_lines_gates_on_current_quantity_not_original() -> None:
+    # A line removed by a committed edit keeps quantity 1 but drops to currentQuantity 0: it must
+    # not be offered/numbered again, so live_lines must exclude it.
+    lines = (_line(title="kept"),
+             _line(title="removed", quantity=1, current_quantity=0))
+    assert [ln.title for ln in live_lines(_order(line_items=lines))] == ["kept"]
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -203,3 +223,12 @@ def test_payload_round_trip_and_rejections() -> None:
 def test_the_constants() -> None:
     assert SIZE_CHANGED_TAG == "size-changed"
     assert SIZE_CHANGE_ACTION == "size_change_requested"
+
+
+def test_other_option_values_returns_non_size_options_in_original_case() -> None:
+    from app.core.size_change import other_option_values
+
+    v = ProductVariantInfo("v", "x", "1099.00", (("Color", "Black"), ("Size", "L")), True)
+    assert other_option_values(v) == ("Black",)
+    single = ProductVariantInfo("v", "L", "1099.00", (("Size", "L"),), True)
+    assert other_option_values(single) == ()

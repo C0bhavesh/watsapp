@@ -1108,3 +1108,23 @@ def test_line_item_without_a_variant_leaves_ids_none() -> None:
     node = {"lineItems": {"edges": [{"node": {"title": "Gift", "quantity": 1, "variant": None}}]}}
     (item,) = _line_items_from_node(node)
     assert item.gid is None and item.variant_gid is None and item.product_gid is None
+
+
+def test_line_item_parses_current_quantity_and_live_quantity_prefers_it() -> None:
+    from app.shopify.client import _line_items_from_node
+
+    node = {"lineItems": {"edges": [{"node": {
+        "title": "Kurta", "quantity": 1, "currentQuantity": 0, "variant": None,
+    }}]}}
+    (item,) = _line_items_from_node(node)
+    # The original ordered amount is kept for display; the live amount reads currentQuantity.
+    assert item.quantity == 1 and item.current_quantity == 0
+    assert item.live_quantity == 0
+
+
+def test_line_item_without_current_quantity_falls_back_to_quantity() -> None:
+    from app.shopify.client import _line_items_from_node
+
+    node = {"lineItems": {"edges": [{"node": {"title": "Kurta", "quantity": 2, "variant": None}}]}}
+    (item,) = _line_items_from_node(node)
+    assert item.current_quantity is None and item.live_quantity == 2

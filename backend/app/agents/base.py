@@ -6,6 +6,7 @@ from typing import Any
 from app.channels.copy import DEFAULT_LANGUAGE
 from app.core.exchange_models import ExchangeRequest
 from app.core.intake_models import ComplaintKind
+from app.core.size_change import SizeChangeFacts
 from app.providers.base import LLMProvider, Message
 from app.shopify.models import AuthorizedOrder
 
@@ -135,6 +136,10 @@ class AgentContext:
     cancel_notes: str | None = None
     # True while the conversation has an open support case: personality_for then adds CASE_HINT.
     open_case: bool = False
+    # True only when the owner has turned the automated pre-dispatch size change ON
+    # (AdminControls.size_change). While False the exchange agent behaves exactly as before: it
+    # never advertises the capability and never reports size-change facts.
+    size_change_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,6 +149,16 @@ class AgentReply:
     # Set only for a damaged/wrong-item handoff: core/conversation.py then collects evidence
     # (complaint intake) before paging a human. Never a mutation trigger.
     complaint_kind: ComplaintKind | None = None
+    # Facts only (which order/line + requested size): the exchange agent reports them, and
+    # core/conversation.py runs the deterministic offer step. The LLM never mutates.
+    size_change: SizeChangeFacts | None = None
+    # (button id, title) pairs: set by conversation.py (the size-change offer), never by an agent.
+    buttons: tuple[tuple[str, str], ...] | None = None
+    # Set only by the size-change OFFER step when it hands a customer to the team: the specific
+    # reason (size_change_unavailable / size_change_not_possible) is sent as a FIRST message, then
+    # the standard case_opened ack as a SECOND -- the ack does not replace the reason (owner
+    # decision 2026-12-12). Never set by an agent.
+    handoff_pre_ack: str | None = None
 
 
 def personality_for(context: AgentContext) -> str:

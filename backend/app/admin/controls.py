@@ -88,6 +88,16 @@ class AdminControls(BaseModel):
     # the live drill; while off the exchange agent behaves exactly as before (no offer, no button,
     # no edit) and the Confirm tap refuses to mutate. The feature's only mutation gate at runtime.
     size_change: Literal["off", "on"] = "off"
+    # The fallback image fills v2 image-header templates when a product has no photo.
+    template_fallback_image_url: str = Field(default="", max_length=500)
+
+    @field_validator("template_fallback_image_url")
+    @classmethod
+    def _fallback_image_https_or_empty(cls, v: str) -> str:
+        v = v.strip()
+        if v and not v.startswith("https://"):
+            raise ValueError("template_fallback_image_url must be https:// (or empty)")
+        return v
 
     @field_validator("allowlist_phones")
     @classmethod
@@ -137,6 +147,7 @@ _STR_KEYS: tuple[str, ...] = (
     "llm_backup_model",
     "proactive_shipping",
     "size_change",
+    "template_fallback_image_url",
 )
 _INT_KEYS: tuple[str, ...] = (
     "push_staleness_hours",

@@ -1,0 +1,402 @@
+"""Typed "cancel" -> the existing two-phase cancel buttons (deterministic, never a mutation).
+
+``is_cancel_request`` is a pure word check; ``offer_cancel`` resolves the sender's OWN orders
+(phone ownership via order_resolver, re-fetched live) and only ever SENDS buttons/text. The only
+mutation stays the ``order:cancel:confirm:{gid}`` tap in order_actions -- every test here asserts
+the fake Shopify's ``add_tags``/``cancel_order`` were never called.
+"""
+
+from dataclasses import dataclass
+
+import pytest
+
+from app.channels.copy import copy_for
+from app.channels.whatsapp_sender import SendResult
+from app.config.crypto import SecretVault
+from app.config.service import ConfigService
+from app.core import order_actions
+from app.core.cancel_offer import is_cancel_request, offer_cancel
+from app.shopify.errors import ShopifyUnavailable
+from app.shopify.models import Order
+from app.store.base import MappingUpsert
+from app.store.memory import InMemoryConfigRepo, InMemoryIngestStore
+
+OWNER = "919664290413"
+OWNER_E164 = "+919664290413"
+LANG = "en"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cancel",
+        "Cancel please",
+        "cancel my order",
+        "order cancel karna hai",
+        "कैंसल",
+        "ऑर्डर रद्द करो",
+        "don't cancel",
+        "CANCEL!!",
+        "कैंसिल कर दो",
+    ],
+)
+def test_cancel_detected(text: str) -> None:
+    assert is_cancel_request(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "where is my order",
+        "I cancelled my plans so I'm home all day, please deliver today itself if possible thanks",
+        "cancellation policy?",
+        "",
+        "please please please please please please please please cancel",
+        "mera order cancel kyu hua?",
+        "why did you cancel my order",
+        "cancel kar do warna consumer court",
+        "cancel?",
+        "order cancel kyun",
+        "ऑर्डर कैंसल क्यों हुआ",
+    ],
+)
+def test_cancel_not_detected(text: str) -> None:
+    assert is_cancel_request(text) is False
+
+
+def _order(
+    gid: str,
+    name: str,
+    *,
+    phone: str = OWNER_E164,
+    created_at: str = "2026-12-01T10:00:00Z",
+    cancelled_at: str | None = None,
+    fulfillment_status: str | None = None,
+    gateways: tuple[str, ...] = ("Cash on Delivery",),
+) -> Order:
+    return Order(
+        gid=gid,
+        name=name,
+        email=None,
+        phone=phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=None,
+        fulfillment_status=fulfillment_status,
+        cancelled_at=cancelled_at,
+        tags=(),
+        payment_gateway_names=gateways,
+        total=None,
+        customer_locale=None,
+        created_at=created_at,
+    )
+
+
+class FakeShopify:
+    """Orders by phone (customer-by-phone fallback); records any mutation attempt."""
+
+    def __init__(self, orders: list[Order]) -> None:
+        self._orders = orders
+        self.add_tags_calls: list[object] = []
+        self.cancel_calls: list[object] = []
+        # gids whose live re-fetch fails, and whether the customer-by-phone lookup fails.
+        self.failing_gids: set[str] = set()
+        self.phone_lookup_fails = False
+
+    async def get_order(self, gid: str) -> Order | None:
+        if gid in self.failing_gids:
+            raise ShopifyUnavailable("down")
+        return next((o for o in self._orders if o.gid == gid), None)
+
+    async def find_order_by_name(self, raw_name: str) -> Order | None:
+        return None
+
+    async def find_customer_orders_by_phone(self, phone_e164: str) -> list[Order]:
+        if self.phone_lookup_fails:
+            raise ShopifyUnavailable("down")
+        return list(self._orders)
+
+    async def add_tags(self, auth: object, tags: object) -> None:
+        self.add_tags_calls.append(auth)
+
+    async def cancel_order(self, auth: object, **kwargs: object) -> None:
+        self.cancel_calls.append(auth)
+
+
+@dataclass
+class FakeContainer:
+    config: ConfigService
+    http: object
+    shopify: FakeShopify
+    ingest: InMemoryIngestStore
+
+
+class Sends:
+    def __init__(self) -> None:
+        self.texts: list[tuple[str, str]] = []
+        self.buttons: list[tuple[str, str, list[tuple[str, str]]]] = []
+
+
+@pytest.fixture
+def sends(monkeypatch: pytest.MonkeyPatch) -> Sends:
+    captured = Sends()
+
+    async def _send_text(http, cfg, to, body, timeout=20.0) -> SendResult:  # type: ignore[no-untyped-def]
+        captured.texts.append((to, body))
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    async def _send_buttons(http, cfg, to, body_text, buttons, timeout=20.0) -> SendResult:  # type: ignore[no-untyped-def]
+        captured.buttons.append((to, body_text, list(buttons)))
+        return SendResult(ok=True, status_code=200, wamid="w", error=None)
+
+    # cancel_offer sends through order_actions' safe-send helpers, so patching there covers both.
+    monkeypatch.setattr(order_actions, "send_text", _send_text)
+    monkeypatch.setattr(order_actions, "send_buttons", _send_buttons)
+    return captured
+
+
+def _container(master_key: str, orders: list[Order]) -> FakeContainer:
+    return FakeContainer(
+        config=ConfigService(InMemoryConfigRepo(), SecretVault(master_key)),
+        http=object(),
+        shopify=FakeShopify(orders),
+        ingest=InMemoryIngestStore(),
+    )
+
+
+def _assert_no_mutation(c: FakeContainer) -> None:
+    assert c.shopify.add_tags_calls == []
+    assert c.shopify.cancel_calls == []
+
+
+async def test_single_eligible_cod_order_gets_two_phase_buttons(
+    master_key: str, sends: Sends
+) -> None:
+    gid = "gid://shopify/Order/1"
+    c = _container(master_key, [_order(gid, "tavas1")])
+
+    handled = await offer_cancel(c, object(), OWNER, LANG)  # type: ignore[arg-type]
+
+    assert handled is True
+    assert sends.texts == []
+    assert sends.buttons == [
+        (
+            OWNER,
+            copy_for("cancel_are_you_sure_named", LANG).format(order_name="tavas1"),
+            [
+                (f"order:cancel:confirm:{gid}", copy_for("cancel_yes_title", LANG)),
+                (f"order:cancel:abort:{gid}", copy_for("cancel_no_title", LANG)),
+            ],
+        )
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_cancelled_orders_are_ignored_when_one_eligible_remains(
+    master_key: str, sends: Sends
+) -> None:
+    live = "gid://shopify/Order/2"
+    c = _container(
+        master_key,
+        [
+            _order("gid://shopify/Order/1", "tavas1", cancelled_at="2026-12-02T00:00:00Z"),
+            _order(live, "tavas2", created_at="2026-11-01T00:00:00Z"),
+        ],
+    )
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert [b[0] for b in sends.buttons[0][2]] == [
+        f"order:cancel:confirm:{live}",
+        f"order:cancel:abort:{live}",
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_several_eligible_orders_get_one_pick_button_each(
+    master_key: str, sends: Sends
+) -> None:
+    c = _container(
+        master_key,
+        [
+            _order("gid://shopify/Order/1", "tavas1", created_at="2026-12-01T00:00:00Z"),
+            _order("gid://shopify/Order/2", "tavas2", created_at="2026-12-03T00:00:00Z"),
+        ],
+    )
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.buttons == [
+        (
+            OWNER,
+            copy_for("cancel_pick_order", LANG),
+            [
+                ("order:cancel:gid://shopify/Order/2", "tavas2"),
+                ("order:cancel:gid://shopify/Order/1", "tavas1"),
+            ],
+        )
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_more_than_three_eligible_orders_offer_the_newest_three(
+    master_key: str, sends: Sends
+) -> None:
+    c = _container(
+        master_key,
+        [
+            _order(f"gid://shopify/Order/{n}", f"tavas{n}", created_at=f"2026-12-0{n}T00:00:00Z")
+            for n in range(1, 6)
+        ],
+    )
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    titles = [title for _id, title in sends.buttons[0][2]]
+    assert titles == ["tavas5", "tavas4", "tavas3"]
+    assert all(len(t) <= 20 for t in titles)
+    _assert_no_mutation(c)
+
+
+async def test_prepaid_newest_order_gets_prepaid_refusal(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [_order("gid://shopify/Order/1", "tavas1", gateways=("razorpay",))])
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.buttons == []
+    assert sends.texts == [
+        (OWNER, copy_for("cancel_not_available_prepaid_named", LANG).format(order_name="tavas1"))
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_dispatched_newest_order_gets_too_late(master_key: str, sends: Sends) -> None:
+    c = _container(
+        master_key,
+        [
+            _order("gid://shopify/Order/1", "tavas1", fulfillment_status="FULFILLED"),
+            _order(
+                "gid://shopify/Order/0",
+                "tavas0",
+                gateways=("razorpay",),
+                created_at="2026-10-01T00:00:00Z",
+            ),
+        ],
+    )
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.buttons == []
+    assert sends.texts == [
+        (OWNER, copy_for("cancel_too_late_named", LANG).format(order_name="tavas1"))
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_no_orders_gets_not_found(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [])
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.texts == [(OWNER, copy_for("not_found", LANG))]
+    _assert_no_mutation(c)
+
+
+async def test_another_phones_order_is_never_offered(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [_order("gid://shopify/Order/9", "tavas9", phone="+919000000000")])
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.buttons == []
+    assert sends.texts == [(OWNER, copy_for("not_found", LANG))]
+    _assert_no_mutation(c)
+
+
+async def test_only_cancelled_orders_say_already_cancelled(master_key: str, sends: Sends) -> None:
+    c = _container(
+        master_key,
+        [_order("gid://shopify/Order/1", "tavas1", cancelled_at="2026-12-02T00:00:00Z")],
+    )
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    assert sends.texts == [
+        (OWNER, copy_for("already_cancelled_named", LANG).format(order_name="tavas1"))
+    ]
+    _assert_no_mutation(c)
+
+
+async def test_hindi_reply_uses_the_given_language(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [_order("gid://shopify/Order/1", "tavas1")])
+
+    await offer_cancel(c, object(), OWNER, "hi")  # type: ignore[arg-type]
+
+    assert sends.buttons[0][1] == copy_for("cancel_are_you_sure_named", "hi").format(
+        order_name="tavas1"
+    )
+    _assert_no_mutation(c)
+
+
+def test_named_cancel_copy_names_the_order_in_english_and_hindi() -> None:
+    for key in (
+        "cancel_are_you_sure_named",
+        "already_cancelled_named",
+        "cancel_not_available_prepaid_named",
+        "cancel_too_late_named",
+    ):
+        for lang in ("en", "hi"):
+            assert "{order_name}" in copy_for(key, lang)
+
+
+async def test_full_shopify_outage_declines_the_turn(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [_order("gid://shopify/Order/1", "tavas1")])
+    c.shopify.phone_lookup_fails = True
+    before: list[str] = []
+
+    async def mark() -> None:
+        before.append("marked")
+
+    handled = await offer_cancel(c, object(), OWNER, LANG, before_send=mark)  # type: ignore[arg-type]
+
+    assert handled is False
+    assert before == []
+    assert sends.texts == [] and sends.buttons == []
+    _assert_no_mutation(c)
+
+
+async def test_partial_shopify_outage_declines_the_turn(master_key: str, sends: Sends) -> None:
+    ok, down = "gid://shopify/Order/1", "gid://shopify/Order/2"
+    c = _container(master_key, [_order(ok, "tavas1"), _order(down, "tavas2")])
+    for n, (gid, name) in enumerate(((ok, "tavas1"), (down, "tavas2")), start=1):
+        mapping = MappingUpsert(
+            order_gid=gid,
+            order_name=name,
+            order_number_int=n,
+            phone_e164=OWNER_E164,
+            customer_name="A",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
+        )
+        await c.ingest.ingest_order_created(f"wh-{n}", "orders/create", mapping, None)
+    c.shopify.failing_gids = {down}
+
+    handled = await offer_cancel(c, object(), OWNER, LANG)  # type: ignore[arg-type]
+
+    assert handled is False
+    assert sends.texts == [] and sends.buttons == []
+    _assert_no_mutation(c)
+
+
+async def test_before_send_runs_once_before_the_reply(master_key: str, sends: Sends) -> None:
+    c = _container(master_key, [_order("gid://shopify/Order/1", "tavas1")])
+    order_of: list[str] = []
+
+    async def mark() -> None:
+        order_of.append(f"mark:{len(sends.buttons)}")
+
+    assert await offer_cancel(c, object(), OWNER, LANG, before_send=mark) is True  # type: ignore[arg-type]
+
+    assert order_of == ["mark:0"]
+    assert len(sends.buttons) == 1

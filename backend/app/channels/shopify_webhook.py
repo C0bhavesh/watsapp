@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import traceback
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Request, Response
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
 from app.channels.shopify_orders import (
+    IncomingOrder,
     choose_language,
     clip,
     customer_display_name,
@@ -18,10 +20,25 @@ from app.channels.shopify_orders import (
     is_eligible_for_push,
     order_from_webhook_payload,
     parse_order_created,
+    split_variant_options,
 )
 from app.channels.shopify_signature import verify_shopify_hmac
+from app.channels.v2_templates import (
+    V2_COD,
+    V2_DISPATCHED,
+    V2_OUT_FOR_DELIVERY,
+    V2_PREPAID,
+    ItemFacts,
+    OrderFacts,
+    awb_for,
+    build_payload,
+    dispatched_params,
+    new_order_params,
+    out_for_delivery_params,
+)
 from app.config.crypto import VaultError
 from app.core.health import classify_failure, record_event
+from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
@@ -214,6 +231,7 @@ async def _notify_fulfillment_events(
     # sending the shipped notification cannot stop the delivered one (both can be newly true in the
     # same event -- a delivered payload still carries tracking) and vice versa. Its own dedupe key
     # is then still written, so the notification is not silently lost.
+    awb = awb_for(fulfillment.tracking_number, fulfillment.tracking_url)
     if is_shipped:
         await _enqueue_and_send_fulfillment_notification(
             c,
@@ -227,6 +245,22 @@ async def _notify_fulfillment_events(
                 fulfillment.tracking_company or EMPTY_PARAM_PLACEHOLDER,
                 fulfillment.tracking_url or fulfillment.tracking_number or EMPTY_PARAM_PLACEHOLDER,
             ],
+            payload=(
+                await _v2_or_none(
+                    lambda: v2_fulfillment_payload(
+                        c,
+                        template=V2_DISPATCHED,
+                        phone_e164=to,
+                        params=dispatched_params(
+                            name, order.name, fulfillment.tracking_company or ""
+                        ),
+                        awb=awb,
+                    ),
+                    "shipped",
+                )
+                if awb
+                else None
+            ),
         )
     if is_out_for_delivery and not order.is_cancelled() and await _proactive_enabled(c):
         # One per fulfillment (dedupe key). Queued, not sent inline: the shipped send is this
@@ -239,6 +273,14 @@ async def _notify_fulfillment_events(
             template=TEMPLATE_NAME_OUT_FOR_DELIVERY,
             body_params=[name, order.name],
             send_inline=False,
+            payload=(
+                await _v2_or_none(
+                    lambda: _v2_out_for_delivery_payload(c, order, order_gid, name, to, awb),
+                    "out_for_delivery",
+                )
+                if awb
+                else None
+            ),
         )
     if is_delivered:
         # RTO-aware deferral: DO NOT send order_delivered now. Delhivery stamps shipment_status
@@ -285,6 +327,194 @@ async def _proactive_enabled(c: Container) -> bool:
         return False
 
 
+# A v2 payload that cannot be built (a corrupt amount, bad order facts) must never cost the customer
+# the message: the caller sends the v1 payload instead.
+_V2_BUILD_ERRORS = (ValueError, ArithmeticError, MemoryError, TypeError)
+
+
+async def _v2_or_none(
+    build: Callable[[], Awaitable[dict[str, object] | None]], what: str
+) -> dict[str, object] | None:
+    """Run a v2 payload build; on a build error log the type only (values can be PII) and return
+    None so the caller falls back to v1."""
+    try:
+        return await build()
+    except _V2_BUILD_ERRORS as exc:
+        logger.warning("v2 %s payload not built, v1 used: type=%s", what, type(exc).__name__)
+        return None
+
+
+async def _v2_out_for_delivery_payload(
+    c: Container, order: Order, order_gid: str, name: str, to: str, awb: str
+) -> dict[str, object]:
+    return await v2_fulfillment_payload(
+        c,
+        template=V2_OUT_FOR_DELIVERY,
+        phone_e164=to,
+        params=out_for_delivery_params(
+            name,
+            order.name,
+            order.is_cod_by_gateway(),
+            order.total.amount if order.total else "",
+        ),
+        awb=awb,
+        header_image=True,
+        image_url=await order_created_image(c, order_gid),
+    )
+
+
+async def _fallback_image_url(c: Container) -> str | None:
+    """The configured v2 fallback header image; only an https URL counts. A read failure -> None."""
+    try:
+        value = ((await c.config.get_plain("template_fallback_image_url")) or "").strip()
+    except Exception as exc:
+        logger.warning("template fallback image read failed: type=%s", type(exc).__name__)
+        return None
+    return value if value.startswith("https://") else None
+
+
+async def _customer_language_or_en(c: Container, phone_e164: str) -> Lang:
+    """The customer's stored Hindi/English preference; no preference or a read failure -> en."""
+    try:
+        stored = await c.ingest.get_customer_language(phone_e164)
+    except Exception as exc:
+        logger.warning("customer language read failed: type=%s", type(exc).__name__)
+        return "en"
+    return "hi" if stored == "hi" else "en"
+
+
+def order_item_facts(order: Order | None) -> tuple[ItemFacts, ...]:
+    """The order's line items as v2 template facts (colour/size split from the variant title)."""
+    if order is None:
+        return ()
+    return tuple(
+        ItemFacts(
+            title=item.title,
+            color=split_variant_options(item.variant_title)[0],
+            size=split_variant_options(item.variant_title)[1],
+            quantity=item.quantity,
+        )
+        for item in order.line_items
+    )
+
+
+async def order_created_image(c: Container, order_gid: str) -> str | None:
+    """The header photo already resolved when the order confirmation was queued (its outbox row
+    keeps ``image_url``). Mirrored line items carry no product gids, so this is the only
+    no-extra-call source. No row (push skipped the order), a non-https value or any failure ->
+    None, and the configured fallback image applies."""
+    try:
+        rows = await c.ingest.find_outbound_by_dedupe_keys([f"order_created:{order_gid}"])
+        row = rows.get(f"order_created:{order_gid}")
+        image = json.loads(row.payload_json).get("image_url") if row else None
+    except Exception as exc:
+        logger.warning("order image lookup failed: type=%s", type(exc).__name__)
+        return None
+    return image if isinstance(image, str) and image.startswith("https://") else None
+
+
+async def v2_fulfillment_payload(
+    c: Container,
+    *,
+    template: str,
+    phone_e164: str,
+    params: tuple[dict[str, str], dict[str, str]],
+    awb: str | None = None,
+    header_image: bool = False,
+    image_url: str | None = None,
+) -> dict[str, object]:
+    """Build a v2 fulfillment-lifecycle payload in the customer's stored language. ``awb`` becomes
+    the URL-button suffix; ``header_image`` marks image-header templates (product image, else the
+    configured fallback)."""
+    lang = await _customer_language_or_en(c, phone_e164)
+    fallback = await _fallback_image_url(c) if header_image else None
+    if header_image and image_url is None and fallback is None:
+        logger.warning("v2 fulfillment template has no product image and no fallback image")
+    return build_payload(
+        template,
+        lang,
+        params[0],
+        params[1],
+        image_url=image_url if header_image else None,
+        fallback_image_url=fallback,
+        url_suffix=awb,
+    )
+
+
+async def _v2_order_payload(
+    c: Container,
+    incoming: IncomingOrder,
+    mirror_order: Order | None,
+    *,
+    phone_e164: str,
+    customer_name: str | None,
+    order_name: str,
+    amount: str,
+    image_url: str | None,
+) -> dict[str, object]:
+    """Build the v2_prepaid / v2_cod payload (language-aware, all line items). Template choice
+    trusts only the payment gateway, never the app-writable "cod" tag (see the v1 comment)."""
+    is_cod = incoming.is_cod_by_gateway()
+    facts = OrderFacts(
+        customer_name=customer_name or "",
+        order_name=order_name,
+        is_cod=is_cod,
+        amount=amount,
+        items=order_item_facts(mirror_order),
+    )
+    params_en, params_hi = new_order_params(facts)
+    fallback = await _fallback_image_url(c)
+    if image_url is None and fallback is None:
+        logger.warning("v2 order template has no product image and no fallback image configured")
+    lang = await _customer_language_or_en(c, phone_e164)
+    return build_payload(
+        V2_COD if is_cod else V2_PREPAID,
+        lang,
+        params_en,
+        params_hi,
+        image_url=image_url,
+        fallback_image_url=fallback,
+        buttons=[f"order:confirm:{incoming.gid}"] if is_cod else (),
+    )
+
+
+def _v1_order_payload(
+    incoming: IncomingOrder,
+    template_name: str,
+    *,
+    customer_name: str | None,
+    order_name: str,
+    amount: str,
+    image_url: str | None,
+) -> dict[str, object]:
+    """The v1 cod_confirmation / prepaid_order payload (unchanged behaviour)."""
+    template_params: dict[str, object] = {
+        "template": template_name,
+        "language": TEMPLATE_LANGUAGE,
+        "body_params": {
+            "customer_name": customer_name or EMPTY_PARAM_PLACEHOLDER,
+            "order_id": order_name or EMPTY_PARAM_PLACEHOLDER,
+            "product_name": incoming.product_name or EMPTY_PARAM_PLACEHOLDER,
+            "product_color": incoming.product_color or EMPTY_PARAM_PLACEHOLDER,
+            "product_size": incoming.product_size or EMPTY_PARAM_PLACEHOLDER,
+            "product_amount": amount or EMPTY_PARAM_PLACEHOLDER,
+        },
+    }
+    # Only carry image_url when resolved: its absence is the drain/inline sender's signal to
+    # send with no header (a stored non-https value would be dropped there anyway).
+    if image_url is not None:
+        template_params["image_url"] = image_url
+    # prepaid_order has no BUTTONS component approved on the WABA -- only cod_confirmation gets
+    # the quick-reply buttons, baked in HERE (ingest time, when incoming.gid is known) rather
+    # than derived at send time from a template-name string check.
+    if template_name == TEMPLATE_NAME_COD:
+        template_params["buttons"] = [
+            f"order:confirm:{incoming.gid}",
+            f"order:cancel:{incoming.gid}",
+        ]
+    return template_params
+
+
 async def _enqueue_and_send_fulfillment_notification(
     c: Container,
     order_gid: str,
@@ -295,6 +525,7 @@ async def _enqueue_and_send_fulfillment_notification(
     *,
     send_timeout: float = _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS,
     send_inline: bool = True,
+    payload: dict[str, object] | None = None,
 ) -> bool:
     """Enqueue + inline-send ONE fulfillment notification. Self-contained and failure-isolated:
     it NEVER raises past this call, so one notification failing never prevents a sibling (shipped
@@ -310,6 +541,9 @@ async def _enqueue_and_send_fulfillment_notification(
     only on a genuine enqueue failure, never re-processing an already-durable notification forever.
     A failure of only the inline send (a row exists) is still ``True`` — the row is durable and
     retryable, not lost.
+
+    ``payload`` (a v2 template payload) replaces the v1 ``template``/``body_params`` envelope when
+    given; dedupe key, kind and send flags are unchanged either way.
     """
     try:
         draft = OutboundDraft(
@@ -317,7 +551,9 @@ async def _enqueue_and_send_fulfillment_notification(
             kind=dedupe_key.split(":", 1)[0],
             phone_e164=phone,
             payload_json=json.dumps(
-                {
+                payload
+                if payload is not None
+                else {
                     "template": template,
                     "language": FULFILLMENT_TEMPLATE_LANGUAGE,
                     "body_params": body_params,
@@ -534,6 +770,7 @@ async def shopify_webhook(request: Request) -> Response:
     )
 
     outbound: OutboundDraft | None = None
+    mirror_order = order_from_webhook_payload(payload)
     push_policy = await c.config.get_plain("push_policy") or "cod_only"
     staleness_hours = _staleness_hours(await c.config.get_plain("push_staleness_hours"))
     if incoming.phone_e164 and is_eligible_for_push(
@@ -558,30 +795,32 @@ async def shopify_webhook(request: Request) -> Response:
         # a DIFFERENT, higher-stakes decision than is_eligible_for_push (which stays on the
         # tag-inclusive is_cod() -- whether to push at all, not whether to show a cancel button).
         template_name = TEMPLATE_NAME_COD if incoming.is_cod_by_gateway() else TEMPLATE_NAME_PREPAID
-        template_params: dict[str, object] = {
-            "template": template_name,
-            "language": TEMPLATE_LANGUAGE,
-            "body_params": {
-                "customer_name": customer_name or EMPTY_PARAM_PLACEHOLDER,
-                "order_id": order_name or EMPTY_PARAM_PLACEHOLDER,
-                "product_name": incoming.product_name or EMPTY_PARAM_PLACEHOLDER,
-                "product_color": incoming.product_color or EMPTY_PARAM_PLACEHOLDER,
-                "product_size": incoming.product_size or EMPTY_PARAM_PLACEHOLDER,
-                "product_amount": amount or EMPTY_PARAM_PLACEHOLDER,
-            },
-        }
-        # Only carry image_url when resolved: its absence is the drain/inline sender's signal to
-        # send with no header (a stored non-https value would be dropped there anyway).
-        if image_url is not None:
-            template_params["image_url"] = image_url
-        # prepaid_order has no BUTTONS component approved on the WABA -- only cod_confirmation gets
-        # the quick-reply buttons, baked in HERE (ingest time, when incoming.gid is known) rather
-        # than derived at send time from a template-name string check.
-        if template_name == TEMPLATE_NAME_COD:
-            template_params["buttons"] = [
-                f"order:confirm:{incoming.gid}",
-                f"order:cancel:{incoming.gid}",
-            ]
+        order_phone = incoming.phone_e164  # narrowed to str above; a lambda would lose that
+        v2_params = await _v2_or_none(
+            lambda: _v2_order_payload(
+                c,
+                incoming,
+                mirror_order,
+                phone_e164=order_phone,
+                customer_name=customer_name,
+                order_name=order_name,
+                amount=amount,
+                image_url=image_url,
+            ),
+            "order",
+        )
+        template_params: dict[str, object]
+        if v2_params is not None:
+            template_params = v2_params
+        else:
+            template_params = _v1_order_payload(
+                incoming,
+                template_name,
+                customer_name=customer_name,
+                order_name=order_name,
+                amount=amount,
+                image_url=image_url,
+            )
         outbound = OutboundDraft(
             dedupe_key=f"order_created:{incoming.gid}",
             kind="order_confirmation",
@@ -594,7 +833,6 @@ async def shopify_webhook(request: Request) -> Response:
     # _mirror_order) means a mirror hiccup costs a stale row, never the customer's message.
     result = await c.ingest.ingest_order_created(webhook_id, topic, mapping, outbound)
 
-    mirror_order = order_from_webhook_payload(payload)
     if mirror_order is not None:
         await _mirror_order(c, mirror_order)
 

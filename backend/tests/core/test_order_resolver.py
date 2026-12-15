@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.core.order_resolver import resolve_by_order_name, resolve_by_phone
 from app.shopify.models import Order
 from app.store.base import MappingView
@@ -259,3 +261,31 @@ async def test_resolve_by_order_name_ownership_mismatch_returns_none() -> None:
 async def test_resolve_by_order_name_not_found_returns_none() -> None:
     result = await resolve_by_order_name(_FakeShopify(), "919999999999", "tavas999")
     assert result is None
+
+
+async def test_strict_resolve_by_phone_raises_on_full_outage() -> None:
+    from app.shopify.errors import ShopifyUnavailable
+
+    shopify = _FakeShopify(raises=ShopifyUnavailable("down"))
+
+    with pytest.raises(ShopifyUnavailable):
+        await resolve_by_phone(shopify, _FakeIngest(), "919999999999", strict=True)
+
+
+async def test_strict_resolve_by_phone_raises_on_partial_outage() -> None:
+    from app.shopify.errors import ShopifyUnavailable
+
+    phone = "+919999999999"
+    shopify = _FlakyShopify(
+        {
+            "gid://a": _order("gid://a", "tavasa", phone),
+            "gid://b": _order("gid://b", "tavasb", phone),
+        },
+        failing_gid="gid://a",
+    )
+    ingest = _FakeIngest(
+        mappings=[_mapping("gid://a", "tavasa", phone), _mapping("gid://b", "tavasb", phone)]
+    )
+
+    with pytest.raises(ShopifyUnavailable):
+        await resolve_by_phone(shopify, ingest, "919999999999", strict=True)

@@ -6,6 +6,8 @@ too). This job sweeps the due rows and decides for real: ad2ship first (reliable
 leaky Shopify heuristic only when ad2ship can't be read. Only a confirmed genuine delivery sends.
 """
 
+import json
+
 import httpx
 import pytest
 
@@ -514,3 +516,69 @@ async def test_job_runs_via_cron_endpoint() -> None:
     body = resp.json()
     assert body["job"] == "delivery_confirm"
     assert body["result"]["swept"] == 0  # fresh container, nothing due
+
+
+async def test_v2_delivered_sends_v2_delivered_with_item_facts_and_fallback_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from app.shopify.models import LineItem
+
+    c = get_container()
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+    _install_sender(monkeypatch)
+    _install_ad2ship(monkeypatch, _tracking("delivered"))
+    await _seed()
+    c.ingest.orders[ORDER_GID] = replace(  # type: ignore[attr-defined]
+        c.ingest.orders[ORDER_GID],  # type: ignore[attr-defined]
+        line_items=(LineItem(title="Kurta", quantity=2, variant_title="Cream / M", price=None),),
+    )
+    await run_delivery_confirm(c)
+    params = json.loads(c.ingest.outbound[DEDUPE].payload_json)  # type: ignore[attr-defined]
+    assert params["template"] == "v2_delivered"
+    assert params["language"] == "en"
+    assert params["body_params"] == {
+        "customer_name": "-",
+        "order_id": "tavas3908",
+        "product_name": "Kurta",
+        "product_color": "Cream",
+        "product_size": "M",
+        "total_quantity": "2",
+    }
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+    assert "url_suffix" not in params
+
+
+async def test_v2_delivered_uses_stored_hindi_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    c = get_container()
+    await c.ingest.set_customer_language(PHONE, "hi")
+    _install_sender(monkeypatch)
+    _install_ad2ship(monkeypatch, _tracking("delivered"))
+    await _seed()
+    await run_delivery_confirm(c)
+    params = json.loads(c.ingest.outbound[DEDUPE].payload_json)  # type: ignore[attr-defined]
+    assert params["template"] == "v2_delivered"
+    assert params["language"] == "hi"
+
+
+async def test_v2_delivered_reuses_order_created_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.store.base import OutboundDraft
+
+    c = get_container()
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+    _install_sender(monkeypatch)
+    _install_ad2ship(monkeypatch, _tracking("delivered"))
+    await _seed()
+    await c.ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"order_created:{ORDER_GID}",
+            kind="order_created",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_cod", "image_url": "https://x.example/a.jpg"}),
+        )
+    )
+    await run_delivery_confirm(c)
+    params = json.loads(c.ingest.outbound[DEDUPE].payload_json)  # type: ignore[attr-defined]
+    assert params["image_url"] == "https://x.example/a.jpg"
+    assert params["fallback_image_url"] == "https://cdn.example.com/fb.jpg"

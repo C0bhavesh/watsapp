@@ -36,6 +36,13 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.admin.controls import AdminControls, load_controls
+from app.channels.v2_templates import (
+    V2_COD,
+    V2_DELAYED,
+    V2_DELIVERED,
+    V2_DISPATCHED,
+    V2_OUT_FOR_DELIVERY,
+)
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_sender import (
     SendResult,
@@ -43,8 +50,11 @@ from app.channels.whatsapp_sender import (
     send_ops_alert,
     send_template,
 )
+from app.core.language_switch import LANG_RESEND_KIND
 from app.core.notify_guard import (
+    KIND_DELAYED,
     KIND_DELIVERED,
+    KIND_OUT_FOR_DELIVERY,
     KIND_SHIPPED,
     PROACTIVE_KINDS,
     PROACTIVE_OFF_SUPPRESS_CODE,
@@ -82,10 +92,27 @@ _FULFILLMENT_DEDUPE_PREFIXES = (
 # order_mappings.status, only the order-confirmation family does that (see the dedupe-family gate
 # near the end of send_one_outbound).
 _ADMIN_RESEND_DEDUPE_PREFIXES = ("admin_resend:",)
+# The one Hindi resend of a customer's last v2 template after a switch to Hindi
+# (core/language_switch.py). Its trailing gid is whichever the original row carried (order or
+# fulfillment) and it has no mapping-status side effect. It passes the gates of the row it copies
+# (see _LANG_RESEND_FULFILLMENT_KINDS / _AWAITING_ANSWER_STATUSES in send_one_outbound).
+_LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
+# A lang_resend copy of a fulfillment template is gated as that fulfillment kind: always
+# stale-checked (it is a resend by definition), and an OFD/delayed copy obeys the proactive switch.
+_LANG_RESEND_FULFILLMENT_KINDS = {
+    V2_DISPATCHED: KIND_SHIPPED,
+    V2_OUT_FOR_DELIVERY: KIND_OUT_FOR_DELIVERY,
+    V2_DELAYED: KIND_DELAYED,
+    V2_DELIVERED: KIND_DELIVERED,
+}
+# A lang_resend copy of the COD confirmation only goes out while its Confirm/Cancel buttons can
+# still mean something: the order has not been answered (confirmed / cancel requested / cancelled).
+_AWAITING_ANSWER_STATUSES = frozenset({"pending", "template_sent"})
 _DEDUPE_PREFIXES = (
     _ORDER_CONFIRMATION_DEDUPE_PREFIXES
     + _FULFILLMENT_DEDUPE_PREFIXES
     + _ADMIN_RESEND_DEDUPE_PREFIXES
+    + _LANG_RESEND_DEDUPE_PREFIXES
 )
 # Rows claimed per cron tick. Kept small so a run comfortably fits inside any reasonable
 # per-invocation time budget: send_template's per-call timeout is 20s, and Vercel's platform
@@ -168,6 +195,9 @@ class TemplatePayload:
     body_params: dict[str, str] | list[str]
     image_url: str | None = None
     buttons: list[str] = field(default_factory=list)
+    url_suffix: str | None = None
+    fallback_image_url: str | None = None
+    body_params_hi: dict[str, str] | None = None
 
 
 def _gid_from_dedupe_key(dedupe_key: str) -> str | None:
@@ -186,6 +216,25 @@ def _gid_from_dedupe_key(dedupe_key: str) -> str | None:
             gid = dedupe_key[len(prefix) :]
             return gid if gid.startswith("gid://") else None
     return None
+
+
+def _template_name(payload_json: str) -> str:
+    """The payload's template name, or "" if it has none (a bad row fails in parse_payload)."""
+    try:
+        payload = json.loads(payload_json)
+    except ValueError:
+        return ""
+    template = payload.get("template") if isinstance(payload, dict) else None
+    return template if isinstance(template, str) else ""
+
+
+async def _order_awaits_answer(c: Container, phone_e164: str, order_gid: str) -> bool:
+    """True while the order's mapping is still pending/template_sent. A mapping that cannot be
+    found (erased, or not among the phone's recent orders) counts as answered: fail closed."""
+    for mapping in await c.ingest.find_mappings_by_phone(phone_e164, limit=50):
+        if mapping.order_gid == order_gid:
+            return mapping.status in _AWAITING_ANSWER_STATUSES
+    return False
 
 
 def parse_payload(payload_json: str) -> TemplatePayload | None:
@@ -233,12 +282,28 @@ def parse_payload(payload_json: str) -> TemplatePayload | None:
         if isinstance(raw_buttons, list) and all(isinstance(b, str) for b in raw_buttons)
         else []
     )
+    raw_suffix = data.get("url_suffix")
+    url_suffix = raw_suffix if isinstance(raw_suffix, str) and raw_suffix else None
+    fallback = data.get("fallback_image_url")
+    fallback_image_url = (
+        fallback if isinstance(fallback, str) and fallback.startswith("https://") else None
+    )
+    raw_hi = data.get("body_params_hi")
+    body_params_hi = (
+        raw_hi
+        if isinstance(raw_hi, dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_hi.items())
+        else None
+    )
     return TemplatePayload(
         template=fields["template"],
         language=fields["language"],
         body_params=body_params,
         image_url=image_url,
         buttons=buttons,
+        url_suffix=url_suffix,
+        fallback_image_url=fallback_image_url,
+        body_params_hi=body_params_hi,
     )
 
 
@@ -353,7 +418,29 @@ async def send_one_outbound(
         await c.ingest.mark_outbound_suppressed(row.id)
         return OUTCOME_SUPPRESSED
 
+    template = _template_name(row.payload_json)
     kind = kind_of(row.dedupe_key)
+    stale_check = needs_stale_check(kind, row.retry_count)
+    if kind == LANG_RESEND_KIND:
+        if template == V2_COD:
+            try:
+                awaiting = await _order_awaits_answer(c, row.phone_e164, gid)
+            except Exception as exc:
+                logger.warning(
+                    "outbox drain: mapping check failed for row %s: %s (retry queued)",
+                    row.id,
+                    type(exc).__name__,
+                )
+                await c.ingest.bump_outbound_attempt(row.id, "stale_check_error")
+                return OUTCOME_RETRY
+            if not awaiting:
+                logger.info("outbox drain: row %s (%s) suppressed as stale", row.id, kind)
+                await c.ingest.mark_outbound_suppressed(row.id, STALE_SUPPRESS_CODE)
+                return OUTCOME_SUPPRESSED
+        original_kind = _LANG_RESEND_FULFILLMENT_KINDS.get(template)
+        if original_kind is not None:
+            kind = original_kind
+            stale_check = True
     # Proactive shipping kill switch: the webhook only queues proactive rows (send_inline=False)
     # for the drain, and a Meta 5xx / connect-phase error / stale_check_error can bump one back to
     # 'queued' -- so the switch must be re-checked HERE too, or a proactive row still goes out after
@@ -363,7 +450,7 @@ async def send_one_outbound(
         logger.info("outbox drain: row %s (%s) suppressed (proactive_shipping off)", row.id, kind)
         await c.ingest.mark_outbound_suppressed(row.id, PROACTIVE_OFF_SUPPRESS_CODE)
         return OUTCOME_SUPPRESSED
-    if needs_stale_check(kind, row.retry_count):
+    if stale_check:
         # A resend, or a proactive message: drop it if the order moved past it meanwhile.
         try:
             notify_state = await c.ingest.get_fulfillment_notify_state(gid)
@@ -401,31 +488,25 @@ async def send_one_outbound(
     body_params = payload.body_params
 
     async def _send(header_image_url: str | None) -> SendResult:
-        # Only pass `timeout` when the caller supplied one, so the default (cron) path keeps
-        # send_template's own 20s default untouched — the inline path passes a short httpx timeout.
-        if timeout is None:
-            coro = send_template(
-                c.http,
-                cfg,
-                row.phone_e164,
-                payload.template,
-                payload.language,
-                body_params,
-                button_payloads=buttons,
-                header_image_url=header_image_url,
-            )
-        else:
-            coro = send_template(
-                c.http,
-                cfg,
-                row.phone_e164,
-                payload.template,
-                payload.language,
-                body_params,
-                button_payloads=buttons,
-                header_image_url=header_image_url,
-                timeout=timeout,
-            )
+        # Only pass `timeout` / `url_button_suffix` when set, so v1 payloads and the default (cron)
+        # path keep send_template's own defaults untouched — the inline path passes a short httpx
+        # timeout; a v2 URL-button template carries its AWB suffix.
+        extra: dict[str, float | str] = {}
+        if payload.url_suffix is not None:
+            extra["url_button_suffix"] = payload.url_suffix
+        if timeout is not None:
+            extra["timeout"] = timeout
+        coro = send_template(
+            c.http,
+            cfg,
+            row.phone_e164,
+            payload.template,
+            payload.language,
+            body_params,
+            button_payloads=buttons,
+            header_image_url=header_image_url,
+            **extra,  # type: ignore[arg-type]
+        )
         # Inline path only: bound the HTTP send with a REAL total-elapsed wait_for, so a connection
         # that hangs past the budget (beyond what the smaller httpx per-op timeout catches) cannot
         # hold the Shopify ack. This wraps ONLY the send — the terminal DB writes below run outside
@@ -450,10 +531,11 @@ async def send_one_outbound(
         ):
             logger.warning(
                 "outbox drain: row %s header image unfetchable (Meta media error); "
-                "retrying image-less",
+                "retrying with %s",
                 row.id,
+                "fallback image" if payload.fallback_image_url else "no image",
             )
-            result = await _send(None)
+            result = await _send(payload.fallback_image_url)
     except WhatsAppSendError as exc:
         # Inline path: any transport error is an AMBIGUOUS-acceptance case (Meta may have received
         # the request but we never read its response), so it must NOT be requeued. Re-raise so

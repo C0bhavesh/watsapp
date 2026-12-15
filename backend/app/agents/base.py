@@ -98,6 +98,12 @@ CASE_HINT = (
     "to one short sentence."
 )
 
+# Appended when the chat language is Hindi (the customer chose Hindi, spec 2026-12-15 section 7).
+HINDI_HINT = (
+    "This customer has chosen Hindi: reply in simple everyday Hindi written in Devanagari, "
+    "keeping common English words as people say them (ऑर्डर, डिलीवरी, कूरियर)."
+)
+
 
 @dataclass(frozen=True)
 class AgentContext:
@@ -120,8 +126,9 @@ class AgentContext:
     # disclosure control, so agents must render ONLY these into the prompt -- anything omitted
     # never reaches the model, and so can never reach the customer.
     reveal_fields: tuple[str, ...] = DEFAULT_REVEAL_FIELDS
-    # The configured default language (AdminControls.default_language), used for the fixed
-    # fallback copy so a non-English-speaking customer's failed turn is not answered in English.
+    # The chat language: the customer's stored Hindi/English choice, else the configured default
+    # (AdminControls.default_language). Used for the fixed fallback copy so a non-English-speaking
+    # customer's failed turn is not answered in English; "hi" also adds HINDI_HINT to the prompt.
     language: str = DEFAULT_LANGUAGE
     timeout: float = 20.0
     # Set by conversation.py when the customer's message contained a number-shaped token that
@@ -168,7 +175,8 @@ def personality_for(context: AgentContext) -> str:
     remove them), then the owner-editable ``brand_voice`` knowledge -- without this the seed
     was loaded every turn and silently ignored, so editing brand voice in the admin panel
     changed nothing -- then the returning-customer hint when the customer is a VIP, then the
-    open-case hint while a human is handling a support case for this conversation.
+    open-case hint while a human is handling a support case for this conversation, then the
+    Hindi hint when the chat language is Hindi.
     """
     parts = [PERSONALITY]
     brand_voice = context.knowledge.get("brand_voice", "").strip()
@@ -181,6 +189,8 @@ def personality_for(context: AgentContext) -> str:
         parts.append(VIP_HINT)
     if context.open_case:
         parts.append(CASE_HINT)
+    if context.language == "hi":
+        parts.append(HINDI_HINT)
     return "\n\n".join(parts)
 
 

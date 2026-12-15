@@ -235,6 +235,32 @@ async def test_send_template_prepends_image_header_when_url_supplied() -> None:
     assert [c["type"] for c in components] == ["header", "body", "button"]
 
 
+async def test_send_template_adds_url_button_suffix() -> None:
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.read())
+        return httpx.Response(200, json={"messages": [{"id": "wamid.U1"}]})
+
+    await send_template(
+        client_with(handler),
+        CFG,
+        "+919800000001",
+        "v2_dispatched",
+        "hi",
+        {"customer_name": "Priya", "order_id": "#1", "courier_name": "Delhivery"},
+        url_button_suffix="1234567890123",
+    )
+    template = captured["body"]["template"]
+    assert template["language"] == {"code": "hi"}
+    assert template["components"][-1] == {
+        "type": "button",
+        "sub_type": "url",
+        "index": "0",
+        "parameters": [{"type": "text", "text": "1234567890123"}],
+    }
+
+
 async def test_send_template_drops_non_https_header_image() -> None:
     # Defense-in-depth: the shared low-level sender must not forward an unvalidated header URL to
     # Meta. Callers already https-check upstream, but a future caller passing a non-https URL must

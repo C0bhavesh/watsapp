@@ -1,16 +1,20 @@
 """proactive_shipping sweep: out-for-delivery and delayed-in-transit, once per fulfillment."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
+from app.channels.shopify_webhook import TEMPLATE_NAME_DELAYED
+from app.core.notify_guard import KIND_DELAYED
 from app.core.transit_delay import ist_today
 from app.deps import get_container, reset_container
-from app.jobs.proactive_shipping import run_proactive_shipping
+from app.jobs.proactive_shipping import _notify, run_proactive_shipping
 from app.shopify.ad2ship import Ad2shipTracking
-from app.shopify.models import Fulfillment, Order
+from app.shopify.models import Fulfillment, Money, Order
+from app.store.base import TransitCandidate
 
 PHONE = "+919664290413"
 NOW = datetime.now(UTC)
@@ -124,11 +128,9 @@ async def test_no_scan_for_n_days_sends_the_delayed_message_once(
     result = await run_proactive_shipping(get_container())
     assert result["delayed"] == 1
     key = f"fulfillment_delayed_in_transit:{fgid}"
-    assert _payload(key) == {
-        "template": "order_delayed_in_transit",
-        "language": "en",
-        "body_params": ["-", "tavas1002"],
-    }
+    delayed = _payload(key)
+    assert delayed["template"] == "v2_delayed"
+    assert delayed["body_params"]["order_id"] == "tavas1002"  # type: ignore[index]
     assert sends == [4.0]
     again = await run_proactive_shipping(get_container())
     assert again["checked"] == 0  # excluded once messaged (and recently checked)
@@ -152,7 +154,7 @@ async def test_out_for_delivery_found_by_the_sweep_is_sent(
     _ad2ship(monkeypatch, {"AWB1004": _tracking("out_for_delivery", TODAY)})
     result = await run_proactive_shipping(get_container())
     assert result["out_for_delivery"] == 1
-    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
 
 
 async def test_out_for_delivery_newer_than_delay_window_is_notified(
@@ -164,7 +166,7 @@ async def test_out_for_delivery_newer_than_delay_window_is_notified(
     _ad2ship(monkeypatch, {"AWB1010": _tracking("out_for_delivery", TODAY)})
     result = await run_proactive_shipping(get_container())
     assert result["out_for_delivery"] == 1
-    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
 
 
 async def test_recent_in_transit_newer_than_delay_window_is_not_flagged_delayed(
@@ -234,3 +236,139 @@ def test_job_is_registered() -> None:
     from app.jobs.router import JOBS
 
     assert "proactive_shipping" in JOBS
+
+
+async def _v2_on() -> None:
+    c = get_container()
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+
+
+async def test_v2_delayed_sends_v2_delayed_with_awb(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1020)
+    _ad2ship(monkeypatch, {"AWB1020": _tracking("in_transit", TODAY - timedelta(days=3))})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_delayed_in_transit:{fgid}")
+    assert params["template"] == "v2_delayed"
+    assert params["language"] == "en"
+    assert params["body_params"] == {
+        "customer_name": "-",
+        "order_id": "tavas1020",
+        "courier_name": "Delhivery",
+    }
+    assert params["url_suffix"] == "AWB1020"
+    assert "image_url" not in params
+
+
+async def test_v2_out_for_delivery_sweep_uses_fallback_image_and_awb(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1021)
+    _ad2ship(monkeypatch, {"AWB1021": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["template"] == "v2_out_for_delivery"
+    assert params["body_params"]["payment_line"] == (  # type: ignore[index]
+        "Already paid, nothing to pay at delivery"
+    )
+    assert params["url_suffix"] == "AWB1021"
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+
+
+async def test_v2_sweep_uses_stored_hindi_language(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    await get_container().ingest.set_customer_language(PHONE, "hi")
+    fgid = await _seed(1022)
+    _ad2ship(monkeypatch, {"AWB1022": _tracking("in_transit", TODAY - timedelta(days=3))})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_delayed_in_transit:{fgid}")
+    assert params["template"] == "v2_delayed"
+    assert params["language"] == "hi"
+
+
+async def test_v2_sweep_without_awb_falls_back_to_v1(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1023)
+    store = get_container().ingest
+    await store.upsert_fulfillment(
+        "gid://shopify/Order/1023",
+        Fulfillment(
+            gid=fgid,
+            status="success",
+            tracking_company="Delhivery",
+            tracking_number="   ",
+            tracking_url=None,
+            created_at=(NOW - timedelta(days=5)).isoformat(),
+        ),
+    )
+    cand = TransitCandidate(
+        fulfillment_gid=fgid,
+        order_gid="gid://shopify/Order/1023",
+        tracking_number="   ",
+        shipped_at=NOW - timedelta(days=5),
+    )
+    assert await _notify(get_container(), cand, KIND_DELAYED, TEMPLATE_NAME_DELAYED)
+    assert (
+        _payload(f"fulfillment_delayed_in_transit:{fgid}")["template"] == "order_delayed_in_transit"
+    )
+
+
+async def _seed_order_created(n: int, image: str) -> None:
+    from app.store.base import OutboundDraft
+
+    await get_container().ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"order_created:gid://shopify/Order/{n}",
+            kind="order_created",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_cod", "image_url": image}),
+        )
+    )
+
+
+async def test_v2_out_for_delivery_sweep_reuses_order_created_image(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1024)
+    await _seed_order_created(1024, "https://cdn.shopify.com/kurta.jpg")
+    _ad2ship(monkeypatch, {"AWB1024": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["image_url"] == "https://cdn.shopify.com/kurta.jpg"
+
+
+async def test_v2_out_for_delivery_sweep_non_https_stored_image_uses_fallback(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1025)
+    await _seed_order_created(1025, "http://insecure.example.com/x.jpg")
+    _ad2ship(monkeypatch, {"AWB1025": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+
+
+async def test_v2_out_for_delivery_sweep_with_an_absurd_amount_falls_back_to_v1(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1030)
+    store = get_container().ingest
+    order_gid = "gid://shopify/Order/1030"
+    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
+        store.orders[order_gid],  # type: ignore[attr-defined]
+        total=Money(amount="99999999999", currency="INR"),
+    )
+    _ad2ship(monkeypatch, {"AWB1030": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["template"] == "order_out_for_delivery"

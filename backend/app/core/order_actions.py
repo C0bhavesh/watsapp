@@ -23,7 +23,9 @@ from app.channels.whatsapp_inbound import InboundButton, InboundInteractive
 from app.channels.whatsapp_sender import WhatsAppSendError, send_buttons, send_text
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
+from app.core.language_switch import stored_language
 from app.core.order_resolver import resolve_by_gid
+from app.core.phone import normalize_phone
 from app.core.send_policy import send_decision
 from app.core.size_change import (
     SIZE_CHANGE_ACTION,
@@ -115,7 +117,7 @@ def _payload_of(event: Event) -> str:
     return event.payload if isinstance(event, InboundButton) else event.button_id
 
 
-async def _safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str) -> None:
+async def safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str) -> None:
     """Send a reply, swallowing a transport failure so dispatch never raises."""
     try:
         await send_text(c.http, cfg, to, body)
@@ -123,7 +125,7 @@ async def _safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str)
         logger.warning("button dispatch: reply send failed (transport)")
 
 
-async def _safe_send_buttons(
+async def safe_send_buttons(
     c: Container, cfg: WhatsAppConfig, to: str, body_text: str, buttons: list[tuple[str, str]]
 ) -> None:
     try:
@@ -149,11 +151,13 @@ async def dispatch_button(c: Container, event: Event) -> None:
     if cfg is None:
         logger.warning("button dispatch: whatsapp not configured; tap ignored")
         return
-    default_lang = controls.default_language
+    # The customer's stored Hindi/English choice wins; else the order's locale, else the default.
+    preferred = await stored_language(c.ingest, normalize_phone(event.wa_id))
+    default_lang = preferred or controls.default_language
 
     parsed = _parse_payload(_payload_of(event))
     if parsed is None:
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", default_lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", default_lang))
         return
     action, gid = parsed
 
@@ -164,9 +168,9 @@ async def dispatch_button(c: Container, event: Event) -> None:
             # Unknown or foreign gid -> the same non-enumerable refusal; NO order detail leaked.
             # Abort is a harmless no-op ack even when unresolved.
             key = "cancel_kept" if action == "cancel_abort" else "not_found"
-            await _safe_send_text(c, cfg, event.wa_id, copy_for(key, default_lang))
+            await safe_send_text(c, cfg, event.wa_id, copy_for(key, default_lang))
             return
-        lang = choose_language(auth.order.customer_locale, default_lang)
+        lang = preferred or choose_language(auth.order.customer_locale, default_lang)
 
         if action == "confirm":
             await _handle_confirm(c, cfg, event, auth, controls, lang, gid)
@@ -179,7 +183,7 @@ async def dispatch_button(c: Container, event: Event) -> None:
         elif action == "size_keep":
             await _handle_size_keep(c, cfg, event, auth, lang)
         else:  # cancel_abort
-            await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_kept", lang))
+            await safe_send_text(c, cfg, event.wa_id, copy_for("cancel_kept", lang))
     except ShopifyError as exc:
         # A mutation/transport error mid-flow. Audit the ATTEMPTED mutation symmetrically — a
         # FAILED confirm/cancel must leave an order_actions row too, not only successes — covering
@@ -197,10 +201,10 @@ async def dispatch_button(c: Container, event: Event) -> None:
                 "error",
                 _shopify_error_detail(exc),
             )
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
     except Exception:
         logger.exception("button dispatch: unexpected error for action=%s", action)
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
 
 
 async def _handle_confirm(
@@ -214,19 +218,19 @@ async def _handle_confirm(
 ) -> None:
     order = auth.order
     if order.is_cancelled():
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     confirmed_text = copy_for("order_confirmed", lang).format(order_name=order.name)
     if _has_any_tag(order.tags, controls.tags.confirmed):
         # Idempotent re-tap: the confirmed tag is already on the live order -> no second mutation.
         # "your order has been confirmed" is still accurate on a re-tap, so both branches converge
         # on the same reply.
-        await _safe_send_text(c, cfg, event.wa_id, confirmed_text)
+        await safe_send_text(c, cfg, event.wa_id, confirmed_text)
         return
     await c.shopify.add_tags(auth, controls.tags.confirmed)
     await c.ingest.record_order_action(gid, "confirm", event.wa_id, event.message_id, "ok", None)
     await c.ingest.set_mapping_status(gid, "confirmed")
-    await _safe_send_text(c, cfg, event.wa_id, confirmed_text)
+    await safe_send_text(c, cfg, event.wa_id, confirmed_text)
 
 
 async def _handle_cancel_request(
@@ -237,26 +241,55 @@ async def _handle_cancel_request(
     lang: str,
     gid: str,
 ) -> None:
+    await ask_cancel_confirmation(c, cfg, event.wa_id, auth, lang, gid)
+
+
+def is_cancel_eligible(order: Order) -> bool:
+    """Not cancelled, Cash on Delivery by Shopify's own gateway, and not yet dispatched."""
+    return not order.is_cancelled() and order.is_cod_by_gateway() and not _is_dispatched(order)
+
+
+async def ask_cancel_confirmation(
+    c: Container,
+    cfg: WhatsAppConfig,
+    wa_id: str,
+    auth: AuthorizedOrder,
+    lang: str,
+    gid: str,
+    *,
+    named: bool = False,
+) -> None:
+    """Re-check cancel eligibility on the live ``auth.order`` and, if eligible, send the two-phase
+    "are you sure?" buttons; otherwise send the matching refusal. NEVER mutates -- the only cancel
+    mutation is the later ``order:cancel:confirm:{gid}`` tap. Shared by the Cancel-button tap and
+    a typed "cancel" (core.cancel_offer). ``named`` (typed cancel only) uses the ``*_named`` copy
+    that states the order name, since no button message identifies the order there."""
     order = auth.order
+
+    def text(key: str) -> str:
+        if named:
+            return copy_for(f"{key}_named", lang).format(order_name=order.name)
+        return copy_for(key, lang)
+
     if order.is_cancelled():
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await safe_send_text(c, cfg, wa_id, text("already_cancelled"))
         return
     if not order.is_cod_by_gateway():
         # Only Cash on Delivery orders are cancellable at all -- a prepaid order refuses here
         # regardless of dispatch status (owner decision, 2026-08-21). Trust ONLY Shopify's payment
         # gateway, never the app-writable "cod" tag (is_cod_by_gateway; security review 2026-08-22).
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_not_available_prepaid", lang))
+        await safe_send_text(c, cfg, wa_id, text("cancel_not_available_prepaid"))
         return
     if _is_dispatched(order):
         # Cancel-before-dispatch only: a shipped order cannot be cancelled here (handoff).
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_too_late", lang))
+        await safe_send_text(c, cfg, wa_id, text("cancel_too_late"))
         return
     # Two-phase: the first tap ONLY asks. No mutation until the confirm tap.
-    await _safe_send_buttons(
+    await safe_send_buttons(
         c,
         cfg,
-        event.wa_id,
-        copy_for("cancel_are_you_sure", lang),
+        wa_id,
+        text("cancel_are_you_sure"),
         [
             (f"order:cancel:confirm:{gid}", copy_for("cancel_yes_title", lang)),
             (f"order:cancel:abort:{gid}", copy_for("cancel_no_title", lang)),
@@ -275,7 +308,7 @@ async def _handle_cancel_confirm(
 ) -> None:
     order = auth.order
     if order.is_cancelled():
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     if not order.is_cod_by_gateway():
         # Independent re-check, same as _handle_cancel_request: a prepaid order must never be
@@ -283,16 +316,16 @@ async def _handle_cancel_confirm(
         # decision, 2026-08-21). This is the actual mutation gate -- the check here is the one
         # that matters most, so it too trusts ONLY Shopify's payment gateway, never the
         # app-writable "cod" tag (is_cod_by_gateway; security review 2026-08-22).
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_not_available_prepaid", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("cancel_not_available_prepaid", lang))
         return
     if _is_dispatched(order):
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_too_late", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("cancel_too_late", lang))
         return
     if _has_any_tag(order.tags, controls.tags.cancel_requested):
         # The provisional tag is already on the order: a prior tap requested the (async)
         # orderCancel which has not yet reflected as cancelledAt. Do NOT fire a second
         # orderCancel — confirm the pending state instead (idempotency).
-        await _safe_send_text(
+        await safe_send_text(
             c, cfg, event.wa_id, copy_for("cancel_requested", lang).format(order_name=order.name)
         )
         return
@@ -310,12 +343,12 @@ async def _handle_cancel_confirm(
         await c.ingest.record_order_action(
             gid, "cancel_requested", event.wa_id, event.message_id, "error", errors_json
         )
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_failed", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("cancel_failed", lang))
         return
     await c.ingest.record_order_action(
         gid, "cancel_requested", event.wa_id, event.message_id, "ok", None
     )
-    await _safe_send_text(
+    await safe_send_text(
         c, cfg, event.wa_id, copy_for("cancel_requested", lang).format(order_name=order.name)
     )
 
@@ -339,7 +372,7 @@ async def _handle_size_confirm(
         # already decoded this same payload, so a re-decode cannot return None here. (The removed
         # `payload.order_gid != gid` check was dead -- `gid` is parsed FROM this payload's order
         # gid, so they are always equal; a foreign order is caught by resolve_by_gid, not here.)
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
         return
     if controls.size_change != "on":
         # The owner turned the feature off between the offer and this tap (re-checked here, like
@@ -348,16 +381,16 @@ async def _handle_size_confirm(
         await _size_change_case(c, cfg, event, controls, gid, lang, "disabled", None)
         return
     if order.is_cancelled():
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     if _has_any_tag(order.tags, [SIZE_CHANGED_TAG]):
         # Idempotent re-tap: the live order already carries the tag -> no second edit.
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     line = next((ln for ln in live_lines(order) if ln.gid == payload.line_gid), None)
     if line is None or line.variant_gid != payload.old_variant_gid:
         # The line was swapped out already, or no longer holds the old variant -> nothing to do.
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     if line.product_gid is None:
         await _size_change_case(c, cfg, event, controls, gid, lang, "no_size_option", None)
@@ -388,20 +421,20 @@ async def _handle_size_confirm(
     )
     disposition = disposition_for(decision.reason)
     if disposition == "too_late":
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_too_late", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_too_late", lang))
         return
     if disposition == "cancelled":
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     if disposition == "same_size":
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     if decision.reason == "already_changed":
         # The cheap early check (prior_size_edit) found a started/ok row for this order whose tag
         # is not yet on the live order -- a prior/concurrent edit already owns the one allowed
         # attempt. Say it is already changed; do NOT open a new case, claim, or edit again (the
         # first attempt's own failure path, if any, already handed over). Mirrors a losing claim.
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     if (
         decision.reason != "ok"
@@ -434,7 +467,7 @@ async def _handle_size_confirm(
     if not claimed:
         # A concurrent/earlier tap already claimed the one edit -> say it is already being applied;
         # the loser must NOT edit, open a case, or send a failure message.
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
     try:
         await c.shopify.edit_order_variant(
@@ -455,7 +488,7 @@ async def _handle_size_confirm(
             json.dumps({"reason": exc.reason}),
         )
         await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
         return
     except ShopifyError as exc:
         # A GraphQL userError means the edit definitely did NOT commit; a TRANSPORT error (timeout
@@ -476,7 +509,7 @@ async def _handle_size_confirm(
         )
         owner_text = size_change_unknown_outcome_alert_text(order.name) if transport else None
         await hand_over_to_team(c, cfg, controls, event.wa_id, lang, owner_alert_text=owner_text)
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
         return
     except Exception:
         # An UNEXPECTED non-Shopify error after `started` (a bug, not a known Shopify failure).
@@ -490,7 +523,7 @@ async def _handle_size_confirm(
     # always confirm with size_change_done.
     await _record_size_change_committed(c, auth, event, gid)
     new_size = size_of_variant(decision.target) or requested_size or ""
-    await _safe_send_text(
+    await safe_send_text(
         c,
         cfg,
         event.wa_id,
@@ -526,9 +559,9 @@ async def _handle_size_keep(
     already applied, e.g. a Confirm landed first), say so rather than the misleading 'your order
     stays exactly as it is'."""
     if _has_any_tag(auth.order.tags, [SIZE_CHANGED_TAG]):
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_already", lang))
         return
-    await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_kept", lang))
+    await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_kept", lang))
 
 
 async def _size_change_case(
@@ -554,11 +587,11 @@ async def _size_change_case(
     )
     await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
     if reason == "size_unavailable" and size is not None:
-        await _safe_send_text(
+        await safe_send_text(
             c, cfg, event.wa_id, copy_for("size_change_unavailable", lang).format(new=size)
         )
     else:
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_failed", lang))
 
 
 async def _add_tags_best_effort(c: Container, auth: AuthorizedOrder, tags: list[str]) -> None:

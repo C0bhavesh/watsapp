@@ -1,3 +1,5 @@
+import pytest
+
 from app.channels.copy import copy_for
 from app.core.size_change import SizeChangeFacts, encode_size_payload
 from app.core.size_change_flow import evaluate_size_change, prior_size_edit
@@ -95,12 +97,15 @@ async def _eval(
     line: int | None = None,
     size: str = "L",
     language: str = "en",
+    preferred: str | None = None,
     ingest: InMemoryIngestStore | None = None,
 ):
     shopify = _FakeShopify(order, variants, variants_raises=variants_raises)
     ingest = ingest or InMemoryIngestStore()
     facts = SizeChangeFacts(GID, line, size)
-    outcome = await evaluate_size_change(shopify, ingest, WA_ID, facts, language)
+    outcome = await evaluate_size_change(
+        shopify, ingest, WA_ID, facts, language, preferred=preferred
+    )
     return outcome, shopify
 
 
@@ -274,6 +279,16 @@ async def test_offer_falls_back_to_default_language_without_a_locale() -> None:
     outcome, _ = await _eval(_order(customer_locale=None), language="hi")
     assert outcome.buttons is not None
     assert outcome.text == copy_for("size_change_ask", "hi").format(
+        order="tavas6220", product="Kurta (Black)", old="M", new="L"
+    )
+
+
+@pytest.mark.parametrize(("preferred", "locale"), [("hi", "en-IN"), ("en", "hi-IN")])
+async def test_customer_preference_beats_the_order_locale(preferred: str, locale: str) -> None:
+    # Parity with dispatch_button (Task 10): the stored preference wins over the order locale.
+    outcome, _ = await _eval(_order(customer_locale=locale), language="gu", preferred=preferred)
+    assert outcome.buttons is not None
+    assert outcome.text == copy_for("size_change_ask", preferred).format(
         order="tavas6220", product="Kurta (Black)", old="M", new="L"
     )
 

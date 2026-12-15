@@ -153,6 +153,73 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "hinglish": "Nahi, rakhein",
         "gu": "ના, રહેવા દો",
     },
+    # Typed-"cancel" variants (core.cancel_offer) that NAME the order, since the customer did not
+    # tap a button on a specific order message. {order_name} is interpolated via str.format() in
+    # order_actions.ask_cancel_confirmation. The button-tap path keeps the unnamed keys above/below.
+    "cancel_are_you_sure_named": {
+        "en": "Do you want to cancel order {order_name}? This cannot be undone.",
+        "hi": "क्या आप ऑर्डर {order_name} कैंसल करना चाहते हैं? इसे बाद में वापस नहीं किया जा सकता।",
+        "hinglish": (
+            "Kya aap order {order_name} cancel karna chahte hain? Yeh baad mein wapas nahi hoga."
+        ),
+        "gu": "શું તમે ઓર્ડર {order_name} કેન્સલ કરવા માંગો છો? આ પછીથી પાછું નહીં થાય.",
+    },
+    "already_cancelled_named": {
+        "en": "Order {order_name} is already cancelled. There is nothing more to do.",
+        "hi": "ऑर्डर {order_name} पहले ही कैंसल हो चुका है। अब कुछ और करने की ज़रूरत नहीं है।",
+        "hinglish": (
+            "Order {order_name} pehle se cancel ho chuka hai. Kuch aur karne ki zaroorat nahi hai."
+        ),
+        "gu": "ઓર્ડર {order_name} પહેલેથી જ કેન્સલ થઈ ગયો છે. હવે બીજું કંઈ કરવાની જરૂર નથી.",
+    },
+    "cancel_not_available_prepaid_named": {
+        "en": (
+            "Order {order_name} was prepaid, so it can't be cancelled once placed. "
+            "Please contact our support team for help."
+        ),
+        "hi": (
+            "ऑर्डर {order_name} प्रीपेड था, इसलिए इसे ऑर्डर देने के बाद कैंसल नहीं किया जा सकता। "
+            "कृपया सहायता के लिए हमारी टीम से संपर्क करें।"
+        ),
+        "hinglish": (
+            "Order {order_name} prepaid tha, isliye order place hone ke baad ise cancel nahi kar "
+            "sakte. Please help ke liye hamari team se baat karein."
+        ),
+        "gu": (
+            "ઓર્ડર {order_name} પ્રીપેડ હતો, તેથી ઓર્ડર આપ્યા પછી તેને કેન્સલ કરી શકાતો નથી. "
+            "કૃપા કરીને મદદ માટે અમારી ટીમનો સંપર્ક કરો."
+        ),
+    },
+    "cancel_too_late_named": {
+        "en": (
+            "Order {order_name} has already been dispatched, so it cannot be cancelled here. "
+            "Please contact our support team for help."
+        ),
+        "hi": (
+            "ऑर्डर {order_name} पहले ही भेजा जा चुका है, इसलिए इसे यहां कैंसल नहीं किया जा सकता। "
+            "कृपया सहायता के लिए हमारी टीम से संपर्क करें।"
+        ),
+        "hinglish": (
+            "Order {order_name} pehle se dispatch ho chuka hai, isliye ise yahan cancel nahi kar "
+            "sakte. Please help ke liye hamari team se baat karein."
+        ),
+        "gu": (
+            "ઓર્ડર {order_name} પહેલેથી જ મોકલાઈ ગયો છે, તેથી તેને અહીં કેન્સલ કરી શકાતો નથી. "
+            "કૃપા કરીને મદદ માટે અમારી ટીમનો સંપર્ક કરો."
+        ),
+    },
+    # Ack for a bare "hindi"/"english" (spec 2026-12-15 section 7); hinglish/gu fall back to en.
+    "language_switched": {
+        "en": "Sure! We'll send you all messages in English from now on. 😊",
+        "hi": "ठीक है! अब से हम आपको सभी संदेश हिंदी में भेजेंगे। 😊",
+    },
+    # Body of the typed-"cancel" order picker (core.cancel_offer): one button per eligible order.
+    "cancel_pick_order": {
+        "en": "Which order would you like to cancel? Please pick one below.",
+        "hi": "आप कौन सा ऑर्डर कैंसल करना चाहते हैं? कृपया नीचे से एक चुनें।",
+        "hinglish": "Aap kaunsa order cancel karna chahte hain? Neeche se ek chunein.",
+        "gu": "તમે કયો ઓર્ડર કેન્સલ કરવા માંગો છો? કૃપા કરીને નીચેથી એક પસંદ કરો.",
+    },
     # {order_name} is interpolated via str.format() at the call site (order_actions.py).
     "cancel_requested": {
         "en": "Your order {order_name} has been cancelled.",

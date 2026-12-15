@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from app.store.base import (
     NEVER_SENT_MAX_AGE_MINUTES,
     STALE_PROCESSING_CODE,
     TRANSIT_SWEEP_EXCLUDED_STATES,
+    V2_RESEND_LOOKBACK_DAYS,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -211,6 +213,9 @@ class InMemoryIngestStore:
         self._outbound_meta: dict[str, _OutboundRow] = {}
         self._outbound_by_id: dict[int, str] = {}
         self._outbound_next_id = 1
+        self._customer_language: dict[str, str] = {}
+        # The in-memory analogue of customer_language.updated_at (purge_older_than ages on it).
+        self._customer_language_updated_at: dict[str, datetime] = {}
         self._mapping_status: dict[str, str] = {}
         # Creation timestamp per mapping — the in-memory analogue of order_mappings.created_at,
         # stamped once on first ingest (Postgres never resets it on ON CONFLICT DO UPDATE) and
@@ -808,6 +813,32 @@ class InMemoryIngestStore:
         # method just needed to stop discarding that value.
         return self._enqueue(outbound)
 
+    async def get_customer_language(self, phone_e164: str) -> str | None:
+        return self._customer_language.get(phone_e164)
+
+    async def set_customer_language(self, phone_e164: str, language: str) -> None:
+        if language not in ("en", "hi"):
+            raise ValueError("unsupported language")
+        self._customer_language[phone_e164] = language
+        self._customer_language_updated_at[phone_e164] = datetime.now(UTC)
+
+    async def find_last_v2_outbound(self, phone_e164: str) -> OutboundDraft | None:
+        newest: tuple[int, OutboundDraft] | None = None
+        since = datetime.now(UTC) - timedelta(days=V2_RESEND_LOOKBACK_DAYS)
+        for key, draft in self.outbound.items():
+            meta = self._outbound_meta[key]
+            if draft.phone_e164 != phone_e164 or meta.state != "sent" or meta.created_at < since:
+                continue
+            try:
+                template = json.loads(draft.payload_json).get("template")
+            except (ValueError, AttributeError):
+                continue
+            if not (isinstance(template, str) and template.startswith("v2_")):
+                continue
+            if newest is None or meta.id > newest[0]:
+                newest = (meta.id, draft)
+        return None if newest is None else newest[1]
+
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult:
         removed_mappings = [gid for gid, m in self.mappings.items() if m.phone_e164 == phone_e164]
         for gid in removed_mappings:
@@ -853,6 +884,8 @@ class InMemoryIngestStore:
         ]
         for image_id in removed_images:
             del self._inbound_images[image_id]
+        removed_language = self._customer_language.pop(phone_e164, None) is not None
+        self._customer_language_updated_at.pop(phone_e164, None)
         # No in-memory conversation/message/action store yet (Phase 4) -> those counts stay 0.
         return DeletionResult(
             order_mappings=len(removed_mappings),
@@ -864,12 +897,14 @@ class InMemoryIngestStore:
             customers=len(removed_customers),
             orders=len(removed_orders),
             inbound_images=len(removed_images),
+            customer_language=int(removed_language),
         )
 
     async def purge_older_than(self, cutoff: datetime) -> DeletionResult:
         # In-memory rows carry no created_at timestamp, so there is nothing to age out for most
         # tables here; the real age-based purge for those is the Postgres implementation. The
-        # exception is inbound_images, which DOES carry created_at and IS aged out below.
+        # exceptions are inbound_images (created_at) and customer_language (updated_at), aged out
+        # below.
         # order_mappings/outbound_messages are excluded from the age-based purge by design:
         # the client decided (round 3, 2026-08-06, client-decisions-all.md Q15) that
         # customer/order data is kept INDEFINITELY. Even once this store gains timestamps, do
@@ -881,6 +916,12 @@ class InMemoryIngestStore:
         ]
         for image_id in removed_images:
             del self._inbound_images[image_id]
+        old_language = [
+            phone for phone, at in self._customer_language_updated_at.items() if at < cutoff
+        ]
+        for phone in old_language:
+            self._customer_language.pop(phone, None)
+            del self._customer_language_updated_at[phone]
         return DeletionResult(
             order_mappings=0,
             outbound_messages=0,
@@ -889,6 +930,7 @@ class InMemoryIngestStore:
             pending_actions=0,
             order_actions=0,
             inbound_images=len(removed_images),
+            customer_language=len(old_language),
         )
 
     async def count_orders_by_phone(self, phone_e164: str) -> int:

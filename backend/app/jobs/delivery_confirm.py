@@ -30,7 +30,11 @@ from app.channels.shopify_webhook import (
     SWEEP_SEND_TIMEOUT_SECONDS,
     TEMPLATE_NAME_DELIVERED,
     _enqueue_and_send_fulfillment_notification,
+    order_created_image,
+    order_item_facts,
+    v2_fulfillment_payload,
 )
+from app.channels.v2_templates import V2_DELIVERED, OrderFacts, delivered_params
 from app.core.delivery_outcome import (
     fulfillment_is_genuinely_delivered,
     normalized_shipment_status,
@@ -57,14 +61,31 @@ async def _send(c: Container, row: PendingDeliveryConfirmation, order: Order) ->
     later delivery, not lost). It returns ``False`` only when the enqueue itself failed (DB error /
     no row created); in that case we do NOT advance to ``sent``, so the sweep retries the row.
     """
+    name = customer_display_name(order)
+    facts = OrderFacts(
+        customer_name=name,
+        order_name=order.name,
+        is_cod=order.is_cod_by_gateway(),
+        amount=order.total.amount if order.total else "",
+        items=order_item_facts(order),
+    )
+    payload = await v2_fulfillment_payload(
+        c,
+        template=V2_DELIVERED,
+        phone_e164=row.phone_e164,
+        params=delivered_params(facts),
+        header_image=True,
+        image_url=await order_created_image(c, order.gid),
+    )
     ok = await _enqueue_and_send_fulfillment_notification(
         c,
         order_gid=row.order_gid,
         dedupe_key=f"fulfillment_delivered:{row.fulfillment_gid}",
         phone=row.phone_e164,
         template=TEMPLATE_NAME_DELIVERED,
-        body_params=[customer_display_name(order), order.name],
+        body_params=[name, order.name],
         send_timeout=SWEEP_SEND_TIMEOUT_SECONDS,
+        payload=payload,
     )
     if ok:
         await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "sent")

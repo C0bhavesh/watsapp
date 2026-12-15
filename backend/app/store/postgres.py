@@ -2,7 +2,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 
@@ -33,6 +33,7 @@ from app.store.base import (
     STALE_PROCESSING_CODE,
     STALE_PROCESSING_MINUTES,
     TRANSIT_SWEEP_EXCLUDED_STATES,
+    V2_RESEND_LOOKBACK_DAYS,
     ConversationSummary,
     DeletionResult,
     InboundImageEntry,
@@ -1244,6 +1245,48 @@ class PostgresIngestStore:
             payload_json=str(row["payload_json"]),
         )
 
+    async def get_customer_language(self, phone_e164: str) -> str | None:
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT language FROM customer_language WHERE phone_e164 = $1", phone_e164
+            )
+        return None if value is None else str(value)
+
+    async def set_customer_language(self, phone_e164: str, language: str) -> None:
+        if language not in ("en", "hi"):
+            raise ValueError("unsupported language")
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO customer_language (phone_e164, language) VALUES ($1, $2)"
+                " ON CONFLICT (phone_e164) DO UPDATE"
+                " SET language = EXCLUDED.language, updated_at = now()",
+                phone_e164,
+                language,
+            )
+
+    async def find_last_v2_outbound(self, phone_e164: str) -> OutboundDraft | None:
+        # payload_json is a text column, so cast to jsonb for the template-name prefix test;
+        # the backslash escapes the LIKE wildcard "_" so only a literal "v2_" prefix matches.
+        since = datetime.now(UTC) - timedelta(days=V2_RESEND_LOOKBACK_DAYS)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT dedupe_key, kind, phone_e164, payload_json FROM outbound_messages"
+                " WHERE phone_e164 = $1 AND state = 'sent'"
+                " AND (payload_json::jsonb ->> 'template') LIKE 'v2\\_%'"
+                " AND created_at >= $2"
+                " ORDER BY created_at DESC, id DESC LIMIT 1",
+                phone_e164,
+                since,
+            )
+        if row is None:
+            return None
+        return OutboundDraft(
+            dedupe_key=str(row["dedupe_key"]),
+            kind=str(row["kind"]),
+            phone_e164=str(row["phone_e164"]),
+            payload_json=str(row["payload_json"]),
+        )
+
     async def find_outbound_by_dedupe_keys(
         self, dedupe_keys: list[str]
     ) -> dict[str, OutboundDraft]:
@@ -1353,6 +1396,9 @@ class PostgresIngestStore:
                 images = await conn.execute(
                     "DELETE FROM inbound_images WHERE phone_e164 = $1", phone_e164
                 )
+                language = await conn.execute(
+                    "DELETE FROM customer_language WHERE phone_e164 = $1", phone_e164
+                )
                 order_rows = await conn.fetch(
                     "DELETE FROM orders WHERE phone = $1 OR shipping_phone = $1 "
                     "OR billing_phone = $1 RETURNING customer_gid",
@@ -1376,6 +1422,7 @@ class PostgresIngestStore:
             customers=_rows_affected(customers),
             orders=len(order_rows),
             inbound_images=_rows_affected(images),
+            customer_language=_rows_affected(language),
         )
 
     async def purge_older_than(self, cutoff: datetime) -> DeletionResult:
@@ -1392,7 +1439,8 @@ class PostgresIngestStore:
         Only the "AI conversation history / temporary AI context / processed-message logs /
         operational data" category (client-approved for deletion after 365 days) ages out:
         conversations/messages on ``last_active_at``, pending_actions/order_actions on
-        ``created_at``, processed_messages on ``received_at``. Children first (FK). The
+        ``created_at``, processed_messages on ``received_at``, customer_language on
+        ``updated_at`` (the last time the customer switched). Children first (FK). The
         ``order_mappings``/``outbound_messages`` counts in the returned DeletionResult are
         therefore always 0 (kept indefinitely); processed_messages' blanket count is not
         reported (no phone column, not attributable).
@@ -1426,6 +1474,9 @@ class PostgresIngestStore:
                 images = await conn.execute(
                     "DELETE FROM inbound_images WHERE created_at < $1", cutoff
                 )
+                language = await conn.execute(
+                    "DELETE FROM customer_language WHERE updated_at < $1", cutoff
+                )
         return DeletionResult(
             order_mappings=0,  # kept indefinitely — never age-purged (client Q15)
             outbound_messages=0,  # kept indefinitely — never age-purged (client Q15)
@@ -1434,6 +1485,7 @@ class PostgresIngestStore:
             pending_actions=_rows_affected(pending),
             order_actions=_rows_affected(actions),
             inbound_images=_rows_affected(images),
+            customer_language=_rows_affected(language),
         )
 
     async def count_orders_by_phone(self, phone_e164: str) -> int:

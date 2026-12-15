@@ -233,6 +233,117 @@ async def test_queued_reminder_flows_through_existing_drain(
     assert views[f"order_reminder:{gid}"].state == "sent"
 
 
+async def _seed_v2(gid: str, payload: dict[str, object]) -> None:
+    c = get_container()
+    mapping = MappingUpsert(
+        order_gid=gid,
+        order_name="tavas3733",
+        order_number_int=3733,
+        phone_e164=PHONE,
+        customer_name="Suman",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
+    draft = OutboundDraft(
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=PHONE,
+        payload_json=json.dumps(payload),
+    )
+    await c.ingest.ingest_order_created(f"wh-{gid}", "orders/create", mapping, draft)
+    await c.ingest.set_mapping_status(gid, "template_sent")
+    c.ingest._mapping_updated_at[gid] = datetime.now(UTC) - timedelta(minutes=90)
+
+
+def _v2_payload() -> dict[str, object]:
+    return {
+        "template": "v2_cod",
+        "language": "en",
+        "body_params": {"customer_name": "Suman", "product_name": "Blue Kurti"},
+        "body_params_hi": {"customer_name": "Suman", "product_name": "नीली कुर्ती"},
+        "buttons": ["order:confirm:x", "order:cancel:x"],
+    }
+
+
+async def test_v2_reminder_rewritten_to_hindi_when_customer_now_hi() -> None:
+    c = get_container()
+    gid = "gid://shopify/Order/v2hi"
+    await _seed_v2(gid, _v2_payload())
+    await c.ingest.set_customer_language(PHONE, "hi")
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    body = json.loads(reminder.payload_json)
+    assert body["language"] == "hi"
+    assert body["body_params"] == _v2_payload()["body_params_hi"]
+    assert body["template"] == "v2_cod"
+    assert body["buttons"] == ["order:confirm:x", "order:cancel:x"]
+
+
+async def test_v2_reminder_unchanged_when_customer_en_or_unset() -> None:
+    c = get_container()
+    gid = "gid://shopify/Order/v2en"
+    await _seed_v2(gid, _v2_payload())
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    assert json.loads(reminder.payload_json) == _v2_payload()
+
+
+async def test_v2_reminder_unchanged_without_body_params_hi() -> None:
+    c = get_container()
+    gid = "gid://shopify/Order/v2nohi"
+    payload = _v2_payload()
+    del payload["body_params_hi"]
+    await _seed_v2(gid, payload)
+    await c.ingest.set_customer_language(PHONE, "hi")
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    assert json.loads(reminder.payload_json) == payload
+
+
+async def test_v1_reminder_untouched_even_when_customer_hi() -> None:
+    c = get_container()
+    gid = "gid://shopify/Order/v1hi"
+    await _seed_template_sent(gid, age_minutes=90)
+    await c.ingest.set_customer_language(PHONE, "hi")
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    assert json.loads(reminder.payload_json) == _payload(gid)
+
+
+async def test_v2_reminder_fails_soft_when_language_read_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    gid = "gid://shopify/Order/v2err"
+    await _seed_v2(gid, _v2_payload())
+
+    async def boom(phone: str) -> str | None:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(c.ingest, "get_customer_language", boom)
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 1, "queued": 1}
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    assert json.loads(reminder.payload_json) == _v2_payload()
+
+
 def test_send_reminders_registered_in_jobs() -> None:
     from app.jobs.router import JOBS
 

@@ -20,7 +20,7 @@ class OrderSource(Protocol):
 
 
 async def resolve_by_phone(
-    shopify: OrderSource, ingest: IngestStore, wa_id: str
+    shopify: OrderSource, ingest: IngestStore, wa_id: str, *, strict: bool = False
 ) -> list[AuthorizedOrder]:
     """Resolve every order this WhatsApp sender can be shown, re-fetched live from Shopify.
 
@@ -33,6 +33,10 @@ async def resolve_by_phone(
 
     The mapped orders are re-fetched CONCURRENTLY: awaiting them one at a time added a full
     Shopify round-trip per extra order to the customer's wait for a reply.
+
+    ``strict=True`` (typed cancel, which decides on the FULL set of orders) re-raises any
+    ``ShopifyError`` instead of degrading, so a full or partial outage is never mistaken for
+    "no orders" / "only these orders". The default keeps the degrade-to-partial behaviour.
     """
     phone = normalize_phone(wa_id)
     if phone is None:
@@ -47,7 +51,7 @@ async def resolve_by_phone(
         degraded = False
         for item in fetched:
             if isinstance(item, BaseException):
-                if isinstance(item, ShopifyError):
+                if isinstance(item, ShopifyError) and not strict:
                     degraded = True
                     continue
                 raise item
@@ -68,6 +72,8 @@ async def resolve_by_phone(
             except ValueError:
                 continue
     except ShopifyError:
+        if strict:
+            raise
         return orders
     return orders
 

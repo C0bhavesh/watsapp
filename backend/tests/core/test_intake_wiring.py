@@ -195,8 +195,12 @@ async def test_two_racing_intake_starts_ask_only_once(
     llm = (cast(LLMProvider, object()), "m", "k", None)
     now = datetime.now(UTC)
     ev = event("my kurta is torn", "wamid.i1")
-    first = await conv._start_intake(h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now)
-    second = await conv._start_intake(h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now)
+    first = await conv._start_intake(
+        h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now, language="en"
+    )
+    second = await conv._start_intake(
+        h.c, ev, controls, PHONE, cid, "damaged", ev.text, llm, now, language="en"
+    )
     assert first is not None and first.intake is not None  # the winner asks
     assert second is None  # the race loser never re-asks
 

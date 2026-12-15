@@ -249,6 +249,11 @@ class OrderActionEntry:
     created_at: str | None
 
 
+# find_last_v2_outbound only looks back this far: a language switch weeks after the last
+# template must not resend a stale order update in Hindi.
+V2_RESEND_LOOKBACK_DAYS = 7
+
+
 @dataclass(frozen=True)
 class DeletionResult:
     """Row counts removed by a DPDP erasure/retention operation, per phone-bearing table.
@@ -275,6 +280,9 @@ class DeletionResult:
     (on-demand erasure) and ``purge_older_than`` (automatic age-based purge), distinct from the
     order/customer-mirror fields which are delete_by_phone-only. Defaulted to 0 so existing
     construction sites stay valid.
+
+    ``customer_language`` (the stored Hindi/English preference) is in the same retention class:
+    erased with the phone, and aged out by ``purge_older_than`` on its ``updated_at``.
     """
 
     order_mappings: int
@@ -286,6 +294,7 @@ class DeletionResult:
     customers: int = 0
     orders: int = 0
     inbound_images: int = 0
+    customer_language: int = 0
 
 
 class IngestStore(Protocol):
@@ -316,6 +325,16 @@ class IngestStore(Protocol):
     ) -> dict[str, OutboundDraft]: ...
 
     async def enqueue_outbound(self, outbound: OutboundDraft) -> int | None: ...
+
+    # Per-customer message language (spec 2026-12-15 section 7). None = no row = English.
+    # set_customer_language upserts and raises ValueError unless language is "en" or "hi".
+    async def get_customer_language(self, phone_e164: str) -> str | None: ...
+
+    async def set_customer_language(self, phone_e164: str, language: str) -> None: ...
+
+    # Newest 'sent' outbound row for this phone whose payload template name starts with "v2_",
+    # or None. Lets a later language switch re-send the customer's last v2 template.
+    async def find_last_v2_outbound(self, phone_e164: str) -> OutboundDraft | None: ...
 
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult: ...
 

@@ -359,7 +359,14 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
     )
 
     await _agent_reply(
-        c, event, [], "+919999999999", False, (object(), "model", "key", None), AdminControls()
+        c,
+        event,
+        [],
+        "+919999999999",
+        False,
+        (object(), "model", "key", None),
+        AdminControls(),
+        language="en",
     )
 
     resolved = captured["orders"]
@@ -445,7 +452,14 @@ async def test_agent_reply_cancelled_order_gets_cancel_notes_from_own_records(
         timestamp="1699999999",
     )
     await _agent_reply(
-        c, event, [], "+919999999999", False, (object(), "model", "key", None), AdminControls()
+        c,
+        event,
+        [],
+        "+919999999999",
+        False,
+        (object(), "model", "key", None),
+        AdminControls(),
+        language="en",
     )
 
     notes = captured["cancel_notes"]
@@ -532,7 +546,7 @@ async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests
         timestamp="1699999999",
     )
 
-    await _agent_reply(c, event, [], "+919999999999", False, llm, AdminControls())
+    await _agent_reply(c, event, [], "+919999999999", False, llm, AdminControls(), language="en")
 
     assert len(captured["orders"]) == 1  # type: ignore[arg-type]
     assert captured["orders"][0].order.name == "tavas3733"  # type: ignore[index]
@@ -604,7 +618,11 @@ async def test_agent_reply_exchange_intent_survives_exchange_store_failure(
     )
 
     # Must NOT raise: the store blew up but the turn completes with an empty-list fallback.
-    reply = (await _agent_reply(c, event, [], "+919999999999", False, llm, AdminControls())).text
+    reply = (
+        await _agent_reply(
+            c, event, [], "+919999999999", False, llm, AdminControls(), language="en"
+        )
+    ).text
 
     assert reply == "ok"
     assert captured["exchange_requests"] == []

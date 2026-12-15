@@ -85,4 +85,4 @@ async def test_delivered_sweep_send_uses_the_sweep_budget(budgets: list[float]) 
     assert result["sent"] == 1
     assert budgets == [4.0]
     payload = json.loads(store.outbound[f"fulfillment_delivered:{FGID}"].payload_json)  # type: ignore[attr-defined]
-    assert payload["template"] == "order_delivered"
+    assert payload["template"] == "v2_delivered"

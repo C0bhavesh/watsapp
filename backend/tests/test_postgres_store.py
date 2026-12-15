@@ -405,3 +405,33 @@ async def test_set_fulfillment_shipment_status_monotonic_pg(pool: LazyPool, keys
     match = next(f for f in order.fulfillments if f.gid == fgid)
     assert match.shipment_status == "rto"
     assert match.tracking_city == "Pune"
+
+
+async def test_customer_language_roundtrip_and_last_v2_outbound_pg(pool: LazyPool) -> None:
+    store = PostgresIngestStore(pool)
+    phone = f"+9199{uuid.uuid4().int % 10**8:08d}"
+    keys = [f"order_created:{uuid.uuid4()}", f"fulfillment_delivered:{uuid.uuid4()}"]
+    try:
+        assert await store.get_customer_language(phone) is None
+        await store.set_customer_language(phone, "hi")
+        await store.set_customer_language(phone, "en")
+        assert await store.get_customer_language(phone) == "en"
+        with pytest.raises(ValueError):
+            await store.set_customer_language(phone, "gu")
+        for key, template in zip(keys, ("v2_cod", "order_delivered"), strict=True):
+            row_id = await store.enqueue_outbound(
+                OutboundDraft(
+                    dedupe_key=key,
+                    kind=key.split(":", 1)[0],
+                    phone_e164=phone,
+                    payload_json=f'{{"template": "{template}"}}',
+                )
+            )
+            assert row_id is not None
+            await store.mark_outbound_sent(row_id, f"wamid.{row_id}")
+        last = await store.find_last_v2_outbound(phone)
+        assert last is not None and last.dedupe_key == keys[0]
+    finally:
+        await cleanup_pg(pool, dedupe_keys=keys)
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM customer_language WHERE phone_e164 = $1", phone)

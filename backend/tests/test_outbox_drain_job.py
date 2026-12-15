@@ -9,7 +9,7 @@ import pytest
 from app.admin.controls import AdminControls, save_controls
 from app.channels.whatsapp_sender import SendResult, WhatsAppSendError
 from app.deps import get_container, reset_container
-from app.jobs.outbox_drain import run_outbox_drain
+from app.jobs.outbox_drain import parse_payload, run_outbox_drain
 from app.store.base import MappingUpsert, OutboundDraft
 
 PHONE = "+919664290413"
@@ -48,6 +48,7 @@ class FakeSender:
         body_params,
         button_payloads=(),
         header_image_url=None,
+        url_button_suffix=None,
         timeout=20.0,
     ) -> SendResult:
         self.calls.append(
@@ -61,6 +62,7 @@ class FakeSender:
                 "body_params": body_params,
                 "button_payloads": list(button_payloads),
                 "header_image_url": header_image_url,
+                "url_button_suffix": url_button_suffix,
                 "timeout": timeout,
             }
         )
@@ -879,6 +881,84 @@ async def test_media_error_131053_retries_image_less(
 
     assert result["sent"] == 1
     assert sender.calls[1]["header_image_url"] is None
+
+
+def test_parse_payload_reads_v2_keys() -> None:
+    p = parse_payload(
+        json.dumps(
+            {
+                "template": "v2_dispatched",
+                "language": "en",
+                "body_params": {"customer_name": "Priya"},
+                "body_params_hi": {"customer_name": "Priya"},
+                "url_suffix": "AWB1",
+                "fallback_image_url": "https://cdn.example/logo.png",
+            }
+        )
+    )
+    assert p is not None
+    assert (p.url_suffix, p.fallback_image_url) == ("AWB1", "https://cdn.example/logo.png")
+    assert p.body_params_hi == {"customer_name": "Priya"}
+
+
+def test_parse_payload_drops_non_https_fallback() -> None:
+    p = parse_payload(
+        json.dumps(
+            {
+                "template": "v2_cod",
+                "language": "en",
+                "body_params": {"a": "b"},
+                "fallback_image_url": "http://x/y.png",
+            }
+        )
+    )
+    assert p is not None and p.fallback_image_url is None
+
+
+def test_parse_payload_v2_keys_default_none_and_bad_types_dropped() -> None:
+    base = {"template": "t", "language": "en", "body_params": {"a": "b"}}
+    p = parse_payload(json.dumps(base))
+    assert p is not None
+    assert (p.url_suffix, p.fallback_image_url, p.body_params_hi) == (None, None, None)
+    bad = {**base, "url_suffix": 5, "body_params_hi": ["x"], "fallback_image_url": 3}
+    p = parse_payload(json.dumps(bad))
+    assert p is not None
+    assert (p.url_suffix, p.fallback_image_url, p.body_params_hi) == (None, None, None)
+    p = parse_payload(json.dumps({**base, "body_params_hi": {"a": 1}}))
+    assert p is not None and p.body_params_hi is None
+
+
+async def test_media_error_retries_with_fallback_image_and_passes_url_suffix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/9"
+    await _seed_row(
+        gid,
+        payload={
+            "template": "v2_out_for_delivery",
+            "language": "en",
+            "body_params": {"customer_name": "A"},
+            "image_url": "https://cdn.shopify.com/s/files/1/x.jpg",
+            "fallback_image_url": "https://cdn.example/logo.png",
+            "url_suffix": "AWB9",
+        },
+    )
+    sender = FakeSender(
+        [
+            SendResult(ok=False, status_code=400, wamid=None, error="code=131053; message=media"),
+            SendResult(ok=True, status_code=200, wamid="wamid.ok", error=None),
+        ]
+    )
+    _install_sender(monkeypatch, sender)
+
+    result = await run_outbox_drain(c)
+
+    assert result["sent"] == 1
+    assert sender.calls[0]["header_image_url"] == "https://cdn.shopify.com/s/files/1/x.jpg"
+    assert sender.calls[1]["header_image_url"] == "https://cdn.example/logo.png"
+    assert [call["url_button_suffix"] for call in sender.calls] == ["AWB9", "AWB9"]
 
 
 async def test_media_error_without_image_does_not_retry(

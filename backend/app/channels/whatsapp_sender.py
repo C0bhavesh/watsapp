@@ -197,6 +197,7 @@ async def send_template(
     body_params: Mapping[str, str] | Sequence[str],
     button_payloads: Sequence[str] = (),
     header_image_url: str | None = None,
+    url_button_suffix: str | None = None,
     timeout: float = 20.0,
 ) -> SendResult:
     """Send an approved template. ``body_params`` is either a NAMED mapping (name -> value, each
@@ -204,8 +205,10 @@ async def send_template(
     ``cod_confirmation``) or a POSITIONAL sequence (used by templates with ``{{1}}``/``{{2}}``-style
     placeholders like ``cod_confirmmsg``/``cod_cancel`` -- no ``parameter_name`` key, order
     matters). ``header_image_url``, when a public https link, adds an IMAGE header component (the
-    live product photo); omit it to send with no header. Components are ordered header -> body ->
-    buttons, as Meta expects.
+    live product photo); omit it to send with no header. ``url_button_suffix``, when set, appends
+    the dynamic suffix of a single "Visit website" URL button (index 0 -- v2 URL-button templates
+    carry no quick-reply buttons). Components are ordered header -> body -> buttons, as Meta
+    expects.
     """
     components: list[dict[str, Any]] = []
     # Defense-in-depth: only a public https link becomes an IMAGE header. The two callers
@@ -235,6 +238,15 @@ async def send_template(
                 "sub_type": "quick_reply",
                 "index": str(index),
                 "parameters": [{"type": "payload", "payload": button_payload}],
+            }
+        )
+    if url_button_suffix:
+        components.append(
+            {
+                "type": "button",
+                "sub_type": "url",
+                "index": "0",
+                "parameters": [{"type": "text", "text": url_button_suffix}],
             }
         )
     payload = {

@@ -168,6 +168,9 @@ class TemplatePayload:
     body_params: dict[str, str] | list[str]
     image_url: str | None = None
     buttons: list[str] = field(default_factory=list)
+    url_suffix: str | None = None
+    fallback_image_url: str | None = None
+    body_params_hi: dict[str, str] | None = None
 
 
 def _gid_from_dedupe_key(dedupe_key: str) -> str | None:
@@ -233,12 +236,28 @@ def parse_payload(payload_json: str) -> TemplatePayload | None:
         if isinstance(raw_buttons, list) and all(isinstance(b, str) for b in raw_buttons)
         else []
     )
+    raw_suffix = data.get("url_suffix")
+    url_suffix = raw_suffix if isinstance(raw_suffix, str) and raw_suffix else None
+    fallback = data.get("fallback_image_url")
+    fallback_image_url = (
+        fallback if isinstance(fallback, str) and fallback.startswith("https://") else None
+    )
+    raw_hi = data.get("body_params_hi")
+    body_params_hi = (
+        raw_hi
+        if isinstance(raw_hi, dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_hi.items())
+        else None
+    )
     return TemplatePayload(
         template=fields["template"],
         language=fields["language"],
         body_params=body_params,
         image_url=image_url,
         buttons=buttons,
+        url_suffix=url_suffix,
+        fallback_image_url=fallback_image_url,
+        body_params_hi=body_params_hi,
     )
 
 
@@ -401,31 +420,25 @@ async def send_one_outbound(
     body_params = payload.body_params
 
     async def _send(header_image_url: str | None) -> SendResult:
-        # Only pass `timeout` when the caller supplied one, so the default (cron) path keeps
-        # send_template's own 20s default untouched — the inline path passes a short httpx timeout.
-        if timeout is None:
-            coro = send_template(
-                c.http,
-                cfg,
-                row.phone_e164,
-                payload.template,
-                payload.language,
-                body_params,
-                button_payloads=buttons,
-                header_image_url=header_image_url,
-            )
-        else:
-            coro = send_template(
-                c.http,
-                cfg,
-                row.phone_e164,
-                payload.template,
-                payload.language,
-                body_params,
-                button_payloads=buttons,
-                header_image_url=header_image_url,
-                timeout=timeout,
-            )
+        # Only pass `timeout` / `url_button_suffix` when set, so v1 payloads and the default (cron)
+        # path keep send_template's own defaults untouched — the inline path passes a short httpx
+        # timeout; a v2 URL-button template carries its AWB suffix.
+        extra: dict[str, float | str] = {}
+        if payload.url_suffix is not None:
+            extra["url_button_suffix"] = payload.url_suffix
+        if timeout is not None:
+            extra["timeout"] = timeout
+        coro = send_template(
+            c.http,
+            cfg,
+            row.phone_e164,
+            payload.template,
+            payload.language,
+            body_params,
+            button_payloads=buttons,
+            header_image_url=header_image_url,
+            **extra,  # type: ignore[arg-type]
+        )
         # Inline path only: bound the HTTP send with a REAL total-elapsed wait_for, so a connection
         # that hangs past the budget (beyond what the smaller httpx per-op timeout catches) cannot
         # hold the Shopify ack. This wraps ONLY the send — the terminal DB writes below run outside
@@ -450,10 +463,11 @@ async def send_one_outbound(
         ):
             logger.warning(
                 "outbox drain: row %s header image unfetchable (Meta media error); "
-                "retrying image-less",
+                "retrying with %s",
                 row.id,
+                "fallback image" if payload.fallback_image_url else "no image",
             )
-            result = await _send(None)
+            result = await _send(payload.fallback_image_url)
     except WhatsAppSendError as exc:
         # Inline path: any transport error is an AMBIGUOUS-acceptance case (Meta may have received
         # the request but we never read its response), so it must NOT be requeued. Re-raise so

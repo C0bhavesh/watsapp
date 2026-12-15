@@ -90,22 +90,12 @@ async def test_orders_create_ingests_and_queues() -> None:
     store = get_container().ingest
     draft = store.outbound["order_created:gid://shopify/Order/1"]  # type: ignore[attr-defined]
     params = json.loads(draft.payload_json)
-    assert params["template"] == "cod_confirmation"
-    # cod_confirmation is en-only on the WABA, so the template send is pinned to en even for a
-    # hi-IN customer locale (the free-form conversation still uses the customer's language).
+    assert params["template"] == "v2_cod"
     assert params["language"] == "en"
-    assert params["buttons"] == [
-        "order:confirm:gid://shopify/Order/1",
-        "order:cancel:gid://shopify/Order/1",
-    ]
+    assert params["buttons"] == ["order:confirm:gid://shopify/Order/1"]
     assert params["body_params"]["customer_name"] == "Suman B"
     assert params["body_params"]["order_id"] == "tavas3733"
-    assert params["body_params"]["product_amount"] == "949.00"
-    # This payload() carries no line_items, so the product fields degrade to the placeholder and
-    # no header image is resolved (no Shopify call made).
-    assert params["body_params"]["product_name"] == "-"
-    assert params["body_params"]["product_color"] == "-"
-    assert params["body_params"]["product_size"] == "-"
+    # This payload() carries no line_items, so no header image is resolved (no Shopify call made).
     assert "image_url" not in params
     assert draft.phone_e164 == "+919664290413"
 
@@ -124,7 +114,7 @@ async def test_prepaid_order_routes_to_prepaid_template() -> None:
     store = get_container().ingest
     draft = store.outbound["order_created:gid://shopify/Order/1"]  # type: ignore[attr-defined]
     params = json.loads(draft.payload_json)
-    assert params["template"] == "prepaid_order"
+    assert params["template"] == "v2_prepaid"
     assert params["language"] == "en"
     assert "buttons" not in params
 
@@ -147,7 +137,7 @@ async def test_prepaid_order_with_cod_tag_gets_prepaid_template_no_buttons() -> 
     store = get_container().ingest
     draft = store.outbound["order_created:gid://shopify/Order/1"]  # type: ignore[attr-defined]
     params = json.loads(draft.payload_json)
-    assert params["template"] == "prepaid_order"
+    assert params["template"] == "v2_prepaid"
     assert "buttons" not in params
 
 
@@ -401,15 +391,11 @@ async def test_fulfillment_with_tracking_sends_order_shipped() -> None:
     assert f"fulfillment_shipped:{fulfillment_gid}" in store.outbound  # type: ignore[attr-defined]
     draft = store.outbound[f"fulfillment_shipped:{fulfillment_gid}"]  # type: ignore[attr-defined]
     params = json.loads(draft.payload_json)
-    assert params["template"] == "order_shipped"
+    assert params["template"] == "v2_dispatched"
     assert params["language"] == "en"
-    assert params["body_params"] == [
-        "Suman B",
-        "tavas3733",
-        "Delhivery",
-        "https://www.delhivery.com/track/AWB0099887766",
-    ]
-    assert "buttons" not in params
+    assert params["body_params"]["customer_name"] == "Suman B"
+    assert params["body_params"]["order_id"] == "tavas3733"
+    assert params["url_suffix"] == "AWB0099887766"
     # No delivered notification -- shipment_status is absent from this payload.
     assert f"fulfillment_delivered:{fulfillment_gid}" not in store.outbound  # type: ignore[attr-defined]
     # And no pending-delivery-confirmation row either -- nothing was "delivered".
@@ -1075,7 +1061,7 @@ async def test_inline_send_fires_within_the_webhook_request(
     # The send happened inline (recorded during the handler), with the confirm/cancel buttons and
     # the SHORT inline timeout (distinct from the cron 20s default).
     assert len(sender.calls) == 1
-    assert sender.calls[0]["button_payloads"] == [f"order:confirm:{gid}", f"order:cancel:{gid}"]
+    assert sender.calls[0]["button_payloads"] == [f"order:confirm:{gid}"]
     # The httpx per-op timeout is STRICTLY smaller than the 3.0s overall (wait_for) budget, so a
     # slow Meta surfaces as a typed send error before the wait_for backstop fires.
     http_timeout = sender.calls[0]["timeout"]
@@ -1490,11 +1476,10 @@ async def test_out_for_delivery_is_queued_not_sent_inline_when_enabled() -> None
     key = f"fulfillment_out_for_delivery:{fgid}"
     assert [k for k in store.outbound if k == key] == [key]  # type: ignore[attr-defined]
     params = json.loads(store.outbound[key].payload_json)  # type: ignore[attr-defined]
-    assert params == {
-        "template": "order_out_for_delivery",
-        "language": "en",
-        "body_params": ["Suman B", "tavas3733"],
-    }
+    assert params["template"] == "v2_out_for_delivery"
+    assert params["language"] == "en"
+    assert params["body_params"]["customer_name"] == "Suman B"
+    assert params["body_params"]["order_id"] == "tavas3733"
     assert store._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
 
 
@@ -1522,7 +1507,7 @@ async def test_out_for_delivery_is_never_queued_for_a_cancelled_order() -> None:
     assert f"fulfillment_out_for_delivery:{fgid}" not in store.outbound  # type: ignore[attr-defined]
 
 
-# --- v2 templates (templates_v2 switch) ---------------------------------------------------------
+# --- v2 templates ---------------------------------------------------------
 
 
 async def _queued_params(gid: str) -> dict:
@@ -1530,9 +1515,8 @@ async def _queued_params(gid: str) -> dict:
     return json.loads(draft.payload_json)
 
 
-async def test_v2_switch_on_cod_order_queues_v2_cod_en() -> None:
+async def test_v2_cod_order_queues_v2_cod_en() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     gid = "gid://shopify/Order/v2cod"
     body = json.dumps(_payload_with_product(gid)).encode()
@@ -1553,7 +1537,6 @@ async def test_v2_switch_on_cod_order_queues_v2_cod_en() -> None:
 
 async def test_v2_uses_stored_hindi_language() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.ingest.set_customer_language("+919664290413", "hi")
     gid = "gid://shopify/Order/v2hi"
     body = json.dumps(_payload_with_product(gid)).encode()
@@ -1566,7 +1549,6 @@ async def test_v2_uses_stored_hindi_language() -> None:
 
 async def test_v2_prepaid_order_has_no_buttons() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("push_policy", "all")
     gid = "gid://shopify/Order/v2pre"
     body_dict = _payload_with_product(gid)
@@ -1580,8 +1562,7 @@ async def test_v2_prepaid_order_has_no_buttons() -> None:
 
 
 async def test_v2_prepaid_with_cod_tag_stays_prepaid() -> None:
-    c = get_container()
-    await c.config.set_plain("templates_v2", "on")
+    get_container()
     gid = "gid://shopify/Order/v2tag"
     body_dict = _payload_with_product(gid)
     body_dict["payment_gateway_names"] = ["Razorpay"]  # COD tag only
@@ -1593,8 +1574,7 @@ async def test_v2_prepaid_with_cod_tag_stays_prepaid() -> None:
 
 
 async def test_v2_without_any_image_still_enqueues() -> None:
-    c = get_container()
-    await c.config.set_plain("templates_v2", "on")
+    get_container()
     gid = "gid://shopify/Order/v2noimg"
     body = json.dumps(payload(gid)).encode()
     resp = await post(body, headers(body, webhook_id="wh-v2noimg"))
@@ -1606,7 +1586,6 @@ async def test_v2_without_any_image_still_enqueues() -> None:
 
 async def test_v2_non_https_fallback_is_ignored() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("template_fallback_image_url", "http://insecure.example.com/x.jpg")
     gid = "gid://shopify/Order/v2http"
     body = json.dumps(payload(gid)).encode()
@@ -1616,18 +1595,7 @@ async def test_v2_non_https_fallback_is_ignored() -> None:
     assert "fallback_image_url" not in params
 
 
-async def test_v2_switch_off_keeps_v1_payload() -> None:
-    c = get_container()
-    await c.config.set_plain("templates_v2", "off")
-    gid = "gid://shopify/Order/v2off"
-    body = json.dumps(payload(gid)).encode()
-    await post(body, headers(body, webhook_id="wh-v2off"))
-    params = await _queued_params(gid)
-    assert params["template"] == "cod_confirmation"
-    assert "body_params_hi" not in params
-
-
-# --- v2 fulfillment notifications (templates_v2 switch) -------------------------------------------
+# --- v2 fulfillment notifications -------------------------------------------
 
 
 async def _v2_fulfillment_params(key: str) -> dict:
@@ -1647,7 +1615,6 @@ async def _seed_order_and_fulfill(n: int, *, shipment_status: str | None = None)
 
 
 async def test_v2_shipped_sends_v2_dispatched_with_awb_button() -> None:
-    await get_container().config.set_plain("templates_v2", "on")
     _, fgid = await _seed_order_and_fulfill(700)
     params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
     assert params["template"] == "v2_dispatched"
@@ -1663,7 +1630,6 @@ async def test_v2_shipped_sends_v2_dispatched_with_awb_button() -> None:
 
 async def test_v2_shipped_uses_stored_hindi_language() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.ingest.set_customer_language("+919664290413", "hi")
     _, fgid = await _seed_order_and_fulfill(701)
     params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
@@ -1672,7 +1638,6 @@ async def test_v2_shipped_uses_stored_hindi_language() -> None:
 
 
 async def test_v2_shipped_without_awb_falls_back_to_v1_template() -> None:
-    await get_container().config.set_plain("templates_v2", "on")
     order_gid, fgid = "gid://shopify/Order/702", "gid://shopify/Fulfillment/702"
     body = json.dumps(payload(order_gid)).encode()
     await post(body, headers(body, webhook_id="wh-o-702"))
@@ -1688,7 +1653,6 @@ async def test_v2_shipped_without_awb_falls_back_to_v1_template() -> None:
 
 async def test_v2_out_for_delivery_cod_uses_fallback_image_and_awb() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     _, fgid = await _seed_order_and_fulfill(703, shipment_status="out_for_delivery")
@@ -1709,7 +1673,6 @@ async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
 
@@ -1733,7 +1696,6 @@ async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(
 
 async def test_v2_out_for_delivery_non_https_stored_image_uses_fallback() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     order_gid, fgid = "gid://shopify/Order/706", "gid://shopify/Fulfillment/706"
@@ -1750,19 +1712,7 @@ async def test_v2_out_for_delivery_non_https_stored_image_uses_fallback() -> Non
     assert params["image_url"] == "https://cdn.example.com/fb.jpg"
 
 
-async def test_v2_switch_off_keeps_v1_fulfillment_payloads() -> None:
-    c = get_container()
-    await c.config.set_plain("proactive_shipping", "on")
-    _, fgid = await _seed_order_and_fulfill(705, shipment_status="out_for_delivery")
-    shipped = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
-    ofd = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
-    assert shipped["template"] == "order_shipped"
-    assert ofd["template"] == "order_out_for_delivery"
-    assert "body_params_hi" not in ofd
-
-
-async def _ship_with_bad_url(n: int, v2: str) -> tuple[httpx.Response, str]:
-    await get_container().config.set_plain("templates_v2", v2)
+async def _ship_with_bad_url(n: int) -> tuple[httpx.Response, str]:
     order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
     body = json.dumps(payload(order_gid)).encode()
     await post(body, headers(body, webhook_id=f"wh-o-{n}"))
@@ -1774,9 +1724,8 @@ async def _ship_with_bad_url(n: int, v2: str) -> tuple[httpx.Response, str]:
     return resp, fgid
 
 
-@pytest.mark.parametrize("v2", ["off", "on"])
-async def test_malformed_tracking_url_never_500s_and_sends_v1_shipped(v2: str) -> None:
-    resp, fgid = await _ship_with_bad_url(710 if v2 == "off" else 711, v2)
+async def test_malformed_tracking_url_never_500s_and_sends_v1_shipped() -> None:
+    resp, fgid = await _ship_with_bad_url(711)
     assert resp.status_code == 200
     params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
     assert params["template"] == "order_shipped"
@@ -1788,8 +1737,7 @@ async def test_malformed_tracking_url_never_500s_and_sends_v1_shipped(v2: str) -
 async def test_v2_order_with_an_absurd_amount_falls_back_to_the_v1_payload(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    c = get_container()
-    await c.config.set_plain("templates_v2", "on")
+    get_container()
     gid = "gid://shopify/Order/v2absurd"
     body_dict = payload(gid)
     body_dict["total_price"] = "1e999999999"
@@ -1806,7 +1754,6 @@ async def test_v2_order_with_an_absurd_amount_falls_back_to_the_v1_payload(
 
 async def test_v2_out_for_delivery_with_an_absurd_amount_falls_back_to_v1() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("proactive_shipping", "on")
     order_gid, fgid = "gid://shopify/Order/720", "gid://shopify/Fulfillment/720"
     body_dict = payload(order_gid)
@@ -1819,7 +1766,6 @@ async def test_v2_out_for_delivery_with_an_absurd_amount_falls_back_to_v1() -> N
 
 
 async def test_v2_shipped_build_failure_falls_back_to_v1(monkeypatch: pytest.MonkeyPatch) -> None:
-    await get_container().config.set_plain("templates_v2", "on")
 
     def broken(*a: object, **k: object) -> object:
         raise MemoryError

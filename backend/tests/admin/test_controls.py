@@ -54,18 +54,16 @@ def test_size_change_defaults_off_and_validates(client: TestClient) -> None:
     assert client.put("/admin/controls", json={**base, "size_change": "yes"}).status_code == 422
 
 
-def test_templates_v2_defaults_off_and_validates(client: TestClient) -> None:
+def test_template_fallback_image_validates(client: TestClient) -> None:
     login(client)
     base = client.get("/admin/controls").json()
-    assert base["templates_v2"] == "off"
+    assert "templates_v2" not in base
     assert base["template_fallback_image_url"] == ""
-    body = {**base, "templates_v2": "on", "template_fallback_image_url": "https://x.example/a.jpg"}
+    body = {**base, "template_fallback_image_url": "https://x.example/a.jpg"}
     assert client.put("/admin/controls", json=body).status_code == 200
     saved = client.get("/admin/controls").json()
-    assert saved["templates_v2"] == "on"
     assert saved["template_fallback_image_url"] == "https://x.example/a.jpg"
     for bad in (
-        {"templates_v2": "yes"},
         {"template_fallback_image_url": "http://x.example/a.jpg"},
         {"template_fallback_image_url": "https://x.example/" + "a" * 500},
     ):
@@ -105,7 +103,6 @@ def test_put_roundtrip(client: TestClient) -> None:
         "proactive_shipping": "on",
         "delayed_transit_days": 5,
         "size_change": "on",
-        "templates_v2": "on",
         "template_fallback_image_url": "https://cdn.example.com/fallback.jpg",
     }
     assert client.put("/admin/controls", json=doc).status_code == 200

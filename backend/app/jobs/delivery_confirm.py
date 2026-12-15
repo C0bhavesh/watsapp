@@ -30,7 +30,6 @@ from app.channels.shopify_webhook import (
     SWEEP_SEND_TIMEOUT_SECONDS,
     TEMPLATE_NAME_DELIVERED,
     _enqueue_and_send_fulfillment_notification,
-    _templates_v2_enabled,
     order_created_image,
     order_item_facts,
     v2_fulfillment_payload,
@@ -63,23 +62,21 @@ async def _send(c: Container, row: PendingDeliveryConfirmation, order: Order) ->
     no row created); in that case we do NOT advance to ``sent``, so the sweep retries the row.
     """
     name = customer_display_name(order)
-    payload = None
-    if await _templates_v2_enabled(c):
-        facts = OrderFacts(
-            customer_name=name,
-            order_name=order.name,
-            is_cod=order.is_cod_by_gateway(),
-            amount=order.total.amount if order.total else "",
-            items=order_item_facts(order),
-        )
-        payload = await v2_fulfillment_payload(
-            c,
-            template=V2_DELIVERED,
-            phone_e164=row.phone_e164,
-            params=delivered_params(facts),
-            header_image=True,
-            image_url=await order_created_image(c, order.gid),
-        )
+    facts = OrderFacts(
+        customer_name=name,
+        order_name=order.name,
+        is_cod=order.is_cod_by_gateway(),
+        amount=order.total.amount if order.total else "",
+        items=order_item_facts(order),
+    )
+    payload = await v2_fulfillment_payload(
+        c,
+        template=V2_DELIVERED,
+        phone_e164=row.phone_e164,
+        params=delivered_params(facts),
+        header_image=True,
+        image_url=await order_created_image(c, order.gid),
+    )
     ok = await _enqueue_and_send_fulfillment_notification(
         c,
         order_gid=row.order_gid,

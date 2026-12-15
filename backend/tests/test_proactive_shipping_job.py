@@ -128,11 +128,9 @@ async def test_no_scan_for_n_days_sends_the_delayed_message_once(
     result = await run_proactive_shipping(get_container())
     assert result["delayed"] == 1
     key = f"fulfillment_delayed_in_transit:{fgid}"
-    assert _payload(key) == {
-        "template": "order_delayed_in_transit",
-        "language": "en",
-        "body_params": ["-", "tavas1002"],
-    }
+    delayed = _payload(key)
+    assert delayed["template"] == "v2_delayed"
+    assert delayed["body_params"]["order_id"] == "tavas1002"  # type: ignore[index]
     assert sends == [4.0]
     again = await run_proactive_shipping(get_container())
     assert again["checked"] == 0  # excluded once messaged (and recently checked)
@@ -156,7 +154,7 @@ async def test_out_for_delivery_found_by_the_sweep_is_sent(
     _ad2ship(monkeypatch, {"AWB1004": _tracking("out_for_delivery", TODAY)})
     result = await run_proactive_shipping(get_container())
     assert result["out_for_delivery"] == 1
-    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
 
 
 async def test_out_for_delivery_newer_than_delay_window_is_notified(
@@ -168,7 +166,7 @@ async def test_out_for_delivery_newer_than_delay_window_is_notified(
     _ad2ship(monkeypatch, {"AWB1010": _tracking("out_for_delivery", TODAY)})
     result = await run_proactive_shipping(get_container())
     assert result["out_for_delivery"] == 1
-    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "order_out_for_delivery"
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
 
 
 async def test_recent_in_transit_newer_than_delay_window_is_not_flagged_delayed(
@@ -242,7 +240,6 @@ def test_job_is_registered() -> None:
 
 async def _v2_on() -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
 
 

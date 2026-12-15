@@ -320,7 +320,6 @@ async function loadControls() {
   el("c-proactive").value = c.proactive_shipping;
   el("c-delayed-days").value = c.delayed_transit_days;
   el("c-size-change").value = c.size_change;
-  el("c-templates-v2").value = c.templates_v2;
   el("c-template-fallback-image").value = c.template_fallback_image_url;
   el("c-rv-order").checked = c.reveal_fields.includes("order_number");
   el("c-rv-email").checked = c.reveal_fields.includes("email");
@@ -361,7 +360,6 @@ el("c-save").addEventListener("click", async () => {
     proactive_shipping: el("c-proactive").value,
     delayed_transit_days: parseInt(el("c-delayed-days").value, 10),
     size_change: el("c-size-change").value,
-    templates_v2: el("c-templates-v2").value,
     template_fallback_image_url: el("c-template-fallback-image").value.trim(),
   };
   try {

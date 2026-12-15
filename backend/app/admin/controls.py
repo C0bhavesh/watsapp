@@ -88,9 +88,7 @@ class AdminControls(BaseModel):
     # the live drill; while off the exchange agent behaves exactly as before (no offer, no button,
     # no edit) and the Confirm tap refuses to mutate. The feature's only mutation gate at runtime.
     size_change: Literal["off", "on"] = "off"
-    # v2 English/Hindi lifecycle templates: the owner's instant rollback -- every v2 send is gated
-    # on this. The fallback image fills v2 image-header templates when a product has no photo.
-    templates_v2: Literal["off", "on"] = "off"
+    # The fallback image fills v2 image-header templates when a product has no photo.
     template_fallback_image_url: str = Field(default="", max_length=500)
 
     @field_validator("template_fallback_image_url")
@@ -149,7 +147,6 @@ _STR_KEYS: tuple[str, ...] = (
     "llm_backup_model",
     "proactive_shipping",
     "size_change",
-    "templates_v2",
     "template_fallback_image_url",
 )
 _INT_KEYS: tuple[str, ...] = (

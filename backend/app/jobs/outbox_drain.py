@@ -108,10 +108,6 @@ _LANG_RESEND_FULFILLMENT_KINDS = {
 # A lang_resend copy of the COD confirmation only goes out while its Confirm/Cancel buttons can
 # still mean something: the order has not been answered (confirmed / cancel requested / cancelled).
 _AWAITING_ANSWER_STATUSES = frozenset({"pending", "template_sent"})
-# Every v2 template name starts with this; with templates_v2 not "on" such a row is suppressed.
-_V2_TEMPLATE_PREFIX = "v2_"
-# last_error_code for a v2 row dropped because the owner turned templates_v2 off (the rollback).
-TEMPLATES_V2_OFF_SUPPRESS_CODE = "templates_v2_off"
 _DEDUPE_PREFIXES = (
     _ORDER_CONFIRMATION_DEDUPE_PREFIXES
     + _FULFILLMENT_DEDUPE_PREFIXES
@@ -423,13 +419,6 @@ async def send_one_outbound(
         return OUTCOME_SUPPRESSED
 
     template = _template_name(row.payload_json)
-    # templates_v2 off is the rollback to the v1 bot: a v2 row still queued (or bumped back to
-    # 'queued') when the owner turned it off must not go out.
-    if template.startswith(_V2_TEMPLATE_PREFIX) and controls.templates_v2 != "on":
-        logger.info("outbox drain: row %s suppressed (templates_v2 off)", row.id)
-        await c.ingest.mark_outbound_suppressed(row.id, TEMPLATES_V2_OFF_SUPPRESS_CODE)
-        return OUTCOME_SUPPRESSED
-
     kind = kind_of(row.dedupe_key)
     stale_check = needs_stale_check(kind, row.retry_count)
     if kind == LANG_RESEND_KIND:

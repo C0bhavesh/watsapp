@@ -526,7 +526,6 @@ async def test_v2_delivered_sends_v2_delivered_with_item_facts_and_fallback_imag
     from app.shopify.models import LineItem
 
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     _install_sender(monkeypatch)
     _install_ad2ship(monkeypatch, _tracking("delivered"))
@@ -553,7 +552,6 @@ async def test_v2_delivered_sends_v2_delivered_with_item_facts_and_fallback_imag
 
 async def test_v2_delivered_uses_stored_hindi_language(monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.ingest.set_customer_language(PHONE, "hi")
     _install_sender(monkeypatch)
     _install_ad2ship(monkeypatch, _tracking("delivered"))
@@ -564,21 +562,10 @@ async def test_v2_delivered_uses_stored_hindi_language(monkeypatch: pytest.Monke
     assert params["language"] == "hi"
 
 
-async def test_v2_switch_off_keeps_v1_delivered(monkeypatch: pytest.MonkeyPatch) -> None:
-    c = get_container()
-    _install_sender(monkeypatch)
-    _install_ad2ship(monkeypatch, _tracking("delivered"))
-    await _seed()
-    await run_delivery_confirm(c)
-    params = json.loads(c.ingest.outbound[DEDUPE].payload_json)  # type: ignore[attr-defined]
-    assert params["template"] == "order_delivered"
-
-
 async def test_v2_delivered_reuses_order_created_image(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.store.base import OutboundDraft
 
     c = get_container()
-    await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     _install_sender(monkeypatch)
     _install_ad2ship(monkeypatch, _tracking("delivered"))

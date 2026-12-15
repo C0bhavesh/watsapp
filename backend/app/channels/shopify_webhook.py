@@ -37,7 +37,6 @@ from app.channels.v2_templates import (
     out_for_delivery_params,
 )
 from app.config.crypto import VaultError
-from app.config.switches import templates_v2_enabled
 from app.core.health import classify_failure, record_event
 from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
@@ -232,8 +231,7 @@ async def _notify_fulfillment_events(
     # sending the shipped notification cannot stop the delivered one (both can be newly true in the
     # same event -- a delivered payload still carries tracking) and vice versa. Its own dedupe key
     # is then still written, so the notification is not silently lost.
-    v2_on = (is_shipped or is_out_for_delivery) and await _templates_v2_enabled(c)
-    awb = awb_for(fulfillment.tracking_number, fulfillment.tracking_url) if v2_on else None
+    awb = awb_for(fulfillment.tracking_number, fulfillment.tracking_url)
     if is_shipped:
         await _enqueue_and_send_fulfillment_notification(
             c,
@@ -260,7 +258,7 @@ async def _notify_fulfillment_events(
                     ),
                     "shipped",
                 )
-                if v2_on and awb
+                if awb
                 else None
             ),
         )
@@ -280,7 +278,7 @@ async def _notify_fulfillment_events(
                     lambda: _v2_out_for_delivery_payload(c, order, order_gid, name, to, awb),
                     "out_for_delivery",
                 )
-                if v2_on and awb
+                if awb
                 else None
             ),
         )
@@ -363,11 +361,6 @@ async def _v2_out_for_delivery_payload(
         header_image=True,
         image_url=await order_created_image(c, order_gid),
     )
-
-
-async def _templates_v2_enabled(c: Container) -> bool:
-    """The owner's v2-templates switch (fail-soft: off on a read failure, never blocks the ack)."""
-    return await templates_v2_enabled(c.config)
 
 
 async def _fallback_image_url(c: Container) -> str | None:
@@ -803,22 +796,18 @@ async def shopify_webhook(request: Request) -> Response:
         # tag-inclusive is_cod() -- whether to push at all, not whether to show a cancel button).
         template_name = TEMPLATE_NAME_COD if incoming.is_cod_by_gateway() else TEMPLATE_NAME_PREPAID
         order_phone = incoming.phone_e164  # narrowed to str above; a lambda would lose that
-        v2_params = (
-            await _v2_or_none(
-                lambda: _v2_order_payload(
-                    c,
-                    incoming,
-                    mirror_order,
-                    phone_e164=order_phone,
-                    customer_name=customer_name,
-                    order_name=order_name,
-                    amount=amount,
-                    image_url=image_url,
-                ),
-                "order",
-            )
-            if await _templates_v2_enabled(c)
-            else None
+        v2_params = await _v2_or_none(
+            lambda: _v2_order_payload(
+                c,
+                incoming,
+                mirror_order,
+                phone_e164=order_phone,
+                customer_name=customer_name,
+                order_name=order_name,
+                amount=amount,
+                image_url=image_url,
+            ),
+            "order",
         )
         template_params: dict[str, object]
         if v2_params is not None:

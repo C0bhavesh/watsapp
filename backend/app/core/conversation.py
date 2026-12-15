@@ -509,8 +509,6 @@ async def _answer_batch(
     # drain would suppress it forever and spend the one-time lang_resend dedupe key before go-live.
     # A typed cancel ("रद्द") is Devanagari too: it may store the preference, but must not also
     # queue a Hindi copy of the COD template on top of the cancel buttons.
-    # With templates_v2 off (the rollback) nothing is switched and a stored preference is ignored:
-    # the chat language is the pre-v2 default.
     switched: SwitchResult = "none"
     if phone:
         no_resend = send_decision(
@@ -519,7 +517,7 @@ async def _answer_batch(
         switched = await apply_language_switch(c, phone, batch.text, store_only=no_resend)
     if switched == "switched_keyword_only":
         return await _answer_language_switch(c, event, wa_cfg, phone, conversation_id, batch, now)
-    preferred = await stored_language(c.ingest, phone) if controls.templates_v2 == "on" else None
+    preferred = await stored_language(c.ingest, phone)
     language = preferred or controls.default_language
 
     # The combined text feeds the SAME classifier and agents a single message did. Ownership is

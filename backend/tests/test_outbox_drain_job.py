@@ -932,7 +932,7 @@ async def test_media_error_retries_with_fallback_image_and_passes_url_suffix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     gid = "gid://shopify/Order/9"
     await _seed_row(
         gid,
@@ -1369,7 +1369,7 @@ async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPa
 # switch to Hindi. A known prefix with no order_mappings side effect (its trailing gid may be an
 # order OR a fulfillment gid), gated exactly like the row it copies: a v2_cod copy needs the order
 # still pending/template_sent; a fulfillment copy is stale-checked and an OFD/delayed copy obeys
-# the proactive switch. Every v2_ row (lang_resend or not) needs templates_v2 on.
+# the proactive switch.
 # ---------------------------------------------------------------------------
 
 
@@ -1443,7 +1443,7 @@ async def test_lang_resend_of_cod_sends_while_the_order_awaits_an_answer(
     monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _seed_sent_order(status)
     await _seed_lang_resend(_LANG_ORDER_GID, "v2_cod")
     sender = _ok_sender()
@@ -1462,7 +1462,7 @@ async def test_lang_resend_of_cod_is_suppressed_once_the_order_was_answered(
     monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _seed_sent_order(status)
     await _seed_lang_resend(_LANG_ORDER_GID, "v2_cod")
     sender = _ok_sender()
@@ -1480,7 +1480,7 @@ async def test_lang_resend_of_cod_without_a_mapping_is_suppressed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _seed_lang_resend(_LANG_ORDER_GID, "v2_cod")
     sender = _ok_sender()
 
@@ -1492,7 +1492,7 @@ async def test_lang_resend_of_a_shipped_update_sends_when_not_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, "in_transit")
     await _seed_lang_resend(_LANG_FGID, "v2_dispatched")
     sender = _ok_sender()
@@ -1508,9 +1508,7 @@ async def test_lang_resend_of_a_transit_update_is_suppressed_once_delivered(
     monkeypatch: pytest.MonkeyPatch, template: str
 ) -> None:
     c = get_container()
-    await save_controls(
-        c.config, AdminControls(send_mode="live", templates_v2="on", proactive_shipping="on")
-    )
+    await save_controls(c.config, AdminControls(send_mode="live", proactive_shipping="on"))
     await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, "delivered")
     await _seed_lang_resend(_LANG_FGID, template)
     sender = _ok_sender()
@@ -1528,7 +1526,7 @@ async def test_lang_resend_of_a_proactive_update_obeys_the_proactive_switch(
     monkeypatch: pytest.MonkeyPatch, template: str
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, "out_for_delivery")
     await _seed_lang_resend(_LANG_FGID, template)
     sender = _ok_sender()
@@ -1542,7 +1540,7 @@ async def test_lang_resend_of_a_proactive_update_obeys_the_proactive_switch(
 
 async def test_lang_resend_stale_check_error_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _seed_lang_resend(_LANG_FGID, "v2_dispatched")
 
     async def boom(gid: str) -> None:
@@ -1555,33 +1553,9 @@ async def test_lang_resend_stale_check_error_is_retried(monkeypatch: pytest.Monk
     assert sender.calls == []
 
 
-@pytest.mark.parametrize("value", ["off", None])
-async def test_v2_rows_are_suppressed_while_templates_v2_is_off(
-    monkeypatch: pytest.MonkeyPatch, value: str | None
-) -> None:
-    # The switch off is the rollback: a queued/requeued v2 row must not go out after it.
+async def test_v2_rows_send(monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
-    if value is None:
-        await c.config.set_plain("templates_v2", "")  # unparseable -> default off
-    payload = json.loads(_v2_payload("v2_cod", language="en"))
-    await _seed_row(_LANG_ORDER_GID, payload=payload)
-    sender = _ok_sender()
-
-    outcome = await _drain_one(monkeypatch, sender)
-
-    assert outcome == "suppressed"
-    assert sender.calls == []
-    view = await _view(f"order_created:{_LANG_ORDER_GID}")
-    assert view.state == "suppressed"  # type: ignore[attr-defined]
-    assert view.last_error_code == "templates_v2_off"  # type: ignore[attr-defined]
-    mappings = {m.order_gid: m for m in await c.ingest.recent_mappings(10)}
-    assert mappings[_LANG_ORDER_GID].status != "template_sent"
-
-
-async def test_v2_rows_send_while_templates_v2_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", templates_v2="on"))
     payload = json.loads(_v2_payload("v2_cod", language="en"))
     await _seed_row(_LANG_ORDER_GID, payload=payload)
     sender = _ok_sender()
@@ -1590,7 +1564,7 @@ async def test_v2_rows_send_while_templates_v2_is_on(monkeypatch: pytest.MonkeyP
     assert sender.calls[0]["template"] == "v2_cod"
 
 
-async def test_v1_rows_are_unaffected_by_templates_v2_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_v1_rows_still_send(monkeypatch: pytest.MonkeyPatch) -> None:
     c = get_container()
     await save_controls(c.config, AdminControls(send_mode="live"))
     await _seed_row(_LANG_ORDER_GID)

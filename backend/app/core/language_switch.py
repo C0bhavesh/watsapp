@@ -1,7 +1,6 @@
 """Apply a customer's Hindi/English switch (spec 2026-12-15 section 7).
 
-Only while the owner's ``templates_v2`` switch is on. Stores the new preference and, on a switch
-to Hindi, queues ONE Hindi resend of the last v2
+Stores the new preference and, on a switch to Hindi, queues ONE Hindi resend of the last v2
 template the customer got in English (dedupe key ``lang_resend:{gid}``, drained by the outbox
 job under the normal send policy). It never sends anything itself and never raises: a store
 failure is logged by exception type only and the turn carries on as if nothing switched.
@@ -12,7 +11,6 @@ import logging
 import re
 from typing import Literal, Protocol
 
-from app.config.switches import PlainConfigReader, templates_v2_enabled
 from app.core.language_pref import Lang, detect_language_switch, is_language_keyword_only
 from app.store.base import IngestStore, OutboundDraft
 
@@ -31,11 +29,6 @@ _GID_RE = re.compile(r"gid://[^:\s]+")
 class _HasIngest(Protocol):
     @property
     def ingest(self) -> IngestStore: ...
-
-
-class _HasIngestAndConfig(_HasIngest, Protocol):
-    @property
-    def config(self) -> PlainConfigReader: ...
 
 
 async def stored_language(ingest: IngestStore, phone_e164: str | None) -> Lang | None:
@@ -94,7 +87,7 @@ async def _queue_hindi_resend(c: _HasIngest, phone_e164: str) -> None:
 
 
 async def apply_language_switch(
-    c: _HasIngestAndConfig, phone_e164: str, text: str, *, store_only: bool = False
+    c: _HasIngest, phone_e164: str, text: str, *, store_only: bool = False
 ) -> SwitchResult:
     """Detect and store a language switch in ``text``.
 
@@ -104,11 +97,9 @@ async def apply_language_switch(
     more (a Devanagari question); the turn goes on. ``"none"``: nothing changed.
     ``store_only`` stores the preference but queues no resend: a muted or paused chat, or a
     sender the send policy suppresses (the drain would suppress the row and spend its key).
-    With the owner's ``templates_v2`` switch not "on" (or unreadable) it does nothing at all and
-    returns ``"none"``: the switch off is the rollback to the pre-v2 bot.
     """
     new = detect_language_switch(text)
-    if new is None or not await templates_v2_enabled(c.config):
+    if new is None:
         return "none"
     keyword_only = is_language_keyword_only(text)
     try:

@@ -2,7 +2,7 @@
 queues ONE Hindi resend of the last v2 template (spec 2026-12-15 section 7). Never sends itself."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import pytest
 
@@ -18,23 +18,9 @@ _HI_PARAMS = {"customer_name": "सुमन", "order_id": "tavas3733"}
 _EN_PARAMS = {"customer_name": "Suman", "order_id": "tavas3733"}
 
 
-class _Cfg:
-    """Plain config reads only: the templates_v2 switch (on unless a test says otherwise)."""
-
-    def __init__(self, templates_v2: str | None = "on") -> None:
-        self.templates_v2 = templates_v2
-        self.fail = False
-
-    async def get_plain(self, key: str) -> str | None:
-        if self.fail:
-            raise RuntimeError("config down")
-        return self.templates_v2 if key == "templates_v2" else None
-
-
 @dataclass
 class _C:
     ingest: InMemoryIngestStore
-    config: _Cfg = field(default_factory=_Cfg)
 
 
 def _payload(template: str = "v2_dispatched", language: str = "en") -> dict[str, object]:
@@ -239,24 +225,3 @@ async def test_stored_language_reads_and_fails_soft(c: _C, monkeypatch: pytest.M
 
     monkeypatch.setattr(c.ingest, "get_customer_language", boom)
     assert await stored_language(c.ingest, PHONE) is None
-
-
-@pytest.mark.parametrize("value", [None, "off", "garbage"])
-async def test_switch_off_does_nothing(c: _C, value: str | None) -> None:
-    # templates_v2 off is the rollback: behaviour must equal the pre-v2 bot (no store, no resend).
-    c.config.templates_v2 = value
-    await _sent(c, f"fulfillment_shipped:{FGID}", _payload())
-
-    assert await apply_language_switch(c, PHONE, "hindi") == "none"
-    assert await apply_language_switch(c, PHONE, "मेरा ऑर्डर कहाँ है?") == "none"
-    assert await c.ingest.get_customer_language(PHONE) is None
-    assert _resends(c) == {}
-
-
-async def test_switch_read_failure_counts_as_off(c: _C) -> None:
-    c.config.fail = True
-    await _sent(c, f"fulfillment_shipped:{FGID}", _payload())
-
-    assert await apply_language_switch(c, PHONE, "hindi") == "none"
-    assert await c.ingest.get_customer_language(PHONE) is None
-    assert _resends(c) == {}

@@ -39,12 +39,6 @@ async def _sent_v2_dispatched(h: Harness) -> None:
     await h.c.ingest.mark_outbound_sent(row_id, "wamid.orig")
 
 
-@pytest.fixture(autouse=True)
-async def _templates_v2_on(h: Harness) -> None:
-    # The language switch is part of the v2 rollout: off (the default) is the pre-v2 bot.
-    await h.c.config.set_plain("templates_v2", "on")
-
-
 def _resends(h: Harness) -> list[str]:
     return [k for k in h.c.ingest.outbound if k.startswith("lang_resend:")]
 
@@ -125,9 +119,7 @@ async def test_hindi_customer_gets_hindi_context_without_a_switch(h: Harness) ->
 
 
 async def test_no_preference_uses_the_default_language(h: Harness) -> None:
-    await save_controls(
-        h.c.config, AdminControls(send_mode="live", default_language="gu", templates_v2="on")
-    )
+    await save_controls(h.c.config, AdminControls(send_mode="live", default_language="gu"))
 
     await conv.run_turn(h.c, event("where is my order", "m1"))
 
@@ -161,7 +153,7 @@ async def test_paused_chat_stores_the_preference_but_sends_nothing(h: Harness) -
 
 
 async def test_shadow_mode_stores_and_persists_the_ack_without_sending(h: Harness) -> None:
-    await save_controls(h.c.config, AdminControls(send_mode="shadow", templates_v2="on"))
+    await save_controls(h.c.config, AdminControls(send_mode="shadow"))
     await _sent_v2_dispatched(h)
 
     await conv.run_turn(h.c, event("hindi", "m1"))
@@ -233,8 +225,8 @@ async def test_hindi_customer_gets_hindi_emoji_question(h: Harness) -> None:
 @pytest.mark.parametrize(
     "controls",
     [
-        AdminControls(send_mode="shadow", templates_v2="on"),
-        AdminControls(send_mode="allowlist", allowlist_phones=[], templates_v2="on"),
+        AdminControls(send_mode="shadow"),
+        AdminControls(send_mode="allowlist", allowlist_phones=[]),
     ],
 )
 async def test_suppressed_sender_stores_the_preference_but_spends_no_resend(
@@ -254,34 +246,13 @@ async def test_suppressed_sender_stores_the_preference_but_spends_no_resend(
 async def test_allowlisted_sender_gets_the_resend(h: Harness) -> None:
     await save_controls(
         h.c.config,
-        AdminControls(send_mode="allowlist", allowlist_phones=[PHONE], templates_v2="on"),
+        AdminControls(send_mode="allowlist", allowlist_phones=[PHONE]),
     )
     await _sent_v2_dispatched(h)
 
     await conv.run_turn(h.c, event("hindi", "m1"))
 
     assert _resends(h) == [f"lang_resend:{FGID}"]
-
-
-async def test_switch_off_keyword_is_not_stored_acked_or_resent(h: Harness) -> None:
-    await h.c.config.set_plain("templates_v2", "off")
-    await _sent_v2_dispatched(h)
-
-    await conv.run_turn(h.c, event("hindi", "m1"))
-
-    assert await h.c.ingest.get_customer_language(PHONE) is None
-    assert _resends(h) == []
-    assert copy_for("language_switched", "hi") not in h.sent
-    assert len(h.contexts) == 1  # the agent answers, as before the v2 rollout
-
-
-async def test_switch_off_ignores_a_stored_preference(h: Harness) -> None:
-    await h.c.ingest.set_customer_language(PHONE, "hi")
-    await h.c.config.set_plain("templates_v2", "off")
-
-    await conv.run_turn(h.c, event("where is my order", "m1"))
-
-    assert h.contexts[0].language == "en"
 
 
 async def test_typed_devanagari_cancel_queues_no_hindi_resend(

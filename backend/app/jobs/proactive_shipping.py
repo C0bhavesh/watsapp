@@ -24,6 +24,16 @@ from app.channels.shopify_webhook import (
     TEMPLATE_NAME_DELAYED,
     TEMPLATE_NAME_OUT_FOR_DELIVERY,
     _enqueue_and_send_fulfillment_notification,
+    _templates_v2_enabled,
+    first_item_image,
+    v2_fulfillment_payload,
+)
+from app.channels.v2_templates import (
+    V2_DELAYED,
+    V2_OUT_FOR_DELIVERY,
+    awb_for,
+    delayed_params,
+    out_for_delivery_params,
 )
 from app.core.delivery_outcome import normalized_shipment_status
 from app.core.notify_guard import KIND_DELAYED, KIND_OUT_FOR_DELIVERY
@@ -31,6 +41,7 @@ from app.core.phone import normalize_phone
 from app.core.transit_delay import is_delayed_in_transit, ist_today
 from app.deps import Container
 from app.shopify.ad2ship import fetch_tracking
+from app.shopify.models import Order
 from app.store.base import TransitCandidate
 
 logger = logging.getLogger("app.jobs.proactive_shipping")
@@ -63,14 +74,52 @@ async def _notify(c: Container, cand: TransitCandidate, kind: str, template: str
     if to is None:
         logger.info("proactive shipping: no deliverable phone for %s", cand.order_gid)
         return False
+    name = customer_display_name(order)
     return await _enqueue_and_send_fulfillment_notification(
         c,
         order_gid=cand.order_gid,
         dedupe_key=f"{kind}:{cand.fulfillment_gid}",
         phone=to,
         template=template,
-        body_params=[customer_display_name(order), order.name],
+        body_params=[name, order.name],
         send_timeout=SWEEP_SEND_TIMEOUT_SECONDS,
+        payload=await _v2_payload(c, cand, kind, order, to, name),
+    )
+
+
+async def _v2_payload(
+    c: Container, cand: TransitCandidate, kind: str, order: Order, phone: str, name: str
+) -> dict[str, object] | None:
+    """The v2 payload for this notification, or None to send the v1 template (switch off, or no
+    AWB to put in the tracking button)."""
+    if not await _templates_v2_enabled(c):
+        return None
+    fulfillment = next((f for f in order.fulfillments if f.gid == cand.fulfillment_gid), None)
+    awb = awb_for(cand.tracking_number, fulfillment.tracking_url if fulfillment else None)
+    if awb is None:
+        return None
+    if kind == KIND_OUT_FOR_DELIVERY:
+        return await v2_fulfillment_payload(
+            c,
+            template=V2_OUT_FOR_DELIVERY,
+            phone_e164=phone,
+            params=out_for_delivery_params(
+                name,
+                order.name,
+                order.is_cod_by_gateway(),
+                order.total.amount if order.total else "",
+            ),
+            awb=awb,
+            header_image=True,
+            image_url=await first_item_image(c, order, bounded=False),
+        )
+    courier = (fulfillment.tracking_company if fulfillment else None) or ""
+    return await v2_fulfillment_payload(
+        c,
+        template=V2_DELAYED,
+        phone_e164=phone,
+        params=delayed_params(name, order.name, courier),
+        awb=awb,
     )
 
 

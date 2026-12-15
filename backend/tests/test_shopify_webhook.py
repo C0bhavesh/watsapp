@@ -1624,3 +1624,132 @@ async def test_v2_switch_off_keeps_v1_payload() -> None:
     params = await _queued_params(gid)
     assert params["template"] == "cod_confirmation"
     assert "body_params_hi" not in params
+
+
+# --- v2 fulfillment notifications (templates_v2 switch) -------------------------------------------
+
+
+async def _v2_fulfillment_params(key: str) -> dict:
+    return json.loads(get_container().ingest.outbound[key].payload_json)  # type: ignore[attr-defined]
+
+
+async def _seed_order_and_fulfill(n: int, *, shipment_status: str | None = None) -> tuple[str, str]:
+    order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id=f"wh-o-{n}"))
+    fpayload = fulfillment_payload(order_gid, fgid)
+    if shipment_status:
+        fpayload["shipment_status"] = shipment_status
+    fbody = json.dumps(fpayload).encode()
+    await post(fbody, headers(fbody, topic="fulfillments/update", webhook_id=f"wh-f-{n}"))
+    return order_gid, fgid
+
+
+async def test_v2_shipped_sends_v2_dispatched_with_awb_button() -> None:
+    await get_container().config.set_plain("templates_v2", "on")
+    _, fgid = await _seed_order_and_fulfill(700)
+    params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    assert params["template"] == "v2_dispatched"
+    assert params["language"] == "en"
+    assert params["body_params"] == {
+        "customer_name": "Suman B",
+        "order_id": "tavas3733",
+        "courier_name": "Delhivery",
+    }
+    assert params["url_suffix"] == "AWB0099887766"
+    assert "image_url" not in params
+
+
+async def test_v2_shipped_uses_stored_hindi_language() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.ingest.set_customer_language("+919664290413", "hi")
+    _, fgid = await _seed_order_and_fulfill(701)
+    params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    assert params["template"] == "v2_dispatched"
+    assert params["language"] == "hi"
+
+
+async def test_v2_shipped_without_awb_falls_back_to_v1_template() -> None:
+    await get_container().config.set_plain("templates_v2", "on")
+    order_gid, fgid = "gid://shopify/Order/702", "gid://shopify/Fulfillment/702"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-702"))
+    fpayload = fulfillment_payload(order_gid, fgid)
+    fpayload["tracking_number"] = None
+    fpayload["tracking_url"] = "https://www.delhivery.com"
+    fbody = json.dumps(fpayload).encode()
+    await post(fbody, headers(fbody, topic="fulfillments/update", webhook_id="wh-f-702"))
+    params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    assert params["template"] == "order_shipped"
+    assert isinstance(params["body_params"], list)
+
+
+async def test_v2_out_for_delivery_cod_uses_fallback_image_and_awb() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("proactive_shipping", "on")
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+    _, fgid = await _seed_order_and_fulfill(703, shipment_status="out_for_delivery")
+    key = f"fulfillment_out_for_delivery:{fgid}"
+    params = await _v2_fulfillment_params(key)
+    assert params["template"] == "v2_out_for_delivery"
+    assert params["body_params"] == {
+        "customer_name": "Suman B",
+        "order_id": "tavas3733",
+        "payment_line": "Please keep ₹949 cash ready (Cash on Delivery)",
+    }
+    assert params["url_suffix"] == "AWB0099887766"
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+    assert c.ingest._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
+
+
+async def test_v2_out_for_delivery_resolves_first_item_product_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from app.shopify.models import LineItem
+
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("proactive_shipping", "on")
+    order_gid, fgid = "gid://shopify/Order/704", "gid://shopify/Fulfillment/704"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-704"))
+    store = c.ingest
+    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
+        store.orders[order_gid],  # type: ignore[attr-defined]
+        line_items=(
+            LineItem(
+                title="Kurta",
+                quantity=1,
+                variant_title="Cream / M",
+                price=None,
+                product_gid="gid://shopify/Product/1",
+                variant_gid="gid://shopify/ProductVariant/2",
+            ),
+        ),
+    )
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_image(product_gid: str, variant_gid: str | None = None) -> str:
+        seen.append((product_gid, variant_gid))
+        return "https://cdn.shopify.com/kurta.jpg"
+
+    monkeypatch.setattr(c.shopify, "get_product_image_url", fake_image)
+    await _ofd_event(order_gid, fgid, "wh-f-704")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert seen == [("gid://shopify/Product/1", "gid://shopify/ProductVariant/2")]
+    assert params["image_url"] == "https://cdn.shopify.com/kurta.jpg"
+
+
+async def test_v2_switch_off_keeps_v1_fulfillment_payloads() -> None:
+    c = get_container()
+    await c.config.set_plain("proactive_shipping", "on")
+    _, fgid = await _seed_order_and_fulfill(705, shipment_status="out_for_delivery")
+    shipped = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    ofd = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert shipped["template"] == "order_shipped"
+    assert ofd["template"] == "order_out_for_delivery"
+    assert "body_params_hi" not in ofd

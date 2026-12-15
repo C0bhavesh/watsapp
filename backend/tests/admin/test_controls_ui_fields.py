@@ -11,6 +11,8 @@ FIELDS = [
     ("c-proactive", "proactive_shipping"),
     ("c-delayed-days", "delayed_transit_days"),
     ("c-size-change", "size_change"),
+    ("c-templates-v2", "templates_v2"),
+    ("c-template-fallback-image", "template_fallback_image_url"),
 ]
 
 

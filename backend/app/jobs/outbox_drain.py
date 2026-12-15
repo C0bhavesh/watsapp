@@ -36,6 +36,13 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.admin.controls import AdminControls, load_controls
+from app.channels.v2_templates import (
+    V2_COD,
+    V2_DELAYED,
+    V2_DELIVERED,
+    V2_DISPATCHED,
+    V2_OUT_FOR_DELIVERY,
+)
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_sender import (
     SendResult,
@@ -43,8 +50,11 @@ from app.channels.whatsapp_sender import (
     send_ops_alert,
     send_template,
 )
+from app.core.language_switch import LANG_RESEND_KIND
 from app.core.notify_guard import (
+    KIND_DELAYED,
     KIND_DELIVERED,
+    KIND_OUT_FOR_DELIVERY,
     KIND_SHIPPED,
     PROACTIVE_KINDS,
     PROACTIVE_OFF_SUPPRESS_CODE,
@@ -84,9 +94,24 @@ _FULFILLMENT_DEDUPE_PREFIXES = (
 _ADMIN_RESEND_DEDUPE_PREFIXES = ("admin_resend:",)
 # The one Hindi resend of a customer's last v2 template after a switch to Hindi
 # (core/language_switch.py). Its trailing gid is whichever the original row carried (order or
-# fulfillment): no mapping-status side effect, and kind "lang_resend" is in neither the proactive
-# nor the requeue set, so it is never stale-checked or caught by the proactive switch.
+# fulfillment) and it has no mapping-status side effect. It passes the gates of the row it copies
+# (see _LANG_RESEND_FULFILLMENT_KINDS / _AWAITING_ANSWER_STATUSES in send_one_outbound).
 _LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
+# A lang_resend copy of a fulfillment template is gated as that fulfillment kind: always
+# stale-checked (it is a resend by definition), and an OFD/delayed copy obeys the proactive switch.
+_LANG_RESEND_FULFILLMENT_KINDS = {
+    V2_DISPATCHED: KIND_SHIPPED,
+    V2_OUT_FOR_DELIVERY: KIND_OUT_FOR_DELIVERY,
+    V2_DELAYED: KIND_DELAYED,
+    V2_DELIVERED: KIND_DELIVERED,
+}
+# A lang_resend copy of the COD confirmation only goes out while its Confirm/Cancel buttons can
+# still mean something: the order has not been answered (confirmed / cancel requested / cancelled).
+_AWAITING_ANSWER_STATUSES = frozenset({"pending", "template_sent"})
+# Every v2 template name starts with this; with templates_v2 not "on" such a row is suppressed.
+_V2_TEMPLATE_PREFIX = "v2_"
+# last_error_code for a v2 row dropped because the owner turned templates_v2 off (the rollback).
+TEMPLATES_V2_OFF_SUPPRESS_CODE = "templates_v2_off"
 _DEDUPE_PREFIXES = (
     _ORDER_CONFIRMATION_DEDUPE_PREFIXES
     + _FULFILLMENT_DEDUPE_PREFIXES
@@ -195,6 +220,25 @@ def _gid_from_dedupe_key(dedupe_key: str) -> str | None:
             gid = dedupe_key[len(prefix) :]
             return gid if gid.startswith("gid://") else None
     return None
+
+
+def _template_name(payload_json: str) -> str:
+    """The payload's template name, or "" if it has none (a bad row fails in parse_payload)."""
+    try:
+        payload = json.loads(payload_json)
+    except ValueError:
+        return ""
+    template = payload.get("template") if isinstance(payload, dict) else None
+    return template if isinstance(template, str) else ""
+
+
+async def _order_awaits_answer(c: Container, phone_e164: str, order_gid: str) -> bool:
+    """True while the order's mapping is still pending/template_sent. A mapping that cannot be
+    found (erased, or not among the phone's recent orders) counts as answered: fail closed."""
+    for mapping in await c.ingest.find_mappings_by_phone(phone_e164, limit=50):
+        if mapping.order_gid == order_gid:
+            return mapping.status in _AWAITING_ANSWER_STATUSES
+    return False
 
 
 def parse_payload(payload_json: str) -> TemplatePayload | None:
@@ -378,7 +422,36 @@ async def send_one_outbound(
         await c.ingest.mark_outbound_suppressed(row.id)
         return OUTCOME_SUPPRESSED
 
+    template = _template_name(row.payload_json)
+    # templates_v2 off is the rollback to the v1 bot: a v2 row still queued (or bumped back to
+    # 'queued') when the owner turned it off must not go out.
+    if template.startswith(_V2_TEMPLATE_PREFIX) and controls.templates_v2 != "on":
+        logger.info("outbox drain: row %s suppressed (templates_v2 off)", row.id)
+        await c.ingest.mark_outbound_suppressed(row.id, TEMPLATES_V2_OFF_SUPPRESS_CODE)
+        return OUTCOME_SUPPRESSED
+
     kind = kind_of(row.dedupe_key)
+    stale_check = needs_stale_check(kind, row.retry_count)
+    if kind == LANG_RESEND_KIND:
+        if template == V2_COD:
+            try:
+                awaiting = await _order_awaits_answer(c, row.phone_e164, gid)
+            except Exception as exc:
+                logger.warning(
+                    "outbox drain: mapping check failed for row %s: %s (retry queued)",
+                    row.id,
+                    type(exc).__name__,
+                )
+                await c.ingest.bump_outbound_attempt(row.id, "stale_check_error")
+                return OUTCOME_RETRY
+            if not awaiting:
+                logger.info("outbox drain: row %s (%s) suppressed as stale", row.id, kind)
+                await c.ingest.mark_outbound_suppressed(row.id, STALE_SUPPRESS_CODE)
+                return OUTCOME_SUPPRESSED
+        original_kind = _LANG_RESEND_FULFILLMENT_KINDS.get(template)
+        if original_kind is not None:
+            kind = original_kind
+            stale_check = True
     # Proactive shipping kill switch: the webhook only queues proactive rows (send_inline=False)
     # for the drain, and a Meta 5xx / connect-phase error / stale_check_error can bump one back to
     # 'queued' -- so the switch must be re-checked HERE too, or a proactive row still goes out after
@@ -388,7 +461,7 @@ async def send_one_outbound(
         logger.info("outbox drain: row %s (%s) suppressed (proactive_shipping off)", row.id, kind)
         await c.ingest.mark_outbound_suppressed(row.id, PROACTIVE_OFF_SUPPRESS_CODE)
         return OUTCOME_SUPPRESSED
-    if needs_stale_check(kind, row.retry_count):
+    if stale_check:
         # A resend, or a proactive message: drop it if the order moved past it meanwhile.
         try:
             notify_state = await c.ingest.get_fulfillment_notify_state(gid)

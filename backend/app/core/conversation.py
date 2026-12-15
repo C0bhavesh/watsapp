@@ -507,13 +507,19 @@ async def _answer_batch(
     # switches and goes on. Never raises (a store failure reads as "no switch").
     # A sender the send policy suppresses (shadow / not allowlisted) gets no resend queued: the
     # drain would suppress it forever and spend the one-time lang_resend dedupe key before go-live.
+    # A typed cancel ("रद्द") is Devanagari too: it may store the preference, but must not also
+    # queue a Hindi copy of the COD template on top of the cancel buttons.
+    # With templates_v2 off (the rollback) nothing is switched and a stored preference is ignored:
+    # the chat language is the pre-v2 default.
     switched: SwitchResult = "none"
     if phone:
-        no_resend = send_decision(controls.send_mode, controls.allowlist_phones, phone) != "send"
+        no_resend = send_decision(
+            controls.send_mode, controls.allowlist_phones, phone
+        ) != "send" or is_cancel_request(batch.text)
         switched = await apply_language_switch(c, phone, batch.text, store_only=no_resend)
     if switched == "switched_keyword_only":
         return await _answer_language_switch(c, event, wa_cfg, phone, conversation_id, batch, now)
-    preferred = await stored_language(c.ingest, phone)
+    preferred = await stored_language(c.ingest, phone) if controls.templates_v2 == "on" else None
     language = preferred or controls.default_language
 
     # The combined text feeds the SAME classifier and agents a single message did. Ownership is
@@ -746,8 +752,11 @@ async def _answer_typed_cancel(
         handled = await offer_cancel(c, wa_cfg, event.wa_id, language, before_send=mark_answered)
     except _BatchMarkFailedError:
         raise
-    except Exception:
-        logger.exception("typed cancel offer failed; the agent answers instead")
+    except Exception as exc:
+        # Type only: an exception message or trace can carry the customer's phone or order.
+        logger.error(
+            "typed cancel offer failed; the agent answers instead: type=%s", type(exc).__name__
+        )
         await record_event(c, KIND_TURN_FALLBACK, "cancel_offer_exception")
         return None
     return True if handled else None

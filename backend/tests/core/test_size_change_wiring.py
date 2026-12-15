@@ -303,6 +303,8 @@ async def test_offer_uses_the_customer_preference_over_the_order_locale(
     # Task 10: the offer and the tap reply (dispatch_button) both put the preference first.
     await h.c.ingest.set_customer_language(PHONE, preferred)
     await _arm(h, monkeypatch, _order(customer_locale=locale))
+    # The stored preference only counts while the v2 rollout switch is on.
+    await h.c.config.set_plain("templates_v2", "on")
     await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s1"))
     assert len(buttons) == 1
     assert buttons[0][1] == copy_for("size_change_ask", preferred).format(

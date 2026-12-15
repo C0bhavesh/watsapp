@@ -2,6 +2,7 @@
 never by the agent -- but only when a reply will actually be sent and no human/mute owns the chat.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
@@ -118,6 +119,25 @@ async def test_offer_failure_degrades_to_the_agent(
 
     assert len(h.contexts) == 1
     assert h.sent == ["reply1"]
+
+
+async def test_offer_failure_logs_the_exception_type_only(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An exception message can carry the customer's phone or order details: log the type only.
+    async def broken_offer(c: object, cfg: object, wa_id: str, lang: str, **k: object) -> bool:
+        raise RuntimeError("customer +919999999999 order tavas3733")
+
+    monkeypatch.setattr(conv, "offer_cancel", broken_offer)
+
+    with caplog.at_level(logging.DEBUG):
+        await conv.run_turn(h.c, event("cancel", "m1"))
+
+    records = [r for r in caplog.records if "typed cancel offer failed" in r.getMessage()]
+    assert len(records) == 1
+    assert "RuntimeError" in records[0].getMessage()
+    assert records[0].exc_info is None
+    assert "+919999999999" not in caplog.text
 
 
 async def test_batched_messages_are_checked_together(

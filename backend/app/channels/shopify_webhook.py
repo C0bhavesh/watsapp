@@ -36,6 +36,7 @@ from app.channels.v2_templates import (
     out_for_delivery_params,
 )
 from app.config.crypto import VaultError
+from app.config.switches import templates_v2_enabled
 from app.core.health import classify_failure, record_event
 from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
@@ -333,13 +334,8 @@ async def _proactive_enabled(c: Container) -> bool:
 
 
 async def _templates_v2_enabled(c: Container) -> bool:
-    """The owner's v2-templates switch, read raw so channels/ stays admin-free. Anything but
-    "on", or a read failure, means off: it must never block or fail the ack."""
-    try:
-        return (await c.config.get_plain("templates_v2")) == "on"
-    except Exception as exc:
-        logger.warning("templates_v2 switch read failed: type=%s", type(exc).__name__)
-        return False
+    """The owner's v2-templates switch (fail-soft: off on a read failure, never blocks the ack)."""
+    return await templates_v2_enabled(c.config)
 
 
 async def _fallback_image_url(c: Container) -> str | None:

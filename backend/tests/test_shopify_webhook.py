@@ -1519,3 +1519,108 @@ async def test_out_for_delivery_is_never_queued_for_a_cancelled_order() -> None:
     await get_container().config.set_plain("proactive_shipping", "on")
     await _ofd_event(order_gid, fgid, "wh-f-602")
     assert f"fulfillment_out_for_delivery:{fgid}" not in store.outbound  # type: ignore[attr-defined]
+
+
+# --- v2 templates (templates_v2 switch) ---------------------------------------------------------
+
+
+async def _queued_params(gid: str) -> dict:
+    draft = get_container().ingest.outbound[f"order_created:{gid}"]  # type: ignore[attr-defined]
+    return json.loads(draft.payload_json)
+
+
+async def test_v2_switch_on_cod_order_queues_v2_cod_en() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+    gid = "gid://shopify/Order/v2cod"
+    body = json.dumps(_payload_with_product(gid)).encode()
+    resp = await post(body, headers(body, webhook_id="wh-v2cod"))
+    assert resp.status_code == 200
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_cod"
+    assert params["language"] == "en"
+    assert params["buttons"] == [f"order:confirm:{gid}"]
+    assert params["body_params"]["total_quantity"] == "1"
+    assert params["body_params"]["order_amount"] == "949"
+    assert params["body_params"]["product_color"] == "Cream"
+    assert params["body_params"]["product_size"] == "M"
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+    assert params["fallback_image_url"] == "https://cdn.example.com/fb.jpg"
+    assert "body_params_hi" in params
+
+
+async def test_v2_uses_stored_hindi_language() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.ingest.set_customer_language("+919664290413", "hi")
+    gid = "gid://shopify/Order/v2hi"
+    body = json.dumps(_payload_with_product(gid)).encode()
+    await post(body, headers(body, webhook_id="wh-v2hi"))
+    params = await _queued_params(gid)
+    assert params["language"] == "hi"
+    assert params["body_params"] == params["body_params_hi"]
+    assert params["body_params"]["order_amount"] == "949"
+
+
+async def test_v2_prepaid_order_has_no_buttons() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("push_policy", "all")
+    gid = "gid://shopify/Order/v2pre"
+    body_dict = _payload_with_product(gid)
+    body_dict["tags"] = ""
+    body_dict["payment_gateway_names"] = ["Razorpay"]
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2pre"))
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_prepaid"
+    assert "buttons" not in params
+
+
+async def test_v2_prepaid_with_cod_tag_stays_prepaid() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    gid = "gid://shopify/Order/v2tag"
+    body_dict = _payload_with_product(gid)
+    body_dict["payment_gateway_names"] = ["Razorpay"]  # COD tag only
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2tag"))
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_prepaid"
+    assert "buttons" not in params
+
+
+async def test_v2_without_any_image_still_enqueues() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    gid = "gid://shopify/Order/v2noimg"
+    body = json.dumps(payload(gid)).encode()
+    resp = await post(body, headers(body, webhook_id="wh-v2noimg"))
+    assert resp.status_code == 200
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_cod"
+    assert "image_url" not in params
+
+
+async def test_v2_non_https_fallback_is_ignored() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("template_fallback_image_url", "http://insecure.example.com/x.jpg")
+    gid = "gid://shopify/Order/v2http"
+    body = json.dumps(payload(gid)).encode()
+    await post(body, headers(body, webhook_id="wh-v2http"))
+    params = await _queued_params(gid)
+    assert "image_url" not in params
+    assert "fallback_image_url" not in params
+
+
+async def test_v2_switch_off_keeps_v1_payload() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "off")
+    gid = "gid://shopify/Order/v2off"
+    body = json.dumps(payload(gid)).encode()
+    await post(body, headers(body, webhook_id="wh-v2off"))
+    params = await _queued_params(gid)
+    assert params["template"] == "cod_confirmation"
+    assert "body_params_hi" not in params

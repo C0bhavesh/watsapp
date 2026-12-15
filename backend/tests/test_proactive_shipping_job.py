@@ -1,6 +1,7 @@
 """proactive_shipping sweep: out-for-delivery and delayed-in-transit, once per fulfillment."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -12,7 +13,7 @@ from app.core.transit_delay import ist_today
 from app.deps import get_container, reset_container
 from app.jobs.proactive_shipping import _notify, run_proactive_shipping
 from app.shopify.ad2ship import Ad2shipTracking
-from app.shopify.models import Fulfillment, Order
+from app.shopify.models import Fulfillment, Money, Order
 from app.store.base import TransitCandidate
 
 PHONE = "+919664290413"
@@ -357,3 +358,20 @@ async def test_v2_out_for_delivery_sweep_non_https_stored_image_uses_fallback(
     await run_proactive_shipping(get_container())
     params = _payload(f"fulfillment_out_for_delivery:{fgid}")
     assert params["image_url"] == "https://cdn.example.com/fb.jpg"
+
+
+async def test_v2_out_for_delivery_sweep_with_an_absurd_amount_falls_back_to_v1(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1030)
+    store = get_container().ingest
+    order_gid = "gid://shopify/Order/1030"
+    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
+        store.orders[order_gid],  # type: ignore[attr-defined]
+        total=Money(amount="99999999999", currency="INR"),
+    )
+    _ad2ship(monkeypatch, {"AWB1030": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["template"] == "order_out_for_delivery"

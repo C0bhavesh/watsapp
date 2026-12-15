@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import traceback
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Request, Response
@@ -247,12 +248,17 @@ async def _notify_fulfillment_events(
                 fulfillment.tracking_url or fulfillment.tracking_number or EMPTY_PARAM_PLACEHOLDER,
             ],
             payload=(
-                await v2_fulfillment_payload(
-                    c,
-                    template=V2_DISPATCHED,
-                    phone_e164=to,
-                    params=dispatched_params(name, order.name, fulfillment.tracking_company or ""),
-                    awb=awb,
+                await _v2_or_none(
+                    lambda: v2_fulfillment_payload(
+                        c,
+                        template=V2_DISPATCHED,
+                        phone_e164=to,
+                        params=dispatched_params(
+                            name, order.name, fulfillment.tracking_company or ""
+                        ),
+                        awb=awb,
+                    ),
+                    "shipped",
                 )
                 if v2_on and awb
                 else None
@@ -270,19 +276,9 @@ async def _notify_fulfillment_events(
             body_params=[name, order.name],
             send_inline=False,
             payload=(
-                await v2_fulfillment_payload(
-                    c,
-                    template=V2_OUT_FOR_DELIVERY,
-                    phone_e164=to,
-                    params=out_for_delivery_params(
-                        name,
-                        order.name,
-                        order.is_cod_by_gateway(),
-                        order.total.amount if order.total else "",
-                    ),
-                    awb=awb,
-                    header_image=True,
-                    image_url=await order_created_image(c, order_gid),
+                await _v2_or_none(
+                    lambda: _v2_out_for_delivery_payload(c, order, order_gid, name, to, awb),
+                    "out_for_delivery",
                 )
                 if v2_on and awb
                 else None
@@ -331,6 +327,42 @@ async def _proactive_enabled(c: Container) -> bool:
     except Exception as exc:
         logger.warning("proactive switch read failed: type=%s", type(exc).__name__)
         return False
+
+
+# A v2 payload that cannot be built (a corrupt amount, bad order facts) must never cost the customer
+# the message: the caller sends the v1 payload instead.
+_V2_BUILD_ERRORS = (ValueError, ArithmeticError, MemoryError, TypeError)
+
+
+async def _v2_or_none(
+    build: Callable[[], Awaitable[dict[str, object] | None]], what: str
+) -> dict[str, object] | None:
+    """Run a v2 payload build; on a build error log the type only (values can be PII) and return
+    None so the caller falls back to v1."""
+    try:
+        return await build()
+    except _V2_BUILD_ERRORS as exc:
+        logger.warning("v2 %s payload not built, v1 used: type=%s", what, type(exc).__name__)
+        return None
+
+
+async def _v2_out_for_delivery_payload(
+    c: Container, order: Order, order_gid: str, name: str, to: str, awb: str
+) -> dict[str, object]:
+    return await v2_fulfillment_payload(
+        c,
+        template=V2_OUT_FOR_DELIVERY,
+        phone_e164=to,
+        params=out_for_delivery_params(
+            name,
+            order.name,
+            order.is_cod_by_gateway(),
+            order.total.amount if order.total else "",
+        ),
+        awb=awb,
+        header_image=True,
+        image_url=await order_created_image(c, order_gid),
+    )
 
 
 async def _templates_v2_enabled(c: Container) -> bool:
@@ -770,18 +802,27 @@ async def shopify_webhook(request: Request) -> Response:
         # a DIFFERENT, higher-stakes decision than is_eligible_for_push (which stays on the
         # tag-inclusive is_cod() -- whether to push at all, not whether to show a cancel button).
         template_name = TEMPLATE_NAME_COD if incoming.is_cod_by_gateway() else TEMPLATE_NAME_PREPAID
-        template_params: dict[str, object]
-        if await _templates_v2_enabled(c):
-            template_params = await _v2_order_payload(
-                c,
-                incoming,
-                mirror_order,
-                phone_e164=incoming.phone_e164,
-                customer_name=customer_name,
-                order_name=order_name,
-                amount=amount,
-                image_url=image_url,
+        order_phone = incoming.phone_e164  # narrowed to str above; a lambda would lose that
+        v2_params = (
+            await _v2_or_none(
+                lambda: _v2_order_payload(
+                    c,
+                    incoming,
+                    mirror_order,
+                    phone_e164=order_phone,
+                    customer_name=customer_name,
+                    order_name=order_name,
+                    amount=amount,
+                    image_url=image_url,
+                ),
+                "order",
             )
+            if await _templates_v2_enabled(c)
+            else None
+        )
+        template_params: dict[str, object]
+        if v2_params is not None:
+            template_params = v2_params
         else:
             template_params = _v1_order_payload(
                 incoming,

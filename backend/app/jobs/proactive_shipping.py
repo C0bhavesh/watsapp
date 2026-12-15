@@ -25,6 +25,7 @@ from app.channels.shopify_webhook import (
     TEMPLATE_NAME_OUT_FOR_DELIVERY,
     _enqueue_and_send_fulfillment_notification,
     _templates_v2_enabled,
+    _v2_or_none,
     order_created_image,
     v2_fulfillment_payload,
 )
@@ -83,7 +84,7 @@ async def _notify(c: Container, cand: TransitCandidate, kind: str, template: str
         template=template,
         body_params=[name, order.name],
         send_timeout=SWEEP_SEND_TIMEOUT_SECONDS,
-        payload=await _v2_payload(c, cand, kind, order, to, name),
+        payload=await _v2_or_none(lambda: _v2_payload(c, cand, kind, order, to, name), kind),
     )
 
 
@@ -91,7 +92,8 @@ async def _v2_payload(
     c: Container, cand: TransitCandidate, kind: str, order: Order, phone: str, name: str
 ) -> dict[str, object] | None:
     """The v2 payload for this notification, or None to send the v1 template (switch off, or no
-    AWB to put in the tracking button)."""
+    AWB to put in the tracking button). A build error (e.g. a corrupt amount) is turned into
+    None by the caller's _v2_or_none."""
     if not await _templates_v2_enabled(c):
         return None
     fulfillment = next((f for f in order.fulfillments if f.gid == cand.fulfillment_gid), None)

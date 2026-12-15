@@ -1780,3 +1780,51 @@ async def test_malformed_tracking_url_never_500s_and_sends_v1_shipped(v2: str) -
     assert resp.status_code == 200
     params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
     assert params["template"] == "order_shipped"
+
+
+# --- v2 payload build failure falls back to v1 (hardening) -------------------------------------
+
+
+async def test_v2_order_with_an_absurd_amount_falls_back_to_the_v1_payload(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    gid = "gid://shopify/Order/v2absurd"
+    body_dict = payload(gid)
+    body_dict["total_price"] = "1e999999999"
+    body = json.dumps(body_dict).encode()
+    with caplog.at_level(logging.WARNING):
+        resp = await post(body, headers(body, webhook_id="wh-v2absurd"))
+    assert resp.status_code == 200
+    params = await _queued_params(gid)
+    assert params["template"] == "cod_confirmation"
+    assert "body_params_hi" not in params
+    assert "ValueError" in caplog.text
+    assert "1e999999999" not in caplog.text
+
+
+async def test_v2_out_for_delivery_with_an_absurd_amount_falls_back_to_v1() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("proactive_shipping", "on")
+    order_gid, fgid = "gid://shopify/Order/720", "gid://shopify/Fulfillment/720"
+    body_dict = payload(order_gid)
+    body_dict["total_price"] = "99999999999"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-o-720"))
+    await _ofd_event(order_gid, fgid, "wh-f-720")
+    ofd = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert ofd["template"] == "order_out_for_delivery"
+
+
+async def test_v2_shipped_build_failure_falls_back_to_v1(monkeypatch: pytest.MonkeyPatch) -> None:
+    await get_container().config.set_plain("templates_v2", "on")
+
+    def broken(*a: object, **k: object) -> object:
+        raise MemoryError
+
+    monkeypatch.setattr("app.channels.shopify_webhook.dispatched_params", broken)
+    _, fgid = await _seed_order_and_fulfill(721)
+    params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    assert params["template"] == "order_shipped"

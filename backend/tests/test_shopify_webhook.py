@@ -1759,3 +1759,24 @@ async def test_v2_switch_off_keeps_v1_fulfillment_payloads() -> None:
     assert shipped["template"] == "order_shipped"
     assert ofd["template"] == "order_out_for_delivery"
     assert "body_params_hi" not in ofd
+
+
+async def _ship_with_bad_url(n: int, v2: str) -> tuple[httpx.Response, str]:
+    await get_container().config.set_plain("templates_v2", v2)
+    order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id=f"wh-o-{n}"))
+    fpayload = fulfillment_payload(order_gid, fgid)
+    fpayload["tracking_number"] = ""
+    fpayload["tracking_url"] = "https://[x"
+    fbody = json.dumps(fpayload).encode()
+    resp = await post(fbody, headers(fbody, topic="fulfillments/update", webhook_id=f"wh-f-{n}"))
+    return resp, fgid
+
+
+@pytest.mark.parametrize("v2", ["off", "on"])
+async def test_malformed_tracking_url_never_500s_and_sends_v1_shipped(v2: str) -> None:
+    resp, fgid = await _ship_with_bad_url(710 if v2 == "off" else 711, v2)
+    assert resp.status_code == 200
+    params = await _v2_fulfillment_params(f"fulfillment_shipped:{fgid}")
+    assert params["template"] == "order_shipped"

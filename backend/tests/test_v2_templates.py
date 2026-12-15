@@ -95,3 +95,7 @@ def test_awb_for() -> None:
     assert awb_for("ABC123", None) == "ABC123"
     assert awb_for(None, "https://track.example.com/t/XYZ789/") == "XYZ789"
     assert awb_for(None, None) is None
+
+
+def test_awb_for_malformed_url_is_none() -> None:
+    assert awb_for(None, "https://[x") is None

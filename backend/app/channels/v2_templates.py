@@ -171,7 +171,11 @@ def awb_for(tracking_number: str | None, tracking_url: str | None) -> str | None
     if tracking_number and tracking_number.strip():
         return tracking_number.strip()
     if tracking_url:
-        segments = [seg for seg in urlparse(tracking_url).path.split("/") if seg]
+        try:
+            path = urlparse(tracking_url).path
+        except ValueError:
+            return None
+        segments = [seg for seg in path.split("/") if seg]
         if segments:
             return segments[-1]
     return None

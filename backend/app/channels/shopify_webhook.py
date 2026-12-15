@@ -37,6 +37,7 @@ from app.channels.v2_templates import (
 )
 from app.config.crypto import VaultError
 from app.core.health import classify_failure, record_event
+from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
@@ -230,7 +231,7 @@ async def _notify_fulfillment_events(
     # same event -- a delivered payload still carries tracking) and vice versa. Its own dedupe key
     # is then still written, so the notification is not silently lost.
     v2_on = (is_shipped or is_out_for_delivery) and await _templates_v2_enabled(c)
-    awb = awb_for(fulfillment.tracking_number, fulfillment.tracking_url)
+    awb = awb_for(fulfillment.tracking_number, fulfillment.tracking_url) if v2_on else None
     if is_shipped:
         await _enqueue_and_send_fulfillment_notification(
             c,
@@ -351,7 +352,7 @@ async def _fallback_image_url(c: Container) -> str | None:
     return value if value.startswith("https://") else None
 
 
-async def _customer_language_or_en(c: Container, phone_e164: str) -> str:
+async def _customer_language_or_en(c: Container, phone_e164: str) -> Lang:
     """The customer's stored Hindi/English preference; no preference or a read failure -> en."""
     try:
         stored = await c.ingest.get_customer_language(phone_e164)
@@ -410,7 +411,7 @@ async def v2_fulfillment_payload(
         logger.warning("v2 fulfillment template has no product image and no fallback image")
     return build_payload(
         template,
-        "hi" if lang == "hi" else "en",
+        lang,
         params[0],
         params[1],
         image_url=image_url if header_image else None,
@@ -447,7 +448,7 @@ async def _v2_order_payload(
     lang = await _customer_language_or_en(c, phone_e164)
     return build_payload(
         V2_COD if is_cod else V2_PREPAID,
-        "hi" if lang == "hi" else "en",
+        lang,
         params_en,
         params_hi,
         image_url=image_url,

@@ -29,7 +29,7 @@ types fixed at that point are recorded in the implementation plan.
 | 6 | RTO | Returned orders only | ad2ship status `rto*` | No | No | none |
 | 7 | Delayed in Transit | Stuck parcels | Existing delay check | No | No | **Track Your Order** (URL) |
 | — | COD reminder | COD, no tap within 1 h | Existing reminder job | re-sends 1b once, unchanged logic |
-| 9 | Pincode Warning | Flagged orders not fixed | 2 h after template 8 (§8) | No | Address block | none |
+| 9 | Pincode Warning | Flagged **COD** orders not fixed | 2 h after template 8 (§8) | No | Pincode + city | **My Address is Correct** (quick reply) |
 | 10 | Order Cancelled (incomplete address) | Flagged COD orders not fixed | 12 h after template 9 (§8) | No | Order ID | none |
 
 11 templates x 2 languages = 22 Meta templates. Templates 9 and 10 must be templates (not session
@@ -155,12 +155,14 @@ Runs on every new order (prepaid and COD) and again whenever the address is upda
    "Pincode X belongs to Y, but your address says Z. Please send the correct address." with a
    **My address is correct** button. Tapping it stops the auto-cancel countdown and adds tag
    `pincode-review` for the team; the mismatch tag stays.
-3. **No passing fix 2 h after template 8:** send template 9 (Pincode Warning: pincode does not match,
-   send correct full address, or the order is cancelled in 12 hours).
-4. **No passing fix 12 h after template 9:**
-   - **COD:** `orderCancel` in Shopify (deterministic system job, not LLM) and send template 10
-     (Order Cancelled — incomplete address).
-   - **Prepaid:** no cancellation; add tag `cancel-review` for the team.
+3. **No passing fix 2 h after template 8:**
+   - **COD:** send template 9 (Pincode Warning: pincode does not match, send correct full address, or
+     the order is cancelled in 12 hours). Its **My Address is Correct** tap behaves like step 2's
+     button: stops the countdown, adds `pincode-review`.
+   - **Prepaid:** no warning is sent (it would promise a cancellation that never happens); add tag
+     `cancel-review` for the team.
+4. **COD, no passing fix 12 h after template 9:** `orderCancel` in Shopify (deterministic system job,
+   not LLM) and send template 10 (Order Cancelled — incomplete address).
 5. Before every step, re-fetch the order from Shopify; if cancelled or dispatched, or the address now
    passes, stop without sending.
 

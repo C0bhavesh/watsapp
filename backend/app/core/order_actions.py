@@ -237,25 +237,45 @@ async def _handle_cancel_request(
     lang: str,
     gid: str,
 ) -> None:
+    await ask_cancel_confirmation(c, cfg, event.wa_id, auth, lang, gid)
+
+
+def is_cancel_eligible(order: Order) -> bool:
+    """Not cancelled, Cash on Delivery by Shopify's own gateway, and not yet dispatched."""
+    return not order.is_cancelled() and order.is_cod_by_gateway() and not _is_dispatched(order)
+
+
+async def ask_cancel_confirmation(
+    c: Container,
+    cfg: WhatsAppConfig,
+    wa_id: str,
+    auth: AuthorizedOrder,
+    lang: str,
+    gid: str,
+) -> None:
+    """Re-check cancel eligibility on the live ``auth.order`` and, if eligible, send the two-phase
+    "are you sure?" buttons; otherwise send the matching refusal. NEVER mutates -- the only cancel
+    mutation is the later ``order:cancel:confirm:{gid}`` tap. Shared by the Cancel-button tap and
+    a typed "cancel" (core.cancel_offer)."""
     order = auth.order
     if order.is_cancelled():
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
+        await _safe_send_text(c, cfg, wa_id, copy_for("already_cancelled", lang))
         return
     if not order.is_cod_by_gateway():
         # Only Cash on Delivery orders are cancellable at all -- a prepaid order refuses here
         # regardless of dispatch status (owner decision, 2026-08-21). Trust ONLY Shopify's payment
         # gateway, never the app-writable "cod" tag (is_cod_by_gateway; security review 2026-08-22).
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_not_available_prepaid", lang))
+        await _safe_send_text(c, cfg, wa_id, copy_for("cancel_not_available_prepaid", lang))
         return
     if _is_dispatched(order):
         # Cancel-before-dispatch only: a shipped order cannot be cancelled here (handoff).
-        await _safe_send_text(c, cfg, event.wa_id, copy_for("cancel_too_late", lang))
+        await _safe_send_text(c, cfg, wa_id, copy_for("cancel_too_late", lang))
         return
     # Two-phase: the first tap ONLY asks. No mutation until the confirm tap.
     await _safe_send_buttons(
         c,
         cfg,
-        event.wa_id,
+        wa_id,
         copy_for("cancel_are_you_sure", lang),
         [
             (f"order:cancel:confirm:{gid}", copy_for("cancel_yes_title", lang)),

@@ -153,6 +153,13 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "hinglish": "Nahi, rakhein",
         "gu": "ના, રહેવા દો",
     },
+    # Body of the typed-"cancel" order picker (core.cancel_offer): one button per eligible order.
+    "cancel_pick_order": {
+        "en": "Which order would you like to cancel? Please pick one below.",
+        "hi": "आप कौन सा ऑर्डर कैंसल करना चाहते हैं? कृपया नीचे से एक चुनें।",
+        "hinglish": "Aap kaunsa order cancel karna chahte hain? Neeche se ek chunein.",
+        "gu": "તમે કયો ઓર્ડર કેન્સલ કરવા માંગો છો? કૃપા કરીને નીચેથી એક પસંદ કરો.",
+    },
     # {order_name} is interpolated via str.format() at the call site (order_actions.py).
     "cancel_requested": {
         "en": "Your order {order_name} has been cancelled.",

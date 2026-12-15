@@ -48,6 +48,7 @@ from app.core.ack_detector import (
     classify_lone_emoji,
     is_pure_acknowledgement,
 )
+from app.core.cancel_offer import is_cancel_request, offer_cancel
 from app.core.cancel_source import cancel_notes_for
 from app.core.case_alerts import fallback_alert_text, intake_alert_text, open_alert_text
 from app.core.case_flow import ComplaintDecision, apply_complaint, decide_complaint
@@ -528,6 +529,14 @@ async def _answer_batch(
     # complaint to the human) and the ack rule for a complaint message (decide_complaint).
     existing_case = await _open_case_or_none(c, conversation_id)
 
+    # Typed "cancel" (the v2 COD template asks for it): deterministic buttons, never the LLM and
+    # never a mutation (the confirm tap in order_actions is). After the kill-switch / mute / pause
+    # checks above, and only with no open case -- a human-handled chat gets no bot buttons.
+    if existing_case is None and is_cancel_request(batch.text):
+        answered = await _answer_typed_cancel(c, event, wa_cfg, phone, conversation_id, batch)
+        if answered is not None:
+            return answered
+
     # A single cheap DB count -- unlike order resolution below, it costs no Shopify call, so it
     # stays unconditional and every agent's prompt can use it. count_orders (ingest) and
     # active_llm (config) are independent reads with no ordering dependency, so run them
@@ -668,6 +677,33 @@ async def _answer_batch(
         if started is not None:
             plan = started
     return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
+
+
+async def _answer_typed_cancel(
+    c: Container,
+    event: InboundText,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+) -> bool | None:
+    """Answer a typed cancel with offer_cancel's buttons. ``None`` lets the agent answer instead:
+    a shadow / not-allowlisted sender (buttons are sent directly, so they must never go to a
+    customer who gets no reply), or an offer that failed or declined the turn."""
+    fresh = await _reload_controls(c, conversation_id, batch)
+    if fresh is None:
+        return False
+    if not _will_send(fresh, phone):
+        return None
+    # Marked BEFORE the send (the coordinator's contract): a retry can never re-send the buttons.
+    await _mark_silently(c, conversation_id, batch, "typed cancel answered with buttons")
+    try:
+        if await offer_cancel(c, wa_cfg, event.wa_id, fresh.default_language):
+            return True
+    except Exception:
+        logger.exception("typed cancel offer failed; the agent answers instead")
+        await record_event(c, KIND_TURN_FALLBACK, "cancel_offer_exception")
+    return None
 
 
 async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what: str) -> bool:

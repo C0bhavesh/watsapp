@@ -1,7 +1,7 @@
 # Lifecycle Templates Redesign — Design
 
 **Date:** 2026-12-15
-**Status:** Design approved by owner (brainstorming), awaiting spec review
+**Status:** Design approved by owner (brainstorming). Do NOT implement until the owner says so.
 **Owner decisions:** all choices below were made by the owner during brainstorming on 2026-12-15.
 
 ## 1. Goal
@@ -29,8 +29,11 @@ types fixed at that point are recorded in the implementation plan.
 | 6 | RTO | Returned orders only | ad2ship status `rto*` | No | No | none |
 | 7 | Delayed in Transit | Stuck parcels | Existing delay check | No | No | **Track Your Order** (URL) |
 | — | COD reminder | COD, no tap within 1 h | Existing reminder job | re-sends 1b once, unchanged logic |
+| 9 | Pincode Warning | Flagged orders not fixed | 2 h after template 8 (§8) | No | Address block | none |
+| 10 | Order Cancelled (incomplete address) | Flagged COD orders not fixed | 12 h after template 9 (§8) | No | Order ID | none |
 
-9 templates x 2 languages = 18 Meta templates.
+11 templates x 2 languages = 22 Meta templates. Templates 9 and 10 must be templates (not session
+messages) because they can fall outside the 24 h customer-service window.
 
 ### 2.1 Content rules (all templates)
 
@@ -75,13 +78,14 @@ shipping address). Split into separate variables because variables cannot contai
 ### 4.2 "Address is Correct" tap
 
 Adds Shopify tag `address-confirmed` and replies "Thank you! Your address is confirmed." No reminder
-if never tapped; the order ships normally.
+if never tapped; the order ships normally. Exception: an order flagged by the pincode check follows §8.3
+(the tap does not clear the flag).
 
 ### 4.3 Customer sends a new address (free text)
 
 1. Intent classified as address change; order re-fetched; ownership check.
 2. **If not yet dispatched:** the LLM extracts a structured address; we validate it deterministically
-   (6-digit pincode, valid 10-digit Indian mobile, required fields present). The bot reads it back
+   (6-digit pincode, valid 10-digit Indian mobile, required fields present, and the pincode check of §8). The bot reads it back
    with a **Yes, update address** button. Only that tap runs `orderUpdate` (shipping address) and adds
    tag `address-updated`; the bot confirms. Invalid / incomplete → bot asks for the missing part.
 3. **If already dispatched:** bot replies politely that the parcel is with the courier and the address
@@ -121,32 +125,85 @@ without restructuring existing modules (CRITICAL RULE 4).
 - Re-sending the last template happens inside the 24 h window opened by the customer's message.
   If its Hindi version is missing/unapproved, fall back to English and log.
 
-## 8. Architecture impact (ports & adapters)
+## 8. Pincode verification
+
+### 8.1 Data
+
+- New table loaded from India Post's all-India pincode directory (data.gov.in, open data):
+  pincode, post office names, sub-district/taluk, district, state.
+- Each pincode gets an **accepted-names set**, built automatically: district, sub-district, every post
+  office name, normalised variants (lowercase; strip "urban", "rural", "city", "h.o", "s.o", "b.o" and
+  similar), plus the city alias table of §5 (e.g. 560001 accepts "Bangalore Urban", "Bangalore", "Bengaluru").
+- **Admin-editable extra aliases** (pincode or district → extra accepted name), so a false mismatch
+  is fixed once by the team and passes from then on.
+- DB migration required — confirm with owner before applying (CRITICAL RULE 5).
+
+### 8.2 Check
+
+Runs on every new order (prepaid and COD) and again whenever the address is updated via chat (§4.3).
+
+- **Pass:** pincode is 6 digits, exists in the directory, the address city is in the pincode's
+  accepted-names set, AND the address state matches the pincode's state. → nothing happens.
+- **Fail:** Shopify tag `pincode-invalid` (not 6 digits / unknown pincode) or `pincode-mismatch`
+  (pincode belongs to another city or state).
+- A later passing address (chat update) removes the tag and ends the flow below.
+
+### 8.3 Flow for a flagged order
+
+1. Template 8 (address confirmation) is sent as normal (§4.1).
+2. **Customer taps "Address is Correct" on a flagged order:** bot replies (session message)
+   "Pincode X belongs to Y, but your address says Z. Please send the correct address." with a
+   **My address is correct** button. Tapping it stops the auto-cancel countdown and adds tag
+   `pincode-review` for the team; the mismatch tag stays.
+3. **No passing fix 2 h after template 8:** send template 9 (Pincode Warning: pincode does not match,
+   send correct full address, or the order is cancelled in 12 hours).
+4. **No passing fix 12 h after template 9:**
+   - **COD:** `orderCancel` in Shopify (deterministic system job, not LLM) and send template 10
+     (Order Cancelled — incomplete address).
+   - **Prepaid:** no cancellation; add tag `cancel-review` for the team.
+5. Before every step, re-fetch the order from Shopify; if cancelled or dispatched, or the address now
+   passes, stop without sending.
+
+## 9. Rollout
+
+Nothing switches from the old templates to the new ones until the owner confirms that **all** templates
+(both languages) are approved in Meta. Then all switch together.
+
+## 10. Architecture impact (ports & adapters)
 
 - **Template catalog** (`admin/template_catalog.py`, `channels/whatsapp_templates.py`, webhook
   constants): becomes language-aware — each logical template maps to an `{en, hi}` Meta name; support
   image header param, URL-button suffix param, and quick-reply buttons.
 - **Store** — two additions (DB migrations; confirm with owner before applying, CRITICAL RULE 5):
   - customer language preference (phone → `en` | `hi`, updated_at);
-  - address-message schedule per order (due_at, sent_at / skipped reason) — or columns on `order_mappings`; decided in the plan.
+  - address-message schedule per order (due_at, sent_at / skipped reason) — or columns on `order_mappings`; decided in the plan;
+  - pincode directory + accepted-names + admin extra aliases (§8.1);
+  - pincode-flow state per order (flag, warning sent_at, review/cancel outcome).
 - **Jobs:** `proactive_shipping` gains in-city and RTO detection (new notify-guard kinds);
-  a new/extended sweep sends due address messages (prepaid +10 min, COD no-tap +10 min).
+  a new/extended sweep sends due address messages (prepaid +10 min, COD no-tap +10 min) and runs the
+  pincode flow (warning at +2 h, COD cancel / prepaid review at +12 h).
 - **core:** language detection (keyword + script) and address-change intent/flow as new modules;
-  city normaliser + alias table; RTO reason mapper (pure functions, unit-tested).
+  city normaliser + alias table; RTO reason mapper; pincode checker (pure functions, unit-tested).
+- **admin:** screen to add extra accepted names for a pincode/district.
+- **One-off data load:** script to import the India Post directory into the pincode table.
 - **shopify client:** `orderUpdate` shipping address, `tagsAdd` (exists), product image URL in the order query.
 - Admin manual-resend dialog keeps working off the catalog.
 
-## 9. Out of scope / later
+## 11. Out of scope / later
 
-- Rollout / switch-over method from old to new templates — decided when templates are approved.
 - Final template wording — drafted one at a time on request.
 - Dropped: Fraud Payment Alert, Order Booked, Return Order Booked, "bot-managed number" line.
 - Gujarati.
 
-## 10. Testing
+## 12. Testing
 
 - Unit: city normaliser/aliases, RTO reason mapper, language detector (keyword, Devanagari, Hinglish),
-  address validator, multi-item product-line builder, payment_line builder, expected-date fallback.
+  address validator, multi-item product-line builder, payment_line builder, expected-date fallback,
+  pincode checker (pass, unknown pincode, wrong city same state, wrong state, alias/post-office/admin-alias pass).
+- Integration (pincode flow): flagged order tagged; fix via chat clears tag; "Address is Correct" on a
+  flagged order → prompt, then "My address is correct" → `pincode-review`, no cancel; warning at +2 h;
+  COD cancel + template 10 at +12 h; prepaid → `cancel-review`, no cancel; every step stops if the
+  order is cancelled/dispatched/fixed.
 - Integration: each trigger sends the right template in the right language with correct params;
   address-message timing (prepaid +10, COD on tap, COD no-tap +10, skip when cancelled/dispatched);
   cancel and address-change only mutate on button tap; language switch re-sends last template once.

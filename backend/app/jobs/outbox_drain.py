@@ -82,10 +82,16 @@ _FULFILLMENT_DEDUPE_PREFIXES = (
 # order_mappings.status, only the order-confirmation family does that (see the dedupe-family gate
 # near the end of send_one_outbound).
 _ADMIN_RESEND_DEDUPE_PREFIXES = ("admin_resend:",)
+# The one Hindi resend of a customer's last v2 template after a switch to Hindi
+# (core/language_switch.py). Its trailing gid is whichever the original row carried (order or
+# fulfillment): no mapping-status side effect, and kind "lang_resend" is in neither the proactive
+# nor the requeue set, so it is never stale-checked or caught by the proactive switch.
+_LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
 _DEDUPE_PREFIXES = (
     _ORDER_CONFIRMATION_DEDUPE_PREFIXES
     + _FULFILLMENT_DEDUPE_PREFIXES
     + _ADMIN_RESEND_DEDUPE_PREFIXES
+    + _LANG_RESEND_DEDUPE_PREFIXES
 )
 # Rows claimed per cron tick. Kept small so a run comfortably fits inside any reasonable
 # per-invocation time budget: send_template's per-call timeout is 20s, and Vercel's platform

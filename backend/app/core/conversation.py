@@ -32,7 +32,7 @@ from app.agents import (
 from app.agents.base import AgentContext, AgentReply
 from app.agents.intake_facts import EMPTY_FACTS, RawIntakeFacts, extract_intake_facts
 from app.agents.router import Intent, classify_intent
-from app.channels.copy import copy_for
+from app.channels.copy import DEFAULT_LANGUAGE, copy_for
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundText, MediaRef
 from app.channels.whatsapp_sender import (
@@ -83,6 +83,8 @@ from app.core.intake_flow import (
     should_collect_first,
 )
 from app.core.intake_models import ComplaintIntake, ComplaintKind
+from app.core.language_pref import detect_language_switch
+from app.core.language_switch import apply_language_switch, stored_language
 from app.core.media_markers import count_media_markers, neutralize_media_markers
 from app.core.memory import history_for, inbound_created_at, open_conversation, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
@@ -344,6 +346,10 @@ async def _run_turn(c: Container, event: InboundText, siblings: Sequence[Inbound
         await c.conversations.mark_answered(
             sorted({*inbound_ids, *(m.id for m in leftovers if m.id is not None)})
         )
+        # A language switch is still remembered, but nothing is sent or queued (no ack, no resend).
+        if phone:
+            for item in (event, *siblings):
+                await apply_language_switch(c, phone, item.text, store_only=True)
         logger.info(
             "inbound message stored but not answered: conversation %s is %s",
             conversation_id,
@@ -455,6 +461,8 @@ class _ReplyPlan:
     # fixed ack in reply_text. Both are persisted; both are sent only when will_send (owner
     # 2026-12-12). None for every other reply.
     pre_ack_text: str | None = None
+    # The chat language of the turn: the greeting menu list is sent in it.
+    language: str = DEFAULT_LANGUAGE
 
 
 async def _answer_batch(
@@ -482,6 +490,8 @@ async def _answer_batch(
     ai_muted = await c.conversations.get_ai_muted(conversation_id)
     if ai_muted or (paused_until is not None and now < paused_until):
         await c.conversations.mark_answered(batch.ids)
+        if phone:
+            await apply_language_switch(c, phone, batch.text, store_only=True)
         logger.info(
             "batch of %d message(s) stored but not answered: conversation %s is %s",
             len(batch.ids),
@@ -489,6 +499,15 @@ async def _answer_batch(
             "muted (no more AI)" if ai_muted else f"paused until {paused_until}",
         )
         return False
+
+    # Hindi/English switch (spec 2026-12-15 section 7), after the kill switch / mute / pause
+    # checks and before everything else: the stored preference is the chat language for the rest
+    # of this turn. A bare "hindi"/"english" is acked and ends the turn; a Devanagari question
+    # switches and goes on. Never raises (a store failure reads as "no switch").
+    switched = await apply_language_switch(c, phone, batch.text) if phone else "none"
+    if switched == "switched_keyword_only":
+        return await _answer_language_switch(c, event, wa_cfg, phone, conversation_id, batch, now)
+    language = await stored_language(c.ingest, phone) or controls.default_language
 
     # The combined text feeds the SAME classifier and agents a single message did. Ownership is
     # still enforced downstream (resolve_by_phone / resolve_by_order_name re-fetch and check the
@@ -512,12 +531,12 @@ async def _answer_batch(
         if lone is not None:
             return await _mark_silently(c, conversation_id, batch, "lone emoji during an intake")
         return await _continue_intake(
-            c, event, wa_cfg, phone, conversation_id, batch, collecting, now
+            c, event, wa_cfg, phone, conversation_id, batch, collecting, now, language
         )
 
     if lone == "negative":
         return await _answer_negative_emoji(
-            c, event, controls, wa_cfg, phone, conversation_id, batch, now, last_assistant
+            c, event, wa_cfg, phone, conversation_id, batch, now, last_assistant, language
         )
     if lone is not None and not bot_asked_question(last_assistant):
         return await _mark_silently(c, conversation_id, batch, "lone emoji not answered")
@@ -533,7 +552,9 @@ async def _answer_batch(
     # never a mutation (the confirm tap in order_actions is). After the kill-switch / mute / pause
     # checks above, and only with no open case -- a human-handled chat gets no bot buttons.
     if existing_case is None and is_cancel_request(batch.text):
-        answered = await _answer_typed_cancel(c, event, wa_cfg, phone, conversation_id, batch)
+        answered = await _answer_typed_cancel(
+            c, event, wa_cfg, phone, conversation_id, batch, language
+        )
         if answered is not None:
             return answered
 
@@ -559,7 +580,6 @@ async def _answer_batch(
     handoff_pre_ack: str | None = None
     send_menu = False
     menu_choice = _take_menu_choice()
-    language = controls.default_language
     greeting_allowed = existing_case is None
     if menu_choice is None and greeting_allowed and is_greeting(batch.text):
         # The pre-filled opener or a bare greeting: ONE fixed list menu, no LLM call. The
@@ -592,6 +612,7 @@ async def _answer_batch(
                 is_vip,
                 (resilient, model, api_key, extra_params),
                 controls,
+                language=language,
                 case_open=existing_case is not None,
                 forced_intent=_MENU_INTENTS.get(menu_choice) if menu_choice else None,
             )
@@ -606,7 +627,7 @@ async def _answer_batch(
             # the fixed copy and still be delivered -- never silence.
             logger.exception("agent dispatch failed; degrading to the fixed fallback reply")
             await record_event(c, KIND_TURN_FALLBACK, "agent_exception")
-            reply_text = copy_for("error_fallback", controls.default_language)
+            reply_text = copy_for("error_fallback", language)
             handoff = False
         if resilient.exhausted:
             # Every attempt failed and the customer gets the fixed fallback. One event per batch:
@@ -617,7 +638,7 @@ async def _answer_batch(
     if not reply_text.strip():
         # A completion that's e.g. only a code fence, or an agent's own degraded reply, can strip
         # down to nothing -- never persist/send a blank WhatsApp message.
-        reply_text = copy_for("error_fallback", controls.default_language)
+        reply_text = copy_for("error_fallback", language)
 
     if lone is not None:
         # A lone emoji answering a bot question gets the AI reply, but never opens a case and
@@ -645,7 +666,7 @@ async def _answer_batch(
         # Re-read: the admin may have resolved the case during the LLM call, and a resolved case
         # must not swallow this complaint as a quiet burst follow-up.
         existing_case = await _open_case_or_none(c, conversation_id)
-        decision = decide_complaint(existing_case, now, controls.default_language, batch.text)
+        decision = decide_complaint(existing_case, now, language, batch.text)
 
     fresh = await _reload_controls(c, conversation_id, batch)
     if fresh is None:
@@ -664,6 +685,7 @@ async def _answer_batch(
         send_menu=send_menu,
         buttons=plan_buttons,
         pre_ack_text=pre_ack_text,
+        language=language,
     )
     if (
         collect_kind is not None
@@ -672,7 +694,16 @@ async def _answer_batch(
         and _will_send(fresh, phone)
     ):
         started = await _start_intake(
-            c, event, fresh, phone, conversation_id, collect_kind, batch.text, llm, now
+            c,
+            event,
+            fresh,
+            phone,
+            conversation_id,
+            collect_kind,
+            batch.text,
+            llm,
+            now,
+            language=language,
         )
         if started is not None:
             plan = started
@@ -686,6 +717,7 @@ async def _answer_typed_cancel(
     phone: str | None,
     conversation_id: int,
     batch: Batch,
+    language: str,
 ) -> bool | None:
     """Answer a typed cancel with offer_cancel's buttons. ``None`` lets the agent answer instead:
     a shadow / not-allowlisted sender (buttons are sent directly, so they must never go to a
@@ -703,9 +735,7 @@ async def _answer_typed_cancel(
         await _mark_silently(c, conversation_id, batch, "typed cancel answered with buttons")
 
     try:
-        handled = await offer_cancel(
-            c, wa_cfg, event.wa_id, fresh.default_language, before_send=mark_answered
-        )
+        handled = await offer_cancel(c, wa_cfg, event.wa_id, language, before_send=mark_answered)
     except _BatchMarkFailedError:
         raise
     except Exception:
@@ -713,6 +743,25 @@ async def _answer_typed_cancel(
         await record_event(c, KIND_TURN_FALLBACK, "cancel_offer_exception")
         return None
     return True if handled else None
+
+
+async def _answer_language_switch(
+    c: Container,
+    event: InboundText,
+    wa_cfg: WhatsAppConfig,
+    phone: str | None,
+    conversation_id: int,
+    batch: Batch,
+    now: datetime,
+) -> bool:
+    """Ack a bare "hindi"/"english" in the chosen language; no agent call. Persisted and sent
+    like any other bot reply, so the admin thread shows it and shadow mode only drafts it."""
+    fresh = await _reload_controls(c, conversation_id, batch)
+    if fresh is None:
+        return False
+    chosen = detect_language_switch(batch.text) or DEFAULT_LANGUAGE
+    plan = _ReplyPlan(copy_for("language_switched", chosen))
+    return await _deliver(c, event, fresh, wa_cfg, phone, conversation_id, batch, now, plan)
 
 
 async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what: str) -> bool:
@@ -735,17 +784,17 @@ async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what:
 async def _answer_negative_emoji(
     c: Container,
     event: InboundText,
-    controls: AdminControls,
     wa_cfg: WhatsAppConfig,
     phone: str | None,
     conversation_id: int,
     batch: Batch,
     now: datetime,
     last_assistant: str | None,
+    language: str,
 ) -> bool:
     """One fixed "what went wrong?" for a lone negative emoji: no LLM call, no case, no alert.
     Asked once: a second lone negative emoji right after it gets no reply."""
-    if last_assistant == copy_for("emoji_sorry", controls.default_language):
+    if last_assistant == copy_for("emoji_sorry", language):
         return await _mark_silently(
             c, conversation_id, batch, "repeated negative emoji not answered"
         )
@@ -761,7 +810,7 @@ async def _answer_negative_emoji(
         conversation_id,
         batch,
         now,
-        _ReplyPlan(copy_for("emoji_sorry", fresh.default_language)),
+        _ReplyPlan(copy_for("emoji_sorry", language)),
     )
 
 
@@ -907,7 +956,7 @@ async def _deliver(
 
     async with timed("send_text"):
         if plan.send_menu:
-            menu = menu_message(controls.default_language)
+            menu = menu_message(plan.language)
             result = await send_list(
                 c.http,
                 wa_cfg,
@@ -1127,6 +1176,8 @@ async def _start_intake(
     text: str,
     llm: tuple[LLMProvider, str, str, dict[str, object] | None],
     now: datetime,
+    *,
+    language: str,
 ) -> _ReplyPlan | None:
     """Open a collect-first intake instead of an immediate handoff. ``None`` means the intake
     store is unavailable (missing table, DB blip): the caller keeps the immediate handoff."""
@@ -1172,6 +1223,7 @@ async def _start_intake(
             facts,
             owned,
             now,
+            language,
             first_turn=True,
             will_send=True,
         )
@@ -1192,6 +1244,7 @@ async def _intake_plan(
     facts: IntakeFacts,
     owned: Sequence[AuthorizedOrder],
     now: datetime,
+    language: str,
     *,
     first_turn: bool,
     will_send: bool,
@@ -1199,7 +1252,6 @@ async def _intake_plan(
     """Turn decide_intake's step into a reply plan. A hand-over is claimed atomically first
     (the stall sweep may race it) and then opens the case through the normal complaint path."""
     step = decide_intake(intake, facts, now)
-    language = controls.default_language
     names = [o.order.name for o in owned]
     if step.action != "hand_over":
         return _ReplyPlan(intake_reply(step, language, names, first_turn=first_turn), intake=step)
@@ -1293,6 +1345,7 @@ async def _continue_intake(
     batch: Batch,
     intake: ComplaintIntake,
     now: datetime,
+    language: str,
 ) -> bool:
     """Answer a batch of a collecting intake: facts in, next fixed question (or hand-over) out.
     No agent call. An unconfigured LLM still counts media markers and person/threat words."""
@@ -1310,6 +1363,7 @@ async def _continue_intake(
         facts,
         owned,
         now,
+        language,
         first_turn=False,
         will_send=_will_send(fresh, phone),
     )
@@ -1460,6 +1514,7 @@ async def _agent_reply(
     llm: tuple[LLMProvider, str, str, dict[str, object] | None],
     controls: AdminControls,
     *,
+    language: str,
     case_open: bool = False,
     forced_intent: Intent | None = None,
 ) -> AgentReply:
@@ -1566,7 +1621,7 @@ async def _agent_reply(
         # The admin's disclosure control, carried per-turn exactly like is_vip: order_tracking
         # renders only these fields into its prompt, so an unticked field never reaches the model.
         reveal_fields=tuple(controls.reveal_fields),
-        language=controls.default_language,
+        language=language,
         order_number_format_hint=order_number_format_hint,
         exchange_requests=exchange_requests,
         cancel_notes=cancel_notes,
@@ -1592,7 +1647,7 @@ async def _agent_reply(
                     c.ingest,
                     event.wa_id,
                     agent_reply.size_change,
-                    controls.default_language,
+                    language,
                 )
             agent_reply = replace(
                 agent_reply,

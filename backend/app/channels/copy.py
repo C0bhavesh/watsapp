@@ -209,6 +209,11 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         ),
     },
     # Body of the typed-"cancel" order picker (core.cancel_offer): one button per eligible order.
+    # Ack for a bare "hindi"/"english" (spec 2026-12-15 section 7); hinglish/gu fall back to en.
+    "language_switched": {
+        "en": "Sure! We'll send you all messages in English from now on. 😊",
+        "hi": "ठीक है! अब से हम आपको सभी संदेश हिंदी में भेजेंगे। 😊",
+    },
     "cancel_pick_order": {
         "en": "Which order would you like to cancel? Please pick one below.",
         "hi": "आप कौन सा ऑर्डर कैंसल करना चाहते हैं? कृपया नीचे से एक चुनें।",

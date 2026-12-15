@@ -23,7 +23,9 @@ from app.channels.whatsapp_inbound import InboundButton, InboundInteractive
 from app.channels.whatsapp_sender import WhatsAppSendError, send_buttons, send_text
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
+from app.core.language_switch import stored_language
 from app.core.order_resolver import resolve_by_gid
+from app.core.phone import normalize_phone
 from app.core.send_policy import send_decision
 from app.core.size_change import (
     SIZE_CHANGE_ACTION,
@@ -149,7 +151,9 @@ async def dispatch_button(c: Container, event: Event) -> None:
     if cfg is None:
         logger.warning("button dispatch: whatsapp not configured; tap ignored")
         return
-    default_lang = controls.default_language
+    # The customer's stored Hindi/English choice wins; else the order's locale, else the default.
+    preferred = await stored_language(c.ingest, normalize_phone(event.wa_id))
+    default_lang = preferred or controls.default_language
 
     parsed = _parse_payload(_payload_of(event))
     if parsed is None:
@@ -166,7 +170,7 @@ async def dispatch_button(c: Container, event: Event) -> None:
             key = "cancel_kept" if action == "cancel_abort" else "not_found"
             await safe_send_text(c, cfg, event.wa_id, copy_for(key, default_lang))
             return
-        lang = choose_language(auth.order.customer_locale, default_lang)
+        lang = preferred or choose_language(auth.order.customer_locale, default_lang)
 
         if action == "confirm":
             await _handle_confirm(c, cfg, event, auth, controls, lang, gid)

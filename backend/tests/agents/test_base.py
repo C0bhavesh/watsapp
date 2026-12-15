@@ -5,6 +5,7 @@ import pytest
 from app.agents.base import (
     CASE_HINT,
     HANDOFF_JSON_CONTRACT,
+    HINDI_HINT,
     PERSONALITY,
     VIP_HINT,
     AgentContext,
@@ -116,6 +117,14 @@ def test_personality_adds_the_case_hint_only_when_a_case_is_open() -> None:
     assert "support case is already open" in personality_for(open_ctx)
     assert CASE_HINT in personality_for(open_ctx)
     assert "support case is already open" not in personality_for(closed_ctx)
+
+
+def test_personality_adds_the_hindi_hint_only_for_a_hindi_chat() -> None:
+    assert HINDI_HINT in personality_for(_context(language="hi"))
+    assert HINDI_HINT not in personality_for(_context(language="en"))
+    assert HINDI_HINT not in personality_for(_context(language="gu"))
+    assert "Devanagari" in HINDI_HINT
+    assert "ऑर्डर" in HINDI_HINT
 
 
 def test_agent_context_has_no_open_case_by_default() -> None:

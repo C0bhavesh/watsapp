@@ -1362,3 +1362,73 @@ async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPa
 
     assert outcome == "sent"
     assert sender.calls[0]["template"] == "order_shipped"
+
+
+# ---------------------------------------------------------------------------
+# lang_resend: (Task 10) -- the one Hindi resend of a customer's last v2 template after they
+# switch to Hindi. A known prefix, never suppressed by the proactive switch, never stale-checked,
+# and no order_mappings side effect (its trailing gid may be an order OR a fulfillment gid).
+# ---------------------------------------------------------------------------
+
+
+def test_gid_from_dedupe_key_accepts_the_lang_resend_prefix() -> None:
+    from app.jobs.outbox_drain import _gid_from_dedupe_key
+
+    gid = "gid://shopify/Fulfillment/9"
+    assert _gid_from_dedupe_key(f"lang_resend:{gid}") == gid
+
+
+@pytest.mark.parametrize("gid", ["gid://shopify/Order/9100", "gid://shopify/Fulfillment/9100"])
+async def test_lang_resend_row_sends_in_hindi_with_no_side_effects(
+    monkeypatch: pytest.MonkeyPatch, gid: str
+) -> None:
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    # proactive_shipping defaults off: a lang_resend row must not be caught by that switch.
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    order_gid = "gid://shopify/Order/9100"
+    await _seed_row(order_gid)
+    (original,) = await c.ingest.claim_queued_outbound()
+    await c.ingest.mark_outbound_sent(original.id, "wamid.orig")
+    await c.ingest.set_mapping_status(order_gid, "confirmed")
+    stale_reads: list[str] = []
+
+    async def no_stale_read(g: str) -> None:
+        stale_reads.append(g)
+
+    monkeypatch.setattr(c.ingest, "get_fulfillment_notify_state", no_stale_read)
+    await c.ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"lang_resend:{gid}",
+            kind="lang_resend",
+            phone_e164=PHONE,
+            payload_json=json.dumps(
+                {
+                    "template": "v2_dispatched",
+                    "language": "hi",
+                    "body_params": {"customer_name": "सुमन"},
+                    "body_params_hi": {"customer_name": "सुमन"},
+                    "url_suffix": "AWB1",
+                }
+            ),
+        )
+    )
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
+    _install_sender(monkeypatch, sender)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    outcome = await send_one_outbound(c, cfg, controls, row)
+
+    assert outcome == "sent"
+    assert sender.calls[0]["language"] == "hi"
+    assert sender.calls[0]["body_params"] == {"customer_name": "सुमन"}
+    assert sender.calls[0]["url_button_suffix"] == "AWB1"
+    assert stale_reads == []
+    mappings = {m.order_gid: m for m in await c.ingest.recent_mappings(10)}
+    assert mappings[order_gid].status == "confirmed"

@@ -545,3 +545,44 @@ async def test_confirm_text_send_uses_the_orders_own_language(
     # Plain text isn't template-locked to English the way cod_confirmmsg was -- it goes through
     # copy_for's normal language detection like every other reply in this file.
     assert sends.last_text == copy_for("order_confirmed", "hi").format(order_name=ORDER_NAME)
+
+
+async def test_tap_by_a_hindi_customer_gets_hindi_copy(master_key: str, sends: Sends) -> None:
+    # The customer's stored preference (Task 10) wins over the order's locale and the default.
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await c.ingest.set_customer_language(OWNER_E164, "hi")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert sends.last_text == copy_for("order_confirmed", "hi").format(order_name=ORDER_NAME)
+
+
+async def test_english_preference_beats_a_hindi_order_locale(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_order(locale="hi-IN"))
+    c = await _container(master_key, shopify)
+    await c.ingest.set_customer_language(OWNER_E164, "en")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert sends.last_text == copy_for("order_confirmed", "en").format(order_name=ORDER_NAME)
+
+
+async def test_refusal_before_resolve_uses_the_hindi_preference(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(order=None)
+    c = await _container(master_key, shopify)
+    await c.ingest.set_customer_language(OWNER_E164, "hi")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert sends.last_text == copy_for("not_found", "hi")
+
+
+async def test_preference_read_failure_falls_back_to_the_order_language(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shopify = FakeShopify(order=_order(locale="hi-IN"))
+    c = await _container(master_key, shopify)
+
+    async def boom(phone: str) -> str | None:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(c.ingest, "get_customer_language", boom)
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert sends.last_text == copy_for("order_confirmed", "hi").format(order_name=ORDER_NAME)

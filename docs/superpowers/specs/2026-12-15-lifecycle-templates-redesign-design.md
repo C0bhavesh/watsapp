@@ -166,6 +166,39 @@ Runs on every new order (prepaid and COD) and again whenever the address is upda
 5. Before every step, re-fetch the order from Shopify; if cancelled or dispatched, or the address now
    passes, stop without sending.
 
+## 8a. Meta template registry (as submitted by owner)
+
+Brand name in all templates: **TAVAS**. Each template exists in Meta under ONE name with two
+languages: English `en` and Hindi `hi` (same name, language code differs). Category: Utility.
+Body variables are NAMED; URL-button suffix is positional `{{1}}` = AWB
+(`https://ad2ship.com/track-order/{{1}}`).
+
+| # | Name | Header | Body variables | Button |
+|---|---|---|---|---|
+| 1a | `v2_prepaid` | Image (product) | customer_name, order_id, product_name, product_color, product_size, total_quantity, order_amount | — |
+| 1b | `v2_cod` | Image (product) | same as 1a | Quick reply "Confirm Order" / "ऑर्डर कन्फर्म करें" |
+| 2 | `v2_dispatched` | — | customer_name, order_id, courier_name | URL "Track Your Order" / "ऑर्डर ट्रैक करें" |
+| 3 | `v2_in_city` | — | customer_name, order_id, city_name, delivery_date | URL (track) |
+| 4 | `v2_out_for_delivery` | Image (product) | customer_name, order_id, payment_line | URL (track) |
+| 5 | `v2_delivered` | Image (product) | customer_name, order_id, product_name, product_color, product_size, total_quantity | — |
+| 6 | `v2_rto` | — | customer_name, order_id, rto_reason | — |
+| 7 | `v2_delayed` | — | customer_name, order_id, courier_name | URL (track) |
+| 8 | `v2_address` | — | customer_name, order_id, address_line, city_name, state_name, pincode, phone_number | Quick reply "Address is Correct" / "पता सही है" |
+| 9 | `v2_pincode_warning` | — | customer_name, order_id, pincode, city_name | Quick reply "My Address is Correct" / "मेरा पता सही है" |
+| 10 | `v2_cancelled` | — | customer_name, order_id | — |
+
+Language-dependent variable values (filled by our code per language):
+- `delivery_date` fallback: "very soon" / "जल्द ही".
+- `payment_line`: COD "Please keep ₹X cash ready (Cash on Delivery)" / "कृपया ₹X कैश तैयार रखें (कैश ऑन डिलीवरी)";
+  prepaid "Already paid, nothing to pay at delivery" / "पेमेंट हो चुका है, डिलीवरी पर कुछ नहीं देना है".
+- `rto_reason` (§6): not available → "you were not available at the address" / "आप पते पर उपलब्ध नहीं थे";
+  refused → "the delivery was refused" / "डिलीवरी लेने से मना कर दिया गया";
+  address → "the address could not be found" / "पता नहीं मिल पाया";
+  unreachable → "we could not reach you on phone" / "फ़ोन पर आपसे संपर्क नहीं हो पाया";
+  other → "the courier could not complete the delivery" / "कूरियर डिलीवरी पूरी नहीं कर सका".
+- `product_name` for multi-item orders: "<first item> (+N more items)" (Hindi wording decided in the plan).
+- Empty color/size → "-".
+
 ## 9. Rollout
 
 Nothing switches from the old templates to the new ones until the owner confirms that **all** templates

@@ -28,6 +28,7 @@ from app.core.case_alerts import intake_alert_text
 from app.core.case_models import SupportCase
 from app.core.intake_flow import STALL_AFTER
 from app.core.intake_models import ComplaintIntake, HandOverReason
+from app.core.language_switch import stored_language
 from app.core.memory import persist_turn
 from app.core.send_policy import send_decision
 from app.deps import Container
@@ -95,9 +96,8 @@ async def _hand_over(
         and send_decision(controls.send_mode, controls.allowlist_phones, intake.phone_e164)
         == "send"
     ):
-        acked = await _tell_customer(
-            c, cfg, intake, copy_for("case_opened", controls.default_language)
-        )
+        language = await stored_language(c.ingest, intake.phone_e164) or controls.default_language
+        acked = await _tell_customer(c, cfg, intake, copy_for("case_opened", language))
         if acked:
             try:
                 await c.cases.mark_acked(case.id, now)

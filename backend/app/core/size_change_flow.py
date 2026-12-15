@@ -94,9 +94,13 @@ async def evaluate_size_change(
     wa_id: str,
     facts: SizeChangeFacts,
     language: str,
+    *,
+    preferred: str | None = None,
 ) -> SizeOutcome:
     """Re-fetch the order live, decide eligibility, and build the Confirm / Keep offer (or the
-    fixed too-late / cancelled / same-size / case reply). Sends nothing itself."""
+    fixed too-late / cancelled / same-size / case reply). Sends nothing itself.
+
+    ``preferred`` is the customer's stored Hindi/English choice; it wins over the order locale."""
     try:
         auth = await resolve_by_gid(shopify, wa_id, facts.order_gid)
     except ShopifyError as exc:
@@ -108,10 +112,10 @@ async def evaluate_size_change(
         # Not owned or missing: reveal nothing, open nothing (same non-enumerable refusal as a tap).
         return SizeOutcome(copy_for("not_found", language))
     order = auth.order
-    # Render the offer in the order's own locale, exactly as the Confirm tap does
-    # (_handle_size_confirm: choose_language(order.customer_locale, default)), so the offer and the
-    # tap reply never land in two different languages. default_language stays the fallback.
-    language = choose_language(order.customer_locale, language)
+    # Render the offer in the same language the Confirm tap replies in (dispatch_button: the
+    # customer's stored preference, else choose_language(order.customer_locale, default)), so the
+    # offer and the tap reply never land in two different languages.
+    language = preferred or choose_language(order.customer_locale, language)
     lines = live_lines(order)
 
     if facts.line is None:

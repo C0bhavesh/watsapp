@@ -84,13 +84,14 @@ from app.core.intake_flow import (
 )
 from app.core.intake_models import ComplaintIntake, ComplaintKind
 from app.core.language_pref import detect_language_switch
-from app.core.language_switch import apply_language_switch, stored_language
+from app.core.language_switch import SwitchResult, apply_language_switch, stored_language
 from app.core.media_markers import count_media_markers, neutralize_media_markers
 from app.core.memory import history_for, inbound_created_at, open_conversation, persist_turn
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
 from app.core.sanitize import strip_markdown
+from app.core.send_policy import send_decision
 from app.core.size_change_flow import evaluate_size_change
 from app.core.timing import timed
 from app.core.turn_batching import Batch, lead_turns, monotonic_now
@@ -504,10 +505,16 @@ async def _answer_batch(
     # checks and before everything else: the stored preference is the chat language for the rest
     # of this turn. A bare "hindi"/"english" is acked and ends the turn; a Devanagari question
     # switches and goes on. Never raises (a store failure reads as "no switch").
-    switched = await apply_language_switch(c, phone, batch.text) if phone else "none"
+    # A sender the send policy suppresses (shadow / not allowlisted) gets no resend queued: the
+    # drain would suppress it forever and spend the one-time lang_resend dedupe key before go-live.
+    switched: SwitchResult = "none"
+    if phone:
+        no_resend = send_decision(controls.send_mode, controls.allowlist_phones, phone) != "send"
+        switched = await apply_language_switch(c, phone, batch.text, store_only=no_resend)
     if switched == "switched_keyword_only":
         return await _answer_language_switch(c, event, wa_cfg, phone, conversation_id, batch, now)
-    language = await stored_language(c.ingest, phone) or controls.default_language
+    preferred = await stored_language(c.ingest, phone)
+    language = preferred or controls.default_language
 
     # The combined text feeds the SAME classifier and agents a single message did. Ownership is
     # still enforced downstream (resolve_by_phone / resolve_by_order_name re-fetch and check the
@@ -613,6 +620,7 @@ async def _answer_batch(
                 (resilient, model, api_key, extra_params),
                 controls,
                 language=language,
+                preferred=preferred,
                 case_open=existing_case is not None,
                 forced_intent=_MENU_INTENTS.get(menu_choice) if menu_choice else None,
             )
@@ -1515,6 +1523,7 @@ async def _agent_reply(
     controls: AdminControls,
     *,
     language: str,
+    preferred: str | None = None,
     case_open: bool = False,
     forced_intent: Intent | None = None,
 ) -> AgentReply:
@@ -1648,6 +1657,7 @@ async def _agent_reply(
                     event.wa_id,
                     agent_reply.size_change,
                     language,
+                    preferred=preferred,
                 )
             agent_reply = replace(
                 agent_reply,

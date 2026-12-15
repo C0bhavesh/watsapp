@@ -406,3 +406,11 @@ async def test_send_failure_leaves_last_ack_unset(sent, monkeypatch: pytest.Monk
     assert intake is not None
     case = await c.cases.get_open(intake.conversation_id)
     assert case is not None and case.last_ack_at is None
+
+
+async def test_stall_ack_uses_the_customer_preference(sent) -> None:
+    # Task 10: the customer's stored Hindi choice wins over default_language ("en" here).
+    await get_container().ingest.set_customer_language(PHONE, "hi")
+    await _stalled_intake()
+    await run_case_reminders(get_container())
+    assert sent["text"] == [(PHONE, copy_for("case_opened", "hi"))]

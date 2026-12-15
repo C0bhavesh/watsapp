@@ -294,3 +294,17 @@ async def test_switch_on_renders_the_contract_off_is_byte_identical_to_today(
     # Byte-identical to the pre-feature prompt: forcing the captured on-context's flag False must
     # produce exactly the off-prompt, proving the switch is the ONLY thing that changes the prompt.
     assert off_prompt == await _prompt(replace(ctx_on, size_change_enabled=False))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("preferred", "locale"), [("hi", "en-IN"), ("en", "hi-IN")])
+async def test_offer_uses_the_customer_preference_over_the_order_locale(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, buttons: list, preferred: str, locale: str
+) -> None:
+    # Task 10: the offer and the tap reply (dispatch_button) both put the preference first.
+    await h.c.ingest.set_customer_language(PHONE, preferred)
+    await _arm(h, monkeypatch, _order(customer_locale=locale))
+    await conv.run_turn(h.c, event("Size m karnii haii", "wamid.s1"))
+    assert len(buttons) == 1
+    assert buttons[0][1] == copy_for("size_change_ask", preferred).format(
+        order="tavas6220", product="Kurta (Black)", old="M", new="L"
+    )

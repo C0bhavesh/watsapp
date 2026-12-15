@@ -152,16 +152,14 @@ async def test_paused_chat_stores_the_preference_but_sends_nothing(h: Harness) -
     assert h.sent == []
 
 
-async def test_shadow_mode_stores_queues_and_persists_the_ack_without_sending(
-    h: Harness,
-) -> None:
+async def test_shadow_mode_stores_and_persists_the_ack_without_sending(h: Harness) -> None:
     await save_controls(h.c.config, AdminControls(send_mode="shadow"))
     await _sent_v2_dispatched(h)
 
     await conv.run_turn(h.c, event("hindi", "m1"))
 
     assert await h.c.ingest.get_customer_language(PHONE) == "hi"
-    assert _resends(h) == [f"lang_resend:{FGID}"]
+    assert _resends(h) == []
     assert h.sent == []
     assert await _assistant_messages(h) == [copy_for("language_switched", "hi")]
 
@@ -222,3 +220,30 @@ async def test_hindi_customer_gets_hindi_emoji_question(h: Harness) -> None:
     await conv.run_turn(h.c, event("😡", "m1"))
 
     assert h.sent == [copy_for("emoji_sorry", "hi")]
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [AdminControls(send_mode="shadow"), AdminControls(send_mode="allowlist", allowlist_phones=[])],
+)
+async def test_suppressed_sender_stores_the_preference_but_spends_no_resend(
+    h: Harness, controls: AdminControls
+) -> None:
+    # A lang_resend row the drain would suppress forever would burn the one-time dedupe key.
+    await save_controls(h.c.config, controls)
+    await _sent_v2_dispatched(h)
+
+    await conv.run_turn(h.c, event("hindi", "m1"))
+
+    assert await h.c.ingest.get_customer_language(PHONE) == "hi"
+    assert _resends(h) == []
+    assert await _assistant_messages(h) == [copy_for("language_switched", "hi")]
+
+
+async def test_allowlisted_sender_gets_the_resend(h: Harness) -> None:
+    await save_controls(h.c.config, AdminControls(send_mode="allowlist", allowlist_phones=[PHONE]))
+    await _sent_v2_dispatched(h)
+
+    await conv.run_turn(h.c, event("hindi", "m1"))
+
+    assert _resends(h) == [f"lang_resend:{FGID}"]

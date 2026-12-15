@@ -95,7 +95,8 @@ async def apply_language_switch(
     ends the turn. Also returned when the customer is already in that language, so a repeated
     keyword still gets its ack. ``"switched"``: the preference changed and the message carries
     more (a Devanagari question); the turn goes on. ``"none"``: nothing changed.
-    ``store_only`` (a muted or paused chat) stores the preference but queues no resend.
+    ``store_only`` stores the preference but queues no resend: a muted or paused chat, or a
+    sender the send policy suppresses (the drain would suppress the row and spend its key).
     """
     new = detect_language_switch(text)
     if new is None:

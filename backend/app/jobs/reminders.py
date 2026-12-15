@@ -22,9 +22,14 @@ Design (reuses the existing outbox pipeline, adds no parallel machinery):
   enforced in one place (the drain).
 """
 
+import json
+import logging
 from dataclasses import replace
 
 from app.deps import Container
+from app.store.base import OutboundDraft
+
+logger = logging.getLogger(__name__)
 
 # 1 hour, per the owner-directed Q17 behaviour. A single reminder, then never again.
 _REMINDER_THRESHOLD_MINUTES = 60
@@ -34,6 +39,24 @@ _REMINDER_CEILING_MINUTES = 24 * 60
 
 _ORIGINAL_PREFIX = "order_created:"
 _REMINDER_PREFIX = "order_reminder:"
+
+
+async def _in_current_language(c: Container, original: OutboundDraft) -> str:
+    """Return the payload to remind with: a v2 payload is switched to Hindi when the customer's
+    current preference is ``hi`` and the payload carries ``body_params_hi``. Anything else (v1,
+    no Hindi params, preference not ``hi``, any read/parse failure) keeps the payload verbatim."""
+    try:
+        payload = json.loads(original.payload_json)
+        template = payload.get("template")
+        hindi = payload.get("body_params_hi")
+        if not (isinstance(template, str) and template.startswith("v2_") and hindi):
+            return original.payload_json
+        if await c.ingest.get_customer_language(original.phone_e164) != "hi":
+            return original.payload_json
+        return json.dumps({**payload, "language": "hi", "body_params": hindi})
+    except Exception as exc:  # fail soft: a language lookup must never block the reminder
+        logger.warning("reminder language switch skipped: %s", type(exc).__name__)
+        return original.payload_json
 
 
 async def run_send_reminders(c: Container) -> dict[str, object]:
@@ -53,7 +76,11 @@ async def run_send_reminders(c: Container) -> dict[str, object]:
             # The original push row is gone (e.g. erased) — nothing to reuse; skip rather than
             # fabricate a payload.
             continue
-        reminder = replace(original, dedupe_key=f"{_REMINDER_PREFIX}{gid}")
+        reminder = replace(
+            original,
+            dedupe_key=f"{_REMINDER_PREFIX}{gid}",
+            payload_json=await _in_current_language(c, original),
+        )
         if await c.ingest.enqueue_outbound(reminder) is not None:
             queued += 1
     return {"swept": len(stale), "queued": queued}

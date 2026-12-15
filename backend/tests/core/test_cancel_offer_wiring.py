@@ -2,11 +2,13 @@
 never by the agent -- but only when a reply will actually be sent and no human/mute owns the chat.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
+from app.core import cancel_offer
 from app.core import conversation as conv
 from tests.core.harness import Harness, event
 
@@ -15,8 +17,17 @@ from tests.core.harness import Harness, event
 def offers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
 
-    async def fake_offer(c: object, cfg: object, wa_id: str, lang: str) -> bool:
+    async def fake_offer(
+        c: object,
+        cfg: object,
+        wa_id: str,
+        lang: str,
+        *,
+        before_send: Callable[[], Awaitable[None]] | None = None,
+    ) -> bool:
         calls.append((wa_id, lang))
+        if before_send is not None:
+            await before_send()
         return True
 
     monkeypatch.setattr(conv, "offer_cancel", fake_offer)
@@ -98,7 +109,7 @@ async def test_shadow_mode_never_sends_cancel_buttons(
 async def test_offer_failure_degrades_to_the_agent(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def broken_offer(c: object, cfg: object, wa_id: str, lang: str) -> bool:
+    async def broken_offer(c: object, cfg: object, wa_id: str, lang: str, **k: object) -> bool:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(conv, "offer_cancel", broken_offer)
@@ -117,3 +128,35 @@ async def test_batched_messages_are_checked_together(
     assert offers == [("919999999999", "en")]
     assert h.contexts == []
     assert await h.unanswered() == []
+
+
+async def test_declined_offer_lets_the_agent_answer(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Shopify outage: offer_cancel sends nothing, never calls before_send, and returns False.
+    async def declining_offer(c: object, cfg: object, wa_id: str, lang: str, **k: object) -> bool:
+        return False
+
+    monkeypatch.setattr(conv, "offer_cancel", declining_offer)
+
+    await conv.run_turn(h.c, event("cancel", "m1"))
+
+    assert len(h.contexts) == 1
+    assert h.sent == ["reply1"]
+    assert await h.unanswered() == []
+
+
+async def test_real_offer_during_shopify_outage_falls_back_to_the_agent(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.shopify.errors import ShopifyUnavailable
+
+    async def down(*a: object, **k: object) -> list[object]:
+        raise ShopifyUnavailable("down")
+
+    monkeypatch.setattr(cancel_offer, "resolve_by_phone", down)
+
+    await conv.run_turn(h.c, event("cancel my order", "m1"))
+
+    assert len(h.contexts) == 1
+    assert h.sent == ["reply1"]

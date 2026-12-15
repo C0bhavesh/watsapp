@@ -695,15 +695,24 @@ async def _answer_typed_cancel(
         return False
     if not _will_send(fresh, phone):
         return None
-    # Marked BEFORE the send (the coordinator's contract): a retry can never re-send the buttons.
-    await _mark_silently(c, conversation_id, batch, "typed cancel answered with buttons")
+
+    async def mark_answered() -> None:
+        # Marked only once the offer will answer, and BEFORE its first send (the coordinator's
+        # contract): a retry can never re-send the buttons, and a declined offer (Shopify outage)
+        # leaves the batch unanswered for the agent path below.
+        await _mark_silently(c, conversation_id, batch, "typed cancel answered with buttons")
+
     try:
-        if await offer_cancel(c, wa_cfg, event.wa_id, fresh.default_language):
-            return True
+        handled = await offer_cancel(
+            c, wa_cfg, event.wa_id, fresh.default_language, before_send=mark_answered
+        )
+    except _BatchMarkFailedError:
+        raise
     except Exception:
         logger.exception("typed cancel offer failed; the agent answers instead")
         await record_event(c, KIND_TURN_FALLBACK, "cancel_offer_exception")
-    return None
+        return None
+    return True if handled else None
 
 
 async def _mark_silently(c: Container, conversation_id: int, batch: Batch, what: str) -> bool:

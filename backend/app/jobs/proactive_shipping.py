@@ -25,7 +25,7 @@ from app.channels.shopify_webhook import (
     TEMPLATE_NAME_OUT_FOR_DELIVERY,
     _enqueue_and_send_fulfillment_notification,
     _templates_v2_enabled,
-    first_item_image,
+    order_created_image,
     v2_fulfillment_payload,
 )
 from app.channels.v2_templates import (
@@ -111,7 +111,7 @@ async def _v2_payload(
             ),
             awb=awb,
             header_image=True,
-            image_url=await first_item_image(c, order, bounded=False),
+            image_url=await order_created_image(c, order.gid),
         )
     courier = (fulfillment.tracking_company if fulfillment else None) or ""
     return await v2_fulfillment_payload(

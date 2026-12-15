@@ -31,7 +31,7 @@ from app.channels.shopify_webhook import (
     TEMPLATE_NAME_DELIVERED,
     _enqueue_and_send_fulfillment_notification,
     _templates_v2_enabled,
-    first_item_image,
+    order_created_image,
     order_item_facts,
     v2_fulfillment_payload,
 )
@@ -78,7 +78,7 @@ async def _send(c: Container, row: PendingDeliveryConfirmation, order: Order) ->
             phone_e164=row.phone_e164,
             params=delivered_params(facts),
             header_image=True,
-            image_url=await first_item_image(c, order, bounded=False),
+            image_url=await order_created_image(c, order.gid),
         )
     ok = await _enqueue_and_send_fulfillment_notification(
         c,

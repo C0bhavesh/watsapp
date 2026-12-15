@@ -280,7 +280,7 @@ async def _notify_fulfillment_events(
                     ),
                     awb=awb,
                     header_image=True,
-                    image_url=await first_item_image(c, order, bounded=True),
+                    image_url=await order_created_image(c, order_gid),
                 )
                 if v2_on and awb
                 else None
@@ -376,20 +376,19 @@ def order_item_facts(order: Order | None) -> tuple[ItemFacts, ...]:
     )
 
 
-async def first_item_image(c: Container, order: Order, *, bounded: bool) -> str | None:
-    """Best-effort header photo for the order's FIRST line item; any miss/failure -> None (the
-    caller's fallback image applies). ``bounded`` uses the ack-path 1.0 s bound (webhook); the cron
-    sweeps have no ack budget and call Shopify directly."""
-    first = order.line_items[0] if order.line_items else None
-    if first is None or not first.product_gid:
-        return None
-    if bounded:
-        return await _resolve_product_image(c, first.product_gid, first.variant_gid)
+async def order_created_image(c: Container, order_gid: str) -> str | None:
+    """The header photo already resolved when the order confirmation was queued (its outbox row
+    keeps ``image_url``). Mirrored line items carry no product gids, so this is the only
+    no-extra-call source. No row (push skipped the order), a non-https value or any failure ->
+    None, and the configured fallback image applies."""
     try:
-        return await c.shopify.get_product_image_url(first.product_gid, first.variant_gid)
+        rows = await c.ingest.find_outbound_by_dedupe_keys([f"order_created:{order_gid}"])
+        row = rows.get(f"order_created:{order_gid}")
+        image = json.loads(row.payload_json).get("image_url") if row else None
     except Exception as exc:
-        logger.warning("product image fetch failed: type=%s", type(exc).__name__)
+        logger.warning("order image lookup failed: type=%s", type(exc).__name__)
         return None
+    return image if isinstance(image, str) and image.startswith("https://") else None
 
 
 async def v2_fulfillment_payload(

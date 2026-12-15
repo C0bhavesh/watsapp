@@ -320,3 +320,40 @@ async def test_v2_sweep_without_awb_falls_back_to_v1(
     assert (
         _payload(f"fulfillment_delayed_in_transit:{fgid}")["template"] == "order_delayed_in_transit"
     )
+
+
+async def _seed_order_created(n: int, image: str) -> None:
+    from app.store.base import OutboundDraft
+
+    await get_container().ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"order_created:gid://shopify/Order/{n}",
+            kind="order_created",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_cod", "image_url": image}),
+        )
+    )
+
+
+async def test_v2_out_for_delivery_sweep_reuses_order_created_image(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1024)
+    await _seed_order_created(1024, "https://cdn.shopify.com/kurta.jpg")
+    _ad2ship(monkeypatch, {"AWB1024": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["image_url"] == "https://cdn.shopify.com/kurta.jpg"
+
+
+async def test_v2_out_for_delivery_sweep_non_https_stored_image_uses_fallback(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    await _v2_on()
+    fgid = await _seed(1025)
+    await _seed_order_created(1025, "http://insecure.example.com/x.jpg")
+    _ad2ship(monkeypatch, {"AWB1025": _tracking("out_for_delivery", TODAY)})
+    await run_proactive_shipping(get_container())
+    params = _payload(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"

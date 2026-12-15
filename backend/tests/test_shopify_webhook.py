@@ -5,6 +5,7 @@ import hmac as hmac_lib
 import json
 import logging
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -1704,44 +1705,49 @@ async def test_v2_out_for_delivery_cod_uses_fallback_image_and_awb() -> None:
     assert c.ingest._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
 
 
-async def test_v2_out_for_delivery_resolves_first_item_product_image(
+async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from dataclasses import replace
-
-    from app.shopify.models import LineItem
-
     c = get_container()
     await c.config.set_plain("templates_v2", "on")
     await c.config.set_plain("proactive_shipping", "on")
-    order_gid, fgid = "gid://shopify/Order/704", "gid://shopify/Fulfillment/704"
-    body = json.dumps(payload(order_gid)).encode()
-    await post(body, headers(body, webhook_id="wh-o-704"))
-    store = c.ingest
-    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
-        store.orders[order_gid],  # type: ignore[attr-defined]
-        line_items=(
-            LineItem(
-                title="Kurta",
-                quantity=1,
-                variant_title="Cream / M",
-                price=None,
-                product_gid="gid://shopify/Product/1",
-                variant_gid="gid://shopify/ProductVariant/2",
-            ),
-        ),
-    )
-    seen: list[tuple[str, str | None]] = []
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
 
     async def fake_image(product_gid: str, variant_gid: str | None = None) -> str:
-        seen.append((product_gid, variant_gid))
         return "https://cdn.shopify.com/kurta.jpg"
 
     monkeypatch.setattr(c.shopify, "get_product_image_url", fake_image)
+    order_gid, fgid = "gid://shopify/Order/704", "gid://shopify/Fulfillment/704"
+    body = json.dumps(_payload_with_product(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-704"))
+
+    async def no_shopify(*a: object, **k: object) -> str:
+        raise AssertionError("no Shopify image call expected after order time")
+
+    monkeypatch.setattr(c.shopify, "get_product_image_url", no_shopify)
     await _ofd_event(order_gid, fgid, "wh-f-704")
     params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
-    assert seen == [("gid://shopify/Product/1", "gid://shopify/ProductVariant/2")]
     assert params["image_url"] == "https://cdn.shopify.com/kurta.jpg"
+    assert params["fallback_image_url"] == "https://cdn.example.com/fb.jpg"
+
+
+async def test_v2_out_for_delivery_non_https_stored_image_uses_fallback() -> None:
+    c = get_container()
+    await c.config.set_plain("templates_v2", "on")
+    await c.config.set_plain("proactive_shipping", "on")
+    await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
+    order_gid, fgid = "gid://shopify/Order/706", "gid://shopify/Fulfillment/706"
+    body = json.dumps(payload(order_gid)).encode()
+    await post(body, headers(body, webhook_id="wh-o-706"))
+    draft = c.ingest.outbound[f"order_created:{order_gid}"]  # type: ignore[attr-defined]
+    stored = json.loads(draft.payload_json)
+    stored["image_url"] = "http://insecure.example.com/x.jpg"
+    c.ingest.outbound[f"order_created:{order_gid}"] = replace(  # type: ignore[attr-defined]
+        draft, payload_json=json.dumps(stored)
+    )
+    await _ofd_event(order_gid, fgid, "wh-f-706")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["image_url"] == "https://cdn.example.com/fb.jpg"
 
 
 async def test_v2_switch_off_keeps_v1_fulfillment_payloads() -> None:

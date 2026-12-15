@@ -777,3 +777,8 @@
 **Mistake/Issue:** Bounding an order amount with `abs(Decimal("1e999999999")) > MAX` raised `decimal.Overflow` (abs() rounds in the default context, Emax 999999) instead of returning a comparison. Separately, wrapping `_v2_order_payload(..., phone_e164=incoming.phone_e164)` in a `lambda` for a deferred try/except made mypy report `str | None` — the `if incoming.phone_e164 and ...` narrowing does not reach into the lambda.
 **Correct:** use `value.copy_abs()` (quiet, no context) for range checks on untrusted Decimals; bind the narrowed value to a local (`order_phone = incoming.phone_e164`) before building the lambda.
 **Pattern:** untrusted Decimal input: check `is_finite()` and range with context-free ops before any arithmetic or formatting. Defer-and-catch wrappers (`lambda: build(...)`) need the arguments evaluated INSIDE the wrapper (or they raise outside the try) and narrowed values copied to locals first.
+
+## [2026-12-16] templates_v2 switch removed: v2 + language switch are always on
+**Mistake/Issue:** The v2 rollout was gated by an admin `templates_v2` switch read in many places (webhook, sweeps, drain, conversation, language_switch).
+**Correct:** Owner decision: no gate, no rollback switch. v1 templates remain ONLY as data fallbacks (no AWB -> v1 shipped/OFD/delayed; v2 payload build error -> `_v2_or_none` -> v1). Existing tests that asserted v1 defaults now assert v2 payloads.
+**Pattern:** a v1-shaped assertion failing after this change means the test assumed the old default-off gate, not an app bug.

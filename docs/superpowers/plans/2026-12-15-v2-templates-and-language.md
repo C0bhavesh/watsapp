@@ -4,7 +4,7 @@
 
 **Goal:** Send the Meta-approved `v2_*` templates (English or Hindi) on every trigger that already exists, let a customer switch the whole bot to Hindi and back, and let a typed "cancel" bring up the safe cancel buttons.
 
-**Architecture:** Pure template builders in `app/channels/v2_templates.py` produce the outbox payload (both languages' params pre-computed). A per-phone language preference (new `customer_language` table) picks the language at enqueue time and drives chat replies. The sender gains a URL-button parameter. Everything is gated by one admin switch `templates_v2` ("off" | "on") so the old v1 templates remain the instant rollback.
+**Architecture:** Pure template builders in `app/channels/v2_templates.py` produce the outbox payload (both languages' params pre-computed). A per-phone language preference (new `customer_language` table) picks the language at enqueue time and drives chat replies. The sender gains a URL-button parameter. The `templates_v2` admin switch planned here was removed (owner decision 2026-12-16): v2 and the language switch are always active; v1 templates remain only as data fallbacks (no AWB, v2 build error).
 
 **Tech Stack:** Python 3.12, FastAPI, asyncpg/Postgres + in-memory stores, httpx, pytest + pytest-asyncio, ruff, mypy.
 
@@ -33,7 +33,7 @@
 | Modify `app/store/schema.sql`, `base.py`, `memory.py`, `postgres.py` | `customer_language` table + 3 IngestStore methods |
 | Modify `app/channels/whatsapp_sender.py` | `send_template(..., url_button_suffix=)` |
 | Modify `app/jobs/outbox_drain.py` | payload keys `url_suffix`, `fallback_image_url`, `body_params_hi`; `lang_resend:` dedupe family |
-| Modify `app/admin/controls.py` (+ admin panel field) | `templates_v2` switch, `template_fallback_image_url` |
+| Modify `app/admin/controls.py` (+ admin panel field) | `template_fallback_image_url` |
 | Modify `app/channels/shopify_webhook.py` | orders/create + fulfillment notifications use v2 when on |
 | Modify `app/jobs/proactive_shipping.py`, `delivery_confirm.py`, `reminders.py` | v2 sends + language |
 | Create `app/core/cancel_offer.py` | Typed "cancel" → deterministic cancel-button offer |
@@ -577,4 +577,4 @@ Plus `offer_cancel` tests with the in-memory/fake Shopify used by existing order
 2. Push the branch / merge (Vercel deploys `main`).
 3. Set `template_fallback_image_url` (owner supplies a public https image, e.g. the TAVAS logo).
 4. Live check against Meta: run a read-only template-structure check (names, `en` + `hi`, body variables, buttons) and compare with the spec §8a table; fix any mismatch before flipping the switch.
-5. Flip `templates_v2` to "on" in the admin panel; send one test order to an allowlisted number in `en`, type "hindi", confirm the Hindi resend; then go live. Rollback = flip the switch off.
+5. (Switch removed 2026-12-16; v2 is always on.) Send one test order to an allowlisted number in `en`, type "hindi", confirm the Hindi resend; then go live.

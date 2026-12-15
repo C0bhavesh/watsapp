@@ -202,7 +202,9 @@ Language-dependent variable values (filled by our code per language):
 ## 9. Rollout
 
 Nothing switches from the old templates to the new ones until the owner confirms that **all** templates
-(both languages) are approved in Meta. Then all switch together.
+(both languages) are approved in Meta. Then all switch together. There is no admin switch or
+rollback flag (owner decision 2026-12-16): v2 templates and the Hindi/English language switch are
+always active once deployed.
 
 ## 10. Architecture impact (ports & adapters)
 

@@ -1244,6 +1244,45 @@ class PostgresIngestStore:
             payload_json=str(row["payload_json"]),
         )
 
+    async def get_customer_language(self, phone_e164: str) -> str | None:
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT language FROM customer_language WHERE phone_e164 = $1", phone_e164
+            )
+        return None if value is None else str(value)
+
+    async def set_customer_language(self, phone_e164: str, language: str) -> None:
+        if language not in ("en", "hi"):
+            raise ValueError("unsupported language")
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO customer_language (phone_e164, language) VALUES ($1, $2)"
+                " ON CONFLICT (phone_e164) DO UPDATE"
+                " SET language = EXCLUDED.language, updated_at = now()",
+                phone_e164,
+                language,
+            )
+
+    async def find_last_v2_outbound(self, phone_e164: str) -> OutboundDraft | None:
+        # payload_json is a text column, so cast to jsonb for the template-name prefix test;
+        # the backslash escapes the LIKE wildcard "_" so only a literal "v2_" prefix matches.
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT dedupe_key, kind, phone_e164, payload_json FROM outbound_messages"
+                " WHERE phone_e164 = $1 AND state = 'sent'"
+                " AND (payload_json::jsonb ->> 'template') LIKE 'v2\\_%'"
+                " ORDER BY created_at DESC, id DESC LIMIT 1",
+                phone_e164,
+            )
+        if row is None:
+            return None
+        return OutboundDraft(
+            dedupe_key=str(row["dedupe_key"]),
+            kind=str(row["kind"]),
+            phone_e164=str(row["phone_e164"]),
+            payload_json=str(row["payload_json"]),
+        )
+
     async def find_outbound_by_dedupe_keys(
         self, dedupe_keys: list[str]
     ) -> dict[str, OutboundDraft]:

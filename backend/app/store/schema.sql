@@ -528,3 +528,12 @@ CREATE INDEX IF NOT EXISTS idx_complaint_media_pending
 CREATE INDEX IF NOT EXISTS idx_complaint_media_intake ON complaint_media (intake_id);
 CREATE INDEX IF NOT EXISTS idx_complaint_media_phone ON complaint_media (phone_e164);
 ALTER TABLE complaint_media ENABLE ROW LEVEL SECURITY;
+
+-- Per-customer message language (spec 2026-12-15 section 7). Absent row = English.
+CREATE TABLE IF NOT EXISTS customer_language (
+    phone_e164  text PRIMARY KEY,
+    language    text NOT NULL CHECK (language IN ('en', 'hi')),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+-- find_last_v2_outbound: newest sent row per phone (no existing index covers phone_e164).
+CREATE INDEX IF NOT EXISTS idx_outbound_phone_created ON outbound_messages (phone_e164, created_at DESC);

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -211,6 +212,7 @@ class InMemoryIngestStore:
         self._outbound_meta: dict[str, _OutboundRow] = {}
         self._outbound_by_id: dict[int, str] = {}
         self._outbound_next_id = 1
+        self._customer_language: dict[str, str] = {}
         self._mapping_status: dict[str, str] = {}
         # Creation timestamp per mapping — the in-memory analogue of order_mappings.created_at,
         # stamped once on first ingest (Postgres never resets it on ON CONFLICT DO UPDATE) and
@@ -807,6 +809,30 @@ class InMemoryIngestStore:
         # `ingest_order_created` has relied on this since the ADR-001 inline-send amendment; this
         # method just needed to stop discarding that value.
         return self._enqueue(outbound)
+
+    async def get_customer_language(self, phone_e164: str) -> str | None:
+        return self._customer_language.get(phone_e164)
+
+    async def set_customer_language(self, phone_e164: str, language: str) -> None:
+        if language not in ("en", "hi"):
+            raise ValueError("unsupported language")
+        self._customer_language[phone_e164] = language
+
+    async def find_last_v2_outbound(self, phone_e164: str) -> OutboundDraft | None:
+        newest: tuple[int, OutboundDraft] | None = None
+        for key, draft in self.outbound.items():
+            meta = self._outbound_meta[key]
+            if draft.phone_e164 != phone_e164 or meta.state != "sent":
+                continue
+            try:
+                template = json.loads(draft.payload_json).get("template")
+            except (ValueError, AttributeError):
+                continue
+            if not (isinstance(template, str) and template.startswith("v2_")):
+                continue
+            if newest is None or meta.id > newest[0]:
+                newest = (meta.id, draft)
+        return None if newest is None else newest[1]
 
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult:
         removed_mappings = [gid for gid, m in self.mappings.items() if m.phone_e164 == phone_e164]

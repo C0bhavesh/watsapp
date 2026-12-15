@@ -249,6 +249,11 @@ class OrderActionEntry:
     created_at: str | None
 
 
+# find_last_v2_outbound only looks back this far: a language switch weeks after the last
+# template must not resend a stale order update in Hindi.
+V2_RESEND_LOOKBACK_DAYS = 7
+
+
 @dataclass(frozen=True)
 class DeletionResult:
     """Row counts removed by a DPDP erasure/retention operation, per phone-bearing table.
@@ -275,6 +280,9 @@ class DeletionResult:
     (on-demand erasure) and ``purge_older_than`` (automatic age-based purge), distinct from the
     order/customer-mirror fields which are delete_by_phone-only. Defaulted to 0 so existing
     construction sites stay valid.
+
+    ``customer_language`` (the stored Hindi/English preference) is in the same retention class:
+    erased with the phone, and aged out by ``purge_older_than`` on its ``updated_at``.
     """
 
     order_mappings: int
@@ -286,6 +294,7 @@ class DeletionResult:
     customers: int = 0
     orders: int = 0
     inbound_images: int = 0
+    customer_language: int = 0
 
 
 class IngestStore(Protocol):

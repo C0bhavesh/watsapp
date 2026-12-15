@@ -1,9 +1,12 @@
 import json
+import pathlib
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.store.base import OutboundDraft
+from app.store.base import V2_RESEND_LOOKBACK_DAYS, OutboundDraft
 from app.store.memory import InMemoryIngestStore
+from app.store.postgres import PostgresIngestStore
 
 PHONE = "+919800000001"
 
@@ -60,3 +63,90 @@ async def test_find_last_v2_outbound_ignores_unsent_rows() -> None:
         )
     )
     assert await store.find_last_v2_outbound(PHONE) is None
+
+
+_SCHEMA = pathlib.Path(__file__).parent.parent.parent / "app" / "store" / "schema.sql"
+
+
+def test_customer_language_table_has_row_level_security() -> None:
+    sql = _SCHEMA.read_text(encoding="utf-8")
+    table_at = sql.index("CREATE TABLE IF NOT EXISTS customer_language")
+    assert "ALTER TABLE customer_language ENABLE ROW LEVEL SECURITY;" in sql[table_at:]
+
+
+async def _sent_v2(store: InMemoryIngestStore, key: str) -> None:
+    row_id = await store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=key,
+            kind=key.split(":", 1)[0],
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_cod", "language": "en"}),
+        )
+    )
+    assert row_id is not None
+    await store.mark_outbound_sent(row_id, f"wamid.{row_id}")
+
+
+@pytest.mark.asyncio
+async def test_find_last_v2_outbound_ignores_rows_older_than_the_lookback() -> None:
+    store = InMemoryIngestStore()
+    key = "order_created:gid://shopify/Order/1"
+    await _sent_v2(store, key)
+    store._outbound_meta[key].created_at = datetime.now(UTC) - timedelta(days=8)
+
+    assert await store.find_last_v2_outbound(PHONE) is None
+
+
+@pytest.mark.asyncio
+async def test_find_last_v2_outbound_keeps_a_six_day_old_row() -> None:
+    store = InMemoryIngestStore()
+    key = "order_created:gid://shopify/Order/1"
+    await _sent_v2(store, key)
+    store._outbound_meta[key].created_at = datetime.now(UTC) - timedelta(days=6)
+
+    assert await store.find_last_v2_outbound(PHONE) is not None
+
+
+class _RecordingConn:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+    async def fetchrow(self, sql: str, *args: object) -> None:
+        self.calls.append((" ".join(sql.split()), args))
+        return None
+
+
+class _Acquire:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingConn:
+        return self._conn
+
+    async def __aexit__(self, *_: object) -> bool:
+        return False
+
+
+class _Pool:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    def acquire(self) -> _Acquire:
+        return _Acquire(self._conn)
+
+
+@pytest.mark.asyncio
+async def test_pg_find_last_v2_outbound_bounds_created_at_by_the_lookback() -> None:
+    conn = _RecordingConn()
+    store = PostgresIngestStore(_Pool(conn))  # type: ignore[arg-type]
+
+    before = datetime.now(UTC)
+    assert await store.find_last_v2_outbound(PHONE) is None
+
+    (sql, args) = conn.calls[0]
+    assert "AND created_at >= $2" in sql
+    assert args[0] == PHONE
+    cutoff = args[1]
+    assert isinstance(cutoff, datetime)
+    expected = before - timedelta(days=V2_RESEND_LOOKBACK_DAYS)
+    assert abs((cutoff - expected).total_seconds()) < 5

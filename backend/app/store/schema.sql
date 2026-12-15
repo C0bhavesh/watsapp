@@ -535,5 +535,6 @@ CREATE TABLE IF NOT EXISTS customer_language (
     language    text NOT NULL CHECK (language IN ('en', 'hi')),
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE customer_language ENABLE ROW LEVEL SECURITY;
 -- find_last_v2_outbound: newest sent row per phone (no existing index covers phone_e164).
 CREATE INDEX IF NOT EXISTS idx_outbound_phone_created ON outbound_messages (phone_e164, created_at DESC);

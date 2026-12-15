@@ -410,3 +410,50 @@ async def test_pg_purge_older_than_never_deletes_order_or_outbound() -> None:
     assert result.messages == 1
     joined = " ".join(conn.executed)
     assert "DELETE FROM conversations WHERE last_active_at < $1" in joined
+
+
+async def test_delete_by_phone_removes_the_customer_language_row() -> None:
+    """The stored Hindi/English preference is keyed to the phone: erasure must reach it."""
+    store = InMemoryIngestStore()
+    await store.set_customer_language("+919111111111", "hi")
+    await store.set_customer_language("+919222222222", "hi")
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.customer_language == 1
+    assert await store.get_customer_language("+919111111111") is None
+    assert await store.get_customer_language("+919222222222") == "hi"
+
+
+async def test_purge_older_than_ages_out_old_customer_language_rows() -> None:
+    store = InMemoryIngestStore()
+    await store.set_customer_language("+919111111111", "hi")
+    await store.set_customer_language("+919222222222", "hi")
+    store._customer_language_updated_at["+919111111111"] = datetime(2020, 1, 1, tzinfo=UTC)
+
+    result = await store.purge_older_than(datetime(2025, 1, 1, tzinfo=UTC))
+
+    assert result.customer_language == 1
+    assert await store.get_customer_language("+919111111111") is None
+    assert await store.get_customer_language("+919222222222") == "hi"
+
+
+async def test_pg_delete_by_phone_targets_customer_language() -> None:
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    bound = {sql: args for sql, args in conn.calls}
+    assert bound["DELETE FROM customer_language WHERE phone_e164 = $1"] == ("+919111111111",)
+
+
+async def test_pg_purge_older_than_ages_customer_language_on_updated_at() -> None:
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+    cutoff = datetime.now(UTC)
+
+    await store.purge_older_than(cutoff)
+
+    bound = {sql: args for sql, args in conn.calls}
+    assert bound["DELETE FROM customer_language WHERE updated_at < $1"] == (cutoff,)

@@ -1,9 +1,12 @@
+import pytest
+
 from app.channels.v2_templates import (
     V2_COD,
     ItemFacts,
     OrderFacts,
     awb_for,
     build_payload,
+    format_amount,
     new_order_params,
     out_for_delivery_params,
     payment_line,
@@ -99,3 +102,40 @@ def test_awb_for() -> None:
 
 def test_awb_for_malformed_url_is_none() -> None:
     assert awb_for(None, "https://[x") is None
+
+
+@pytest.mark.parametrize(
+    ("number", "url"),
+    [
+        ("AB C123", None),  # whitespace inside
+        ("AWB/../x", None),
+        ("A" * 65, None),
+        ("AWB?x=1", None),
+        (None, "https://track.example.com/t/AWB%20X/"),
+        (None, "https://track.example.com/t/AWB+1"),
+        (None, "https://track.example.com/t/" + "B" * 65),
+    ],
+)
+def test_awb_for_rejects_a_suffix_that_is_not_a_plain_awb(
+    number: str | None, url: str | None
+) -> None:
+    assert awb_for(number, url) is None
+
+
+def test_awb_for_accepts_letters_digits_and_dashes_up_to_64() -> None:
+    assert awb_for("AWB-0099-xy", None) == "AWB-0099-xy"
+    assert awb_for("A" * 64, None) == "A" * 64
+    assert awb_for(None, "https://track.example.com/t/XY-789") == "XY-789"
+
+
+@pytest.mark.parametrize(
+    "amount", ["10000000.01", "-10000000.01", "99999999999", "1e999999999", "NaN", "Infinity"]
+)
+def test_format_amount_rejects_absurd_amounts(amount: str) -> None:
+    with pytest.raises(ValueError):
+        format_amount(amount)
+
+
+def test_format_amount_keeps_the_ceiling_and_unparseable_text() -> None:
+    assert format_amount("10000000") == "1,00,00,000"
+    assert format_amount("") == "-"

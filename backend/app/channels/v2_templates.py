@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -12,6 +13,12 @@ V2_DISPATCHED = "v2_dispatched"
 V2_OUT_FOR_DELIVERY = "v2_out_for_delivery"
 V2_DELIVERED = "v2_delivered"
 V2_DELAYED = "v2_delayed"
+
+# Above this (in rupees) an order amount is treated as corrupt: format_amount raises ValueError so
+# the caller falls back to the v1 payload instead of rendering a nonsense or enormous number.
+MAX_ORDER_AMOUNT = Decimal(10_000_000)
+# The tracking-button URL suffix: a plain AWB only, so nothing else can be spliced into the URL.
+_AWB_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 @dataclass(frozen=True)
@@ -50,12 +57,15 @@ def _group_indian(digits: str) -> str:
 
 
 def format_amount(amount: str) -> str:
+    """Indian-grouped rupees ("1,25,000.50"). Unparseable text passes through as display text;
+    a non-finite amount or one beyond MAX_ORDER_AMOUNT raises ValueError."""
     try:
         value = Decimal(amount.strip())
     except (InvalidOperation, AttributeError):
         return _safe(amount)
-    if not value.is_finite():
-        return _safe(amount)
+    # copy_abs, not abs(): abs() applies the context and overflows on e.g. "1e999999999".
+    if not value.is_finite() or value.copy_abs() > MAX_ORDER_AMOUNT:
+        raise ValueError("order amount out of range")
     sign = "-" if value < 0 else ""
     whole, _, frac = f"{abs(value):.2f}".partition(".")
     suffix = "" if frac == "00" else f".{frac}"
@@ -168,17 +178,21 @@ def out_for_delivery_params(
 
 
 def awb_for(tracking_number: str | None, tracking_url: str | None) -> str | None:
+    """The AWB for the tracking button's URL suffix, or None unless it is 1-64 letters, digits
+    or dashes."""
+    candidate: str | None = None
     if tracking_number and tracking_number.strip():
-        return tracking_number.strip()
-    if tracking_url:
+        candidate = tracking_number.strip()
+    elif tracking_url:
         try:
             path = urlparse(tracking_url).path
         except ValueError:
             return None
         segments = [seg for seg in path.split("/") if seg]
-        if segments:
-            return segments[-1]
-    return None
+        candidate = segments[-1] if segments else None
+    if candidate is None or _AWB_RE.fullmatch(candidate) is None:
+        return None
+    return candidate
 
 
 def _normalise(params: dict[str, str]) -> dict[str, str]:

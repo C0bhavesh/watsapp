@@ -1,0 +1,24 @@
+name: cron-reminders
+
+on:
+  schedule:
+    # Every hour at :05, giving the outbox drain (runs at :00 via its own trigger) time to
+    # settle before we queue any reminder rows it then picks up on the next tick.
+    - cron: "5 * * * *"
+  workflow_dispatch: # manual trigger for testing
+
+jobs:
+  send-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call send_reminders job
+        run: |
+          response=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST \
+            -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+            "https://thetavas-bot.vercel.app/internal/jobs/send_reminders")
+          echo "HTTP status: $response"
+          if [ "$response" != "200" ]; then
+            echo "Job returned non-200 status: $response"
+            exit 1
+          fi

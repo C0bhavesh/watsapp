@@ -66,6 +66,24 @@ Respond with STRICT JSON only, no other text: {"intent": "<one of the six catego
 _HISTORY_MESSAGES_FOR_ROUTING = 2
 
 
+def _route_reasoning_effort(extra_params: dict[str, object] | None) -> dict[str, object] | None:
+    """Return extra_params with reasoning_effort forced to 'low' for the cheap routing call.
+
+    The effort budget may be a TOP-LEVEL litellm kwarg (Vertex) or nested inside ``extra_body``
+    (nvidia_nim, which rejects a top-level reasoning_effort). Either way a fresh dict is returned
+    so the caller's extra_params -- reused for the heavier specialist call -- is never mutated,
+    nor is its nested extra_body dict. Providers with no reasoning_effort (or no extra_params)
+    pass through unchanged (the same object)."""
+    if extra_params is None:
+        return None
+    if "reasoning_effort" in extra_params:
+        return {**extra_params, "reasoning_effort": "low"}
+    body = extra_params.get("extra_body")
+    if isinstance(body, dict) and "reasoning_effort" in body:
+        return {**extra_params, "extra_body": {**body, "reasoning_effort": "low"}}
+    return extra_params
+
+
 async def classify_intent(
     provider: LLMProvider,
     model: str,
@@ -82,12 +100,11 @@ async def classify_intent(
     or an unparseable/unrecognized completion) degrades to customer_support -- the safe
     catch-all, never leaving a message unrouted."""
     # Classification is a cheap routing decision, not a reasoning task -- when the provider
-    # carries a reasoning_effort budget, call the model at 'low', overriding the (heavier)
-    # setting the specialist agents use. A fresh dict is built so the caller's extra_params,
-    # reused for the specialist call, is never mutated. Providers without a reasoning_effort
-    # (or without extra_params at all) are passed through unchanged.
-    if extra_params is not None and "reasoning_effort" in extra_params:
-        extra_params = {**extra_params, "reasoning_effort": "low"}
+    # carries a reasoning_effort budget (top-level for Vertex, nested in extra_body for
+    # nvidia_nim), call the model at 'low', overriding the (heavier) setting the specialist
+    # agents use. A fresh dict is built so the caller's extra_params, reused for the specialist
+    # call, is never mutated. Providers without a reasoning_effort are passed through unchanged.
+    extra_params = _route_reasoning_effort(extra_params)
     recent_history = (history or [])[-_HISTORY_MESSAGES_FOR_ROUTING:]
     messages = [
         Message(role="system", content=_ROUTER_PROMPT),

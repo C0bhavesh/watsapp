@@ -260,6 +260,48 @@ async def test_classify_intent_lowers_reasoning_effort_when_present() -> None:
     assert original == {"temperature": 0.3, "reasoning_effort": "medium"}
 
 
+async def test_classify_intent_lowers_reasoning_effort_nested_in_extra_body() -> None:
+    """nvidia_nim carries reasoning_effort inside extra_body (a top-level kwarg is rejected).
+    The routing call must still lower it to 'low', WITHOUT mutating the caller's outer dict or
+    the nested extra_body dict (the specialist call must still see 'medium')."""
+    seen: dict[str, object] = {}
+
+    class _RecordingProvider:
+        async def complete(self, model, messages, api_key, timeout, *, extra_params=None):
+            seen["extra_params"] = extra_params
+            return CompletionResult(text='{"intent": "policy"}', model=model)
+
+    original = {"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}}
+    result = await classify_intent(
+        _RecordingProvider(), "m", "k", "what is your return policy", extra_params=original
+    )
+
+    assert result == "policy"
+    assert seen["extra_params"] == {
+        "temperature": 0.3,
+        "extra_body": {"reasoning_effort": "low"},
+    }
+    # Neither the outer dict nor the nested extra_body dict is mutated: the specialist agents
+    # (reusing the same object) must still see 'medium'.
+    assert original == {"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}}
+
+
+async def test_classify_intent_leaves_extra_body_without_reasoning_effort_as_is() -> None:
+    """An extra_body carrying something OTHER than reasoning_effort has nothing to lower and
+    passes through as the same object."""
+    seen: dict[str, object] = {}
+
+    class _RecordingProvider:
+        async def complete(self, model, messages, api_key, timeout, *, extra_params=None):
+            seen["extra_params"] = extra_params
+            return CompletionResult(text='{"intent": "policy"}', model=model)
+
+    original = {"temperature": 0.3, "extra_body": {"something_else": 1}}
+    await classify_intent(_RecordingProvider(), "m", "k", "hi", extra_params=original)
+
+    assert seen["extra_params"] is original
+
+
 async def test_classify_intent_leaves_extra_params_without_reasoning_effort_as_is() -> None:
     seen: dict[str, object] = {}
 

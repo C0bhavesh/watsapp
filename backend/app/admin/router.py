@@ -534,14 +534,17 @@ async def set_provider(req: ProviderConfigRequest) -> dict[str, bool | str]:
         _audit("provider_set", "success", resource=f"llm:{req.provider}")
         return {"ok": True}
 
-    if not req.api_key:
+    # Trim the pasted key: a trailing newline or space (common on copy/paste) must not make
+    # verification fail nor be stored. A whitespace-only key collapses to the same "required" 400.
+    api_key = (req.api_key or "").strip()
+    if not api_key:
         raise HTTPException(status_code=400, detail="api_key is required")
     result = await verify_key(
-        verifier, info.default_model, req.api_key, extra_params=info.request_params
+        verifier, info.default_model, api_key, extra_params=info.request_params
     )
     if not result.ok:
         if result.kind is ProviderErrorKind.RATE_LIMIT and info.accept_on_rate_limit:
-            await cfg.set_secret(f"llm:api_key:{req.provider}", req.api_key)
+            await cfg.set_secret(f"llm:api_key:{req.provider}", api_key)
             await cfg.set_plain("llm:active_provider", req.provider)
             _audit("provider_set", "success", resource=f"llm:{req.provider}")
             return {"ok": True, "warning": _RATE_LIMIT_SAVE_WARNING}
@@ -551,7 +554,7 @@ async def set_provider(req: ProviderConfigRequest) -> dict[str, bool | str]:
             else (result.error or "verification failed")
         )
         raise HTTPException(status_code=400, detail=detail)
-    await cfg.set_secret(f"llm:api_key:{req.provider}", req.api_key)
+    await cfg.set_secret(f"llm:api_key:{req.provider}", api_key)
     await cfg.set_plain("llm:active_provider", req.provider)
     _audit("provider_set", "success", resource=f"llm:{req.provider}")
     return {"ok": True}

@@ -126,6 +126,52 @@ async def test_api_key_model_injects_api_key_not_vertex(monkeypatch: pytest.Monk
     assert "vertex_credentials" not in kw
 
 
+async def test_nvidia_model_injects_api_key_and_forwards_extra_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """nvidia_nim is an api_key provider: it must inject the api_key (never vertex creds) and
+    forward extra_body verbatim (nvidia_nim rejects a top-level reasoning_effort)."""
+    fake = _FakeLiteLLM()
+    monkeypatch.setitem(sys.modules, "litellm", fake)
+    provider = LiteLLMProvider()  # no vertex config
+
+    await provider.complete(
+        "nvidia_nim/thinkingmachines/inkling-2-mini",
+        [Message("user", "ping")],
+        "nvapi-abc123",
+        15.0,
+        extra_params={"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}},
+    )
+
+    kw = fake.captured
+    assert kw is not None
+    assert kw["api_key"] == "nvapi-abc123"
+    assert "vertex_credentials" not in kw
+    assert kw["temperature"] == 0.3
+    assert kw["extra_body"] == {"reasoning_effort": "medium"}  # reaches litellm intact
+
+
+async def test_nvidia_error_redacts_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _RaisingLiteLLM:
+        disable_aiohttp_transport = False
+
+        async def acompletion(self, **kwargs: object) -> object:
+            raise RuntimeError("nvidia rejected key nvapi-secret-xyz")
+
+    monkeypatch.setitem(sys.modules, "litellm", _RaisingLiteLLM())
+    provider = LiteLLMProvider()
+
+    with pytest.raises(ProviderError) as exc_info:
+        await provider.complete(
+            "nvidia_nim/thinkingmachines/inkling-2-mini",
+            [Message("user", "ping")],
+            "nvapi-secret-xyz",
+            15.0,
+            extra_params={"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}},
+        )
+    assert "nvapi-secret-xyz" not in str(exc_info.value)
+
+
 async def test_describe_image_returns_text(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeLiteLLM()
     monkeypatch.setitem(sys.modules, "litellm", fake)

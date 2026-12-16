@@ -25,6 +25,11 @@ class ProviderInfo:
 # "gemini" = direct API-key auth. "vertex" = Gemini via Vertex AI with env-based
 # service-account auth (VERTEX_CREDENTIALS_JSON / VERTEX_PROJECT / VERTEX_LOCATION),
 # injected by the litellm adapter for vertex_ai/* models — no key is pasted or stored.
+# "nvidia" = NVIDIA's hosted model (LiteLLM's nvidia_nim/ prefix, default api_base
+# https://integrate.api.nvidia.com/v1), api-key auth: the owner pastes an nvapi-... key in the
+# admin panel. Unlike vertex, nvidia_nim rejects a TOP-LEVEL reasoning_effort kwarg
+# (litellm.UnsupportedParamsError), so its effort budget rides inside extra_body, which litellm
+# forwards verbatim to the provider; temperature is a supported top-level param on both.
 # temperature 0.3 keeps replies focused; reasoning_effort "medium" gives enough thinking budget.
 PROVIDERS: dict[str, ProviderInfo] = {
     "gemini": ProviderInfo("gemini", "Gemini", "gemini/gemini-flash-latest"),
@@ -34,6 +39,12 @@ PROVIDERS: dict[str, ProviderInfo] = {
         "vertex_ai/gemini-3.5-flash",
         auth_kind="env",
         request_params={"temperature": 0.3, "reasoning_effort": "medium"},
+    ),
+    "nvidia": ProviderInfo(
+        "nvidia",
+        "NVIDIA (inkling-2-mini)",
+        "nvidia_nim/thinkingmachines/inkling-2-mini",
+        request_params={"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}},
     ),
 }
 

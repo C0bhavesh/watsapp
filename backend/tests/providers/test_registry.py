@@ -16,6 +16,19 @@ def test_vertex_is_env_auth_with_request_params() -> None:
     assert p.request_params == {"temperature": 0.3, "reasoning_effort": "medium"}
 
 
-def test_list_providers_returns_both() -> None:
+def test_nvidia_is_api_key_auth_with_extra_body_reasoning_effort() -> None:
+    p = get_provider("nvidia")
+    assert p is not None
+    assert p.label == "NVIDIA (inkling-2-mini)"
+    assert p.default_model == "nvidia_nim/thinkingmachines/inkling-2-mini"
+    assert p.auth_kind == "api_key"
+    # nvidia_nim rejects a top-level reasoning_effort (UnsupportedParamsError), so the effort
+    # budget must ride inside extra_body; temperature stays a supported top-level param.
+    assert p.request_params == {"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}}
+    # A rate-limit must NOT be accepted as proof of a good key for nvidia.
+    assert p.accept_on_rate_limit is False
+
+
+def test_list_providers_returns_all_three() -> None:
     keys = {p.key for p in list_providers()}
-    assert {"gemini", "vertex"} <= keys
+    assert {"gemini", "vertex", "nvidia"} <= keys

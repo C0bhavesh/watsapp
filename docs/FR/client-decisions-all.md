@@ -5,6 +5,35 @@
 > (see `_pipeline_status.md`). Everything below the line is plain-language and copy-paste ready.
 > Convention copied from the Beyond Loaf project.
 
+## ✅ ANSWERED (2026-12-16) — Temporary AI provider switch
+
+**23. Temporary AI provider switch for the WhatsApp assistant.** Since the morning of
+2026-12-16 the assistant could not answer customers' typed messages: Google Vertex AI, which
+powers it, rejected requests because of a billing issue on the Google Cloud account, so
+customers received a generic "something went wrong" reply. Order confirmations and button
+actions were not affected. We proposed switching the assistant temporarily to NVIDIA's hosted
+model (inkling-2-mini) until the Google billing issue is resolved, then switching back. While
+it is active, customer messages and the order details the assistant uses (order number, status,
+items, tracking) are sent to NVIDIA for processing.
+
+**Answer: A — approve the temporary switch to NVIDIA until Vertex is restored.** Relayed by the
+owner on 2026-12-16. Built on branch `feat/nvidia-provider` as a third selectable provider in
+the admin panel; switching back to Vertex is the same admin-panel action once Google billing is
+fixed.
+
+<details>
+<summary>Original options (for reference)</summary>
+
+- A (Recommended): Approve the temporary switch to NVIDIA until Vertex is restored.
+- B: Do not switch. Customers keep receiving the generic reply until the Google billing issue
+  is fixed.
+- C: Switch temporarily to Gemini through a Google AI Studio API key instead. No code change,
+  but it may depend on the same Google billing.
+
+</details>
+
+---
+
 ## ✅ ANSWERS RECEIVED (2026-08-06) — Round 3: Phase 4 business & product decisions
 
 Comprehensive decision set covering Phase 4 architecture, data retention, WATI migration,

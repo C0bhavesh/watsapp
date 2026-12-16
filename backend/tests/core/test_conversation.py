@@ -375,6 +375,52 @@ async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(
     assert ingest.mirror_calls == ["get_mirrored_order", "find_mirrored_order_by_name"]
 
 
+async def test_agent_reply_strips_leaked_reasoning_at_the_sanitize_choke_point(
+    monkeypatch, master_key: str
+) -> None:
+    """Safety net for NVIDIA NIM models: if a specialist reply leaks chain-of-thought
+    (``reasoning...</think>\\n\\nFINAL``), the single sanitize choke point in _agent_reply must
+    scrub it so the customer only sees the final answer -- never the model's internal reasoning."""
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    reset_container()
+    c = get_container()
+
+    async def fake_classify_intent(*args: object, **kwargs: object) -> str:
+        return "customer_support"  # no order resolution; shortest path to the choke point
+
+    async def fake_assemble_all(self: object) -> dict[str, str]:
+        return {}
+
+    async def fake_run_agent(context: object, intent: str, container: object) -> AgentReply:
+        return AgentReply(text="secret reasoning text\n</think>\n\nFINAL ANSWER", handoff=False)
+
+    monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
+    monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
+
+    event = InboundText(
+        message_id="wamid.leak",
+        wa_id="919999999999",
+        text="hi",
+        timestamp="1699999999",
+    )
+
+    reply = await _agent_reply(
+        c,
+        event,
+        [],
+        "+919999999999",
+        False,
+        (object(), "model", "key", None),
+        AdminControls(),
+        language="en",
+    )
+
+    assert reply.text == "FINAL ANSWER"
+    assert "</think>" not in reply.text
+    assert "secret reasoning text" not in reply.text
+
+
 class _FakeIngestWithActions(_FakeMirrorIngestFull):
     """Mirror fake that also records order_actions rows and serves them by actor wa_id."""
 

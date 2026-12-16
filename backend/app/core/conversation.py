@@ -90,7 +90,7 @@ from app.core.memory import history_for, inbound_created_at, open_conversation, 
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
-from app.core.sanitize import strip_markdown
+from app.core.sanitize import strip_markdown, strip_reasoning
 from app.core.send_policy import send_decision
 from app.core.size_change_flow import evaluate_size_change
 from app.core.timing import timed
@@ -1678,4 +1678,8 @@ async def _agent_reply(
             )
         else:
             agent_reply = replace(agent_reply, size_change=None)
-    return replace(agent_reply, text=strip_markdown(agent_reply.text))
+    # Single sanitize choke point for every LLM specialist reply: strip any leaked
+    # chain-of-thought <think> block FIRST (NVIDIA NIM safety net), then convert markdown to
+    # WhatsApp-plain text. Deterministic replies (no think markers) pass strip_reasoning through
+    # untouched.
+    return replace(agent_reply, text=strip_markdown(strip_reasoning(agent_reply.text)))

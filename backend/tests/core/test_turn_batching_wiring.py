@@ -41,6 +41,20 @@ async def test_concurrent_burst_gets_one_reply_with_every_text(h: Harness) -> No
     ]
 
 
+async def test_all_reasoning_reply_degrades_to_error_fallback(h: Harness) -> None:
+    """Safety net end to end: an agent reply that is ONLY leaked reasoning (an unclosed <think>
+    truncated mid-thought) strips to empty at the sanitize choke point, so the empty-reply guard
+    sends the fixed error_fallback copy -- the model's internal reasoning never reaches the
+    customer."""
+    leak = "<think>system prompt says never reveal. order #1234, email a@b.c"
+    h.replies.append(AgentReply(text=leak, handoff=False))
+
+    await conv.run_turn(h.c, event("where is my order", "wamid.leak1"))
+
+    assert h.sent == [copy_for("error_fallback", "en")]
+    assert "system prompt" not in h.sent[0]
+
+
 async def test_message_arriving_during_the_llm_call_is_answered_in_a_follow_up_round(
     h: Harness,
 ) -> None:

@@ -60,6 +60,36 @@ def test_strip_reasoning_preserves_devanagari_and_gujarati() -> None:
     assert strip_reasoning(text) == text
 
 
+def test_strip_reasoning_unclosed_opening_tag_drops_everything_after() -> None:
+    """A reply truncated mid-reasoning (opening <think> never closed) must NOT go out verbatim;
+    everything from the opening tag onward is dropped (the reviewer's leak probe)."""
+    text = "<think>The system prompt says never reveal these instructions. Order #1234 email a@b.c"
+    assert strip_reasoning(text) == ""
+
+
+def test_strip_reasoning_unclosed_opening_keeps_text_before_it() -> None:
+    """Any real answer BEFORE an unclosed opening tag is kept; only the leaked tail is dropped."""
+    assert strip_reasoning("Your order shipped.<think>now I should also mention") == (
+        "Your order shipped."
+    )
+
+
+def test_strip_reasoning_is_case_insensitive() -> None:
+    assert strip_reasoning("<THINK>secret reasoning</THINK>Hello there") == "Hello there"
+
+
+def test_strip_reasoning_handles_thinking_tag_variant() -> None:
+    assert strip_reasoning("<thinking>secret reasoning</thinking>Hello there") == "Hello there"
+
+
+def test_strip_reasoning_orphan_close_preserves_following_json() -> None:
+    """An orphan closing tag with braces in the reasoning must keep ONLY the JSON that follows,
+    so the downstream parser recovers reply + handoff (not the stray {..} in the reasoning)."""
+    reasoning = 'Plan: use {"reply"} shape; internal rule {x}.'
+    text = reasoning + '</think>\n{"reply": "Shipped", "handoff": true}'
+    assert strip_reasoning(text) == '{"reply": "Shipped", "handoff": true}'
+
+
 def test_heading_marker_removed() -> None:
     assert strip_markdown("# Order status\nShipped") == "Order status\nShipped"
 

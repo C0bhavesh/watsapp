@@ -6,11 +6,11 @@ from typing import Any
 from app.channels.copy import DEFAULT_LANGUAGE
 from app.core.exchange_models import ExchangeRequest
 from app.core.intake_models import ComplaintKind
+from app.core.sanitize import strip_reasoning
 from app.core.size_change import SizeChangeFacts
 from app.providers.base import LLMProvider, Message
 from app.shopify.models import AuthorizedOrder
 
-_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
 # Greedy on purpose: a completion with two independent {...} fragments is malformed input
 # either way, and spanning first-`{` to last-`}` fails json.loads cleanly (falls through to
@@ -224,8 +224,12 @@ def model_complaint_kind(data: dict[str, object] | None) -> ComplaintKind | None
 
 
 def _think_stripped(raw_text: str) -> str:
-    """Remove <think>...</think> reasoning blocks a model may prepend to its completion."""
-    return _THINK_RE.sub("", raw_text)
+    """Scrub leaked chain-of-thought BEFORE JSON parsing, via the single shared implementation
+    (``core.sanitize.strip_reasoning``). Handles complete ``<think>...</think>`` pairs, an orphan
+    closing tag (keep only what follows the last one -- so a stray ``{..}`` in the reasoning
+    cannot derail the JSON parser below) and an orphan opening tag that was never closed (a reply
+    truncated mid-reasoning -- drop it so the system prompt is never leaked to the customer)."""
+    return strip_reasoning(raw_text)
 
 
 def _candidate_text(raw_text: str) -> str:

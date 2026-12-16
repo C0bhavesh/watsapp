@@ -4,32 +4,44 @@ _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
 
-# Well-formed <think>...</think> reasoning pairs (DOTALL so . spans newlines). NVIDIA NIM
-# reasoning models (inkling-2-mini) report reasoning separately in usage, but may occasionally
-# emit a <think> block into the message content -- strip_reasoning scrubs it as a safety net.
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+# Chain-of-thought reasoning tags. NVIDIA NIM reasoning models (inkling-2-mini) report
+# reasoning separately in usage, but may occasionally emit a <think>/<thinking> block into the
+# message content -- strip_reasoning is the single safety net that scrubs it. Case-insensitive
+# and DOTALL so a block spanning newlines or written <THINK>/<Thinking> is still caught.
+_THINK_OPEN = r"<think(?:ing)?>"
+_THINK_CLOSE = r"</think(?:ing)?>"
+_THINK_PAIR_RE = re.compile(_THINK_OPEN + r".*?" + _THINK_CLOSE, re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_RE = re.compile(_THINK_OPEN, re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(_THINK_CLOSE, re.IGNORECASE)
 
 
 def strip_reasoning(text: str) -> str:
-    """Remove leaked chain-of-thought reasoning blocks from an LLM reply.
+    """Remove leaked chain-of-thought reasoning from an LLM reply (single source of truth).
 
-    Two patterns are handled, in order:
+    Three patterns are handled, IN ORDER, so a truncated or malformed block never reaches the
+    customer and the valid answer/JSON that follows survives:
 
-    1. Well-formed ``<think>...</think>`` pairs (including multiline) are removed entirely.
-    2. If a bare ``</think>`` closing tag remains (the opening tag was missing or already
-       removed), keep only the text AFTER the *last* ``</think>`` occurrence.
+    1. Complete ``<think>...</think>`` pairs (case-insensitive, multiline, incl. ``<thinking>``)
+       are removed entirely.
+    2. Orphan CLOSING tag (opening missing or already removed): keep only the text AFTER the
+       *last* closing tag -- so a stray ``{...}`` inside the reasoning cannot fool a JSON parser
+       that runs next, and the real reply/JSON after the tag is what survives.
+    3. Orphan OPENING tag (never closed -- a reply truncated mid-reasoning): drop everything from
+       the opening tag onward, keeping any real answer that came before it.
 
-    Reasoning should stay out of the content via the provider's params; this is a safety net so
-    a leaked block never reaches the customer. Text with no think markers is returned unchanged
-    (only outer whitespace is stripped), so ₹ prices, hyphens and Devanagari/Gujarati are safe.
+    Reasoning should stay out of the content via the provider's params; this is the safety net.
+    Text with no think markers is returned unchanged (only outer whitespace is stripped), so
+    ₹ prices, hyphens and Devanagari/Gujarati pass through untouched.
     """
     if not text:
         return text
-    text = _THINK_BLOCK_RE.sub("", text)
-    close_tag = "</think>"
-    last_idx = text.rfind(close_tag)
-    if last_idx != -1:
-        text = text[last_idx + len(close_tag) :]
+    text = _THINK_PAIR_RE.sub("", text)
+    closes = list(_THINK_CLOSE_RE.finditer(text))
+    if closes:
+        text = text[closes[-1].end() :]
+    open_match = _THINK_OPEN_RE.search(text)
+    if open_match:
+        text = text[: open_match.start()]
     return text.strip()
 
 

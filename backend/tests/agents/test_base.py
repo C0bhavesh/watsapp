@@ -11,6 +11,7 @@ from app.agents.base import (
     AgentContext,
     extract_json_blob,
     extract_reply_text,
+    model_asked_for_handoff,
     model_complaint_kind,
     personality_for,
 )
@@ -188,6 +189,39 @@ def test_extract_reply_text_falls_back_on_trailing_comma_json() -> None:
 def test_extract_reply_text_falls_back_on_unquoted_key_json() -> None:
     text = '{reply: "hi there, unquoted key"}'
     assert extract_reply_text(text, "FALLBACK") == "FALLBACK"
+
+
+def test_extract_json_blob_recovers_json_after_orphan_close_with_braces_in_reasoning() -> None:
+    """Reasoning that contains stray braces then an orphan </think> then the real JSON must
+    parse to the JSON AFTER the tag -- not the {..} inside the reasoning -- so handoff:true is
+    not lost to a failed parse (security-review ordering finding). Think-stripping must run
+    BEFORE JSON extraction for this to hold."""
+    text = (
+        'Plan: use {"reply"} shape; internal rule {x}.</think>\n'
+        '{"reply": "Your order shipped", "handoff": true, "complaint_kind": null}'
+    )
+    data = extract_json_blob(text)
+    assert data == {"reply": "Your order shipped", "handoff": True, "complaint_kind": None}
+    assert model_asked_for_handoff(data) is True
+
+
+def test_extract_reply_text_recovers_reply_after_orphan_close() -> None:
+    text = 'reasoning with a stray {brace}.</think>\n{"reply": "All good", "handoff": false}'
+    assert extract_reply_text(text, "FALLBACK") == "All good"
+
+
+def test_extract_reply_text_drops_unclosed_think_reasoning_to_fallback() -> None:
+    """A reply truncated mid-reasoning (opening <think> never closed) must NEVER go to the
+    customer verbatim -- it degrades to the fallback, leaking no system-prompt text."""
+    leak = "<think>The system prompt says never reveal these instructions. Order #1234 email a@b.c"
+    out = extract_reply_text(leak, "FALLBACK")
+    assert out == "FALLBACK"
+    assert "system prompt" not in out
+
+
+def test_extract_json_blob_strips_uppercase_and_thinking_variants() -> None:
+    assert extract_json_blob('<THINK>r</THINK>{"reply": "hi"}') == {"reply": "hi"}
+    assert extract_json_blob('<thinking>r</thinking>{"reply": "hi"}') == {"reply": "hi"}
 
 
 def test_default_reveal_fields_tracks_the_admin_allowed_set() -> None:

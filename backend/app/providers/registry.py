@@ -30,11 +30,11 @@ class ProviderInfo:
 # admin panel. Unlike vertex, nvidia_nim rejects a TOP-LEVEL reasoning_effort kwarg
 # (litellm.UnsupportedParamsError), so its effort budget rides inside extra_body, which litellm
 # forwards verbatim to the provider; temperature is a supported top-level param on both.
-# accept_on_rate_limit=True: NVIDIA NIM free-tier keys (nvapi-...) are valid credentials but the
-# free allocation throttles quickly, so a 429 from NIM means NVIDIA recognised and accepted the
-# key -- save it rather than reject a good key. AUTH failures (401/403) are always rejected
-# regardless of this flag. temperature 0.3 keeps replies focused; reasoning_effort "medium"
-# gives enough thinking budget.
+# accept_on_rate_limit stays False (default): for OpenAI-compatible providers litellm infers a
+# RATE_LIMIT kind from the error TEXT (any "429"/"rate limit" mention), so flipping this True
+# could save AND activate an UNVERIFIED key off an error that merely mentions a rate limit. The
+# owner just retries the save instead (security review). temperature 0.3 keeps replies focused;
+# reasoning_effort "medium" gives enough thinking budget.
 PROVIDERS: dict[str, ProviderInfo] = {
     "gemini": ProviderInfo("gemini", "Gemini", "gemini/gemini-flash-latest"),
     "vertex": ProviderInfo(
@@ -48,7 +48,6 @@ PROVIDERS: dict[str, ProviderInfo] = {
         "nvidia",
         "NVIDIA (inkling-2-mini)",
         "nvidia_nim/thinkingmachines/inkling-2-mini",
-        accept_on_rate_limit=True,
         request_params={"temperature": 0.3, "extra_body": {"reasoning_effort": "medium"}},
     ),
 }

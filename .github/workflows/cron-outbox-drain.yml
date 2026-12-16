@@ -1,0 +1,23 @@
+name: cron-outbox-drain
+
+on:
+  schedule:
+    # Every 5 minutes — rescues inline_timeout/stranded rows and sends queued confirmations.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  outbox-drain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call outbox_drain job
+        run: |
+          response=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST \
+            -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+            "https://thetavas-bot.vercel.app/internal/jobs/outbox_drain")
+          echo "HTTP status: $response"
+          if [ "$response" != "200" ]; then
+            echo "Job returned non-200 status: $response"
+            exit 1
+          fi

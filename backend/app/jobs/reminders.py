@@ -25,11 +25,22 @@ Design (reuses the existing outbox pipeline, adds no parallel machinery):
 import json
 import logging
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from app.deps import Container
 from app.store.base import OutboundDraft
 
 logger = logging.getLogger(__name__)
+
+# IST (UTC+5:30), computed without a tz dependency (pytz/zoneinfo). India has no DST, so a fixed
+# offset is exact year-round.
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+# Quiet window in IST: a reminder must never be queued between 22:00 (inclusive) and 08:00
+# (exclusive) so a resend never lands late at night. Hardcoded by owner direction -- no admin
+# control, no config key.
+_QUIET_START_HOUR = 22
+_QUIET_END_HOUR = 8
 
 # 1 hour, per the owner-directed Q17 behaviour. A single reminder, then never again.
 _REMINDER_THRESHOLD_MINUTES = 60
@@ -59,7 +70,22 @@ async def _in_current_language(c: Container, original: OutboundDraft) -> str:
         return original.payload_json
 
 
+def _now_ist() -> datetime:
+    """Current wall-clock time in IST. Isolated so the quiet-hours guard is deterministically
+    testable without patching the whole datetime module."""
+    return datetime.now(_IST)
+
+
+def _in_quiet_hours(now: datetime) -> bool:
+    """True inside the 22:00 (inclusive) - 08:00 (exclusive) IST quiet window."""
+    return now.hour >= _QUIET_START_HOUR or now.hour < _QUIET_END_HOUR
+
+
 async def run_send_reminders(c: Container) -> dict[str, object]:
+    # Quiet-hours guard: skip entirely (never touch the DB) during the IST night window so a
+    # reminder resend never lands late at night.
+    if _in_quiet_hours(_now_ist()):
+        return {"swept": 0, "queued": 0, "skipped": "quiet_hours"}
     stale = await c.ingest.find_stale_template_sent(
         older_than_minutes=_REMINDER_THRESHOLD_MINUTES,
         max_age_minutes=_REMINDER_CEILING_MINUTES,

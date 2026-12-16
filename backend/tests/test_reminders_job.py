@@ -9,6 +9,7 @@ import pytest
 from app.admin.controls import AdminControls, save_controls
 from app.channels.whatsapp_sender import SendResult
 from app.deps import get_container, reset_container
+from app.jobs import reminders as reminders_mod
 from app.jobs.outbox_drain import run_outbox_drain
 from app.jobs.reminders import run_send_reminders
 from app.store.base import MappingUpsert, OutboundDraft
@@ -37,10 +38,18 @@ def _payload(gid: str) -> dict[str, object]:
     }
 
 
+def _ist_at(hour: int, minute: int = 0) -> datetime:
+    """A fixed IST datetime, for pinning the quiet-hours clock in tests."""
+    return datetime(2026, 1, 1, hour, minute, tzinfo=reminders_mod._IST)
+
+
 @pytest.fixture(autouse=True)
 async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("APP_MASTER_KEY", master_key)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Pin the quiet-hours clock to mid-morning IST so the whole suite is wall-clock-independent;
+    # the quiet-hours tests override this with their own fixed time.
+    monkeypatch.setattr(reminders_mod, "_now_ist", lambda: _ist_at(10, 0))
     reset_container()
     c = get_container()
     await c.config.set_secret("whatsapp:access_token", "tok")
@@ -348,3 +357,63 @@ def test_send_reminders_registered_in_jobs() -> None:
     from app.jobs.router import JOBS
 
     assert JOBS["send_reminders"] is run_send_reminders
+
+
+async def test_quiet_hours_skips_sweep_without_touching_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 23:30 IST is inside the 22:00-08:00 quiet window: the sweep must return early and never
+    # reach the DB -- a would-be-stale order is left un-swept and un-queued.
+    c = get_container()
+    gid = "gid://shopify/Order/quiet"
+    await _seed_template_sent(gid, age_minutes=90)
+    monkeypatch.setattr(reminders_mod, "_now_ist", lambda: _ist_at(23, 30))
+
+    def _boom(*args: object, **kwargs: object) -> list[object]:
+        raise AssertionError("find_stale_template_sent must not run during quiet hours")
+
+    monkeypatch.setattr(c.ingest, "find_stale_template_sent", _boom)
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 0, "queued": 0, "skipped": "quiet_hours"}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is None
+
+
+async def test_quiet_hours_boundary_2200_is_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exactly 22:00 IST is inclusive of the quiet window -> skipped.
+    c = get_container()
+    gid = "gid://shopify/Order/2200"
+    await _seed_template_sent(gid, age_minutes=90)
+    monkeypatch.setattr(reminders_mod, "_now_ist", lambda: _ist_at(22, 0))
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 0, "queued": 0, "skipped": "quiet_hours"}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is None
+
+
+async def test_quiet_hours_boundary_0800_runs_normally(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exactly 08:00 IST is exclusive of the quiet window -> the sweep runs as normal.
+    c = get_container()
+    gid = "gid://shopify/Order/0800"
+    await _seed_template_sent(gid, age_minutes=90)
+    monkeypatch.setattr(reminders_mod, "_now_ist", lambda: _ist_at(8, 0))
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 1, "queued": 1}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is not None
+
+
+async def test_outside_quiet_hours_runs_normally(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 10:00 IST is well outside the quiet window -> the sweep runs as normal.
+    c = get_container()
+    gid = "gid://shopify/Order/day"
+    await _seed_template_sent(gid, age_minutes=90)
+    monkeypatch.setattr(reminders_mod, "_now_ist", lambda: _ist_at(10, 0))
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 1, "queued": 1}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is not None

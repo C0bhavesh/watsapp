@@ -24,6 +24,7 @@ from app.channels.whatsapp_sender import WhatsAppSendError, send_buttons, send_t
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
 from app.core.language_switch import stored_language
+from app.core.memory import open_conversation
 from app.core.order_resolver import resolve_by_gid
 from app.core.phone import normalize_phone
 from app.core.send_policy import send_decision
@@ -119,10 +120,11 @@ def _payload_of(event: Event) -> str:
 
 def _tap_title(event: Event) -> str:
     """The human-readable label the customer tapped -- what shows as their chat bubble. Falls back
-    to the raw payload only if Meta sent no title (real taps always carry one)."""
+    to a neutral fixed label when Meta sent no title (real taps always carry one): NEVER the raw
+    payload, which embeds the order gid and would leak it into the chat as a 'customer message'."""
     if isinstance(event, InboundButton):
-        return event.button_text or event.payload
-    return event.button_title or event.button_id
+        return event.button_text or "[button tap]"
+    return event.button_title or "[button tap]"
 
 
 async def _persist_chat_message(c: Container, to: str, role: str, content: str) -> None:
@@ -134,41 +136,56 @@ async def _persist_chat_message(c: Container, to: str, role: str, content: str) 
     ``answered``, so it is shown (and replayed as history context) but never pulled into a new turn.
     Best-effort: a persistence failure must never break dispatch or the signed webhook's 200 ack.
     """
-    # Local import (circular-import guard): app.core.conversation reaches this module via
-    # cancel_offer / case_handover, so the conversation-side helper is imported inside the function
-    # to keep order_actions free of any import-time coupling with the conversation layer.
-    from app.core.memory import open_conversation
-
+    phone = normalize_phone(to)
+    if phone is None:
+        # DPDP right-to-erasure matches the NORMALIZED E.164 phone only; persisting under the raw
+        # wa_id would leave an orphan row the erasure endpoint can never delete, so skip instead of
+        # falling back to the raw key. An unparseable number is rare and loses only chat visibility.
+        logger.warning(
+            "button dispatch: chat-view persist skipped (unparseable phone) for a %s message", role
+        )
+        return
     try:
-        conversation_id = await open_conversation(c.conversations, normalize_phone(to) or to)
+        conversation_id = await open_conversation(c.conversations, phone)
         await c.conversations.append_message(conversation_id, role, content)
-    except Exception:
-        logger.warning("button dispatch: chat-view persist failed for a %s message", role)
+    except Exception as exc:
+        # Never log the phone or message content (PII); the exception TYPE alone is enough signal.
+        logger.warning(
+            "button dispatch: chat-view persist failed for a %s message: type=%s",
+            role,
+            type(exc).__name__,
+        )
 
 
 async def safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str) -> None:
     """Send a reply, swallowing a transport failure so dispatch never raises.
 
-    The reply is persisted to the chat thread (role='assistant') BEFORE it is sent, so every
-    button-tap reply branch -- including the no-mutation ones that write no order_actions audit row
-    -- is visible in the admin conversation view (Option A, full conversation visibility)."""
-    await _persist_chat_message(c, to, "assistant", body)
+    The reply is persisted to the chat thread (role='assistant') ONLY AFTER a successful Meta send,
+    so a failed send leaves NO orphan panel row. This covers every button-tap reply branch --
+    including the no-mutation ones that write no order_actions audit row -- in the admin
+    conversation view (Option A, full conversation visibility)."""
     try:
-        await send_text(c.http, cfg, to, body)
+        result = await send_text(c.http, cfg, to, body)
     except WhatsAppSendError:
         logger.warning("button dispatch: reply send failed (transport)")
+        return
+    if result.ok:
+        await _persist_chat_message(c, to, "assistant", body)
 
 
 async def safe_send_buttons(
     c: Container, cfg: WhatsAppConfig, to: str, body_text: str, buttons: list[tuple[str, str]]
 ) -> None:
-    # Persist the prompt body (role='assistant') for the chat view, same rationale as
-    # safe_send_text -- the two-phase cancel "are you sure?" prompt must be visible too.
-    await _persist_chat_message(c, to, "assistant", body_text)
+    # Same rationale as safe_send_text -- persist the prompt body (role='assistant') ONLY after a
+    # successful send, so the two-phase cancel "are you sure?" prompt is visible but a failed send
+    # leaves no orphan row.
     try:
-        await send_buttons(c.http, cfg, to, body_text, buttons)
+        result = await send_buttons(c.http, cfg, to, body_text, buttons)
     except WhatsAppSendError:
         logger.warning("button dispatch: buttons send failed (transport)")
+        return
+    if result.ok:
+        await _persist_chat_message(c, to, "assistant", body_text)
 
 
 async def dispatch_button(c: Container, event: Event) -> None:

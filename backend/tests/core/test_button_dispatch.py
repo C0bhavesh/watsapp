@@ -13,7 +13,7 @@ import pytest
 
 from app.channels.copy import copy_for
 from app.channels.whatsapp_inbound import InboundButton, InboundInteractive
-from app.channels.whatsapp_sender import SendResult
+from app.channels.whatsapp_sender import SendResult, WhatsAppSendError
 from app.config.crypto import SecretVault
 from app.config.service import ConfigService
 from app.core import order_actions
@@ -676,3 +676,111 @@ async def test_suppressed_tap_persists_nothing(master_key: str, sends: Sends) ->
     c = await _container(master_key, shopify, send_mode="shadow")
     await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
     assert await _thread_messages(c) == []
+
+
+# --- Review-fix wave (2026-12-18): persist-after-successful-send + resilience invariants ---
+
+
+async def test_failed_transport_send_leaves_no_panel_row(
+    master_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A transport failure (WhatsAppSendError) must swallow + leave NO assistant row: the reply is
+    # persisted ONLY after a successful Meta send, so the panel never shows a reply that never went.
+    async def _boom_text(http, cfg, to, body, timeout=20.0) -> SendResult:
+        raise WhatsAppSendError("down")
+
+    monkeypatch.setattr(order_actions, "send_text", _boom_text)
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    msgs = await _thread_messages(c)
+    # The tap (user) is still recorded; the mutation still happened; but NO assistant reply row.
+    assert ("user", "Confirm") in msgs
+    assert shopify.add_tags_calls == [(GID, ["confirmed"])]
+    assert all(role != "assistant" for role, _ in msgs)
+
+
+async def test_non_ok_send_result_leaves_no_panel_row(
+    master_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Meta 4xx (SendResult.ok is False, no exception) is also a failed send -> no assistant row.
+    async def _rejected_text(http, cfg, to, body, timeout=20.0) -> SendResult:
+        return SendResult(ok=False, status_code=400, wamid=None, error="bad")
+
+    monkeypatch.setattr(order_actions, "send_text", _rejected_text)
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    msgs = await _thread_messages(c)
+    assert all(role != "assistant" for role, _ in msgs)
+
+
+async def test_persist_failure_never_breaks_dispatch(master_key: str, sends: Sends) -> None:
+    # If the chat-view persist raises (store down), the Meta send still happens AND the mutation
+    # still completes -- persistence is strictly best-effort, never on the critical path.
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+
+    async def _boom(user_id: str) -> int:
+        raise RuntimeError("store down")
+
+    # get_or_create is the first store call open_conversation makes; failing it exercises the guard.
+    object.__setattr__(c.conversations, "get_or_create", _boom)
+
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+
+    assert shopify.add_tags_calls == [(GID, ["confirmed"])]  # mutation completed
+    assert c.ingest._mapping_status[GID] == "confirmed"
+    assert sends.last_text == copy_for("order_confirmed", "en").format(order_name=ORDER_NAME)
+
+
+async def test_tap_and_typed_message_share_one_conversation_id(
+    master_key: str, sends: Sends
+) -> None:
+    # The tap is keyed on the NORMALIZED phone, the same key run_turn uses -> one thread, so a tap
+    # and the customer's typed messages never split into two conversations.
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    typed_conversation_id = await c.conversations.get_or_create(OWNER_E164)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    tap_conversation_id = await c.conversations.get_or_create(OWNER_E164)
+    assert tap_conversation_id == typed_conversation_id
+    # Both the tap (user) and the reply (assistant) live in that one conversation.
+    msgs = await _thread_messages(c)
+    assert ("user", "Confirm") in msgs
+
+
+async def test_tap_does_not_create_an_unanswered_row(master_key: str, sends: Sends) -> None:
+    # append_message stores the tap already answered, so it is NEVER pulled into a later LLM turn
+    # via unanswered_user_messages (which would wrongly feed a button label to the model).
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    conversation_id = await c.conversations.get_or_create(OWNER_E164)
+    assert await c.conversations.unanswered_user_messages(conversation_id) == []
+
+
+async def test_unparseable_phone_skips_persist_but_still_sends(
+    master_key: str, sends: Sends
+) -> None:
+    # A wa_id that does not normalize to E.164 must NOT be persisted under a raw key (DPDP erasure
+    # matches E.164 only) -- the send still happens, nothing lands in any thread.
+    bad_wa = "not-a-phone"
+    shopify = FakeShopify(order=_order(phone=bad_wa))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", wa_id=bad_wa, button_text="Confirm"))
+    # Nothing persisted under the raw key (or any key) because normalize_phone returned None.
+    assert await c.conversations.find_messages_by_user_id(bad_wa) == []
+
+
+async def test_no_button_text_stores_neutral_label_not_raw_payload(
+    master_key: str, sends: Sends
+) -> None:
+    # With no button title, the tap bubble is a neutral fixed label -- NEVER the raw payload, which
+    # embeds the order gid.
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text=""))
+    msgs = await _thread_messages(c)
+    assert ("user", "[button tap]") in msgs
+    assert all(GID not in content for role, content in msgs if role == "user")

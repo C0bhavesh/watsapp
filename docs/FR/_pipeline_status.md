@@ -205,6 +205,20 @@ copied to this new read on first pass). Feature is now fully deployed and unbloc
   scope creep, deliberately NOT built). It is only aged out blindly by `purge_older_than`'s
   `received_at` cutoff. Documented in `PostgresIngestStore.delete_by_phone`'s docstring.
 
+- **DPDP erasure misses `order_actions` button-tap audit rows (phone-key format mismatch)** —
+  found 2026-12-18 during the Option A review, pre-existing (since the 2026-08-06 MED#1 erasure
+  work), NOT fixed here (any fix must be owner-approved; a data-backfill/migration may be wanted).
+  `PostgresIngestStore.delete_by_phone` (postgres.py ~1394) runs `DELETE FROM order_actions WHERE
+  actor_wa_id = $1` binding `$1 = phone_e164` (the `+`-prefixed E.164, e.g. `+919664290413`), but
+  `order_actions.actor_wa_id` is written RAW with NO `+` (e.g. `919664290413`) — the admin
+  chat-thread read side ALREADY compensates with `list({user_id, user_id.lstrip("+")})`, which is
+  the tell. So a right-to-erasure request leaves the customer's button-tap audit rows behind
+  (order gid + action + result + raw phone). Fix options for owner: match both forms (`actor_wa_id
+  = ANY(ARRAY[$1, ltrim($1,'+')])`) in `delete_by_phone` (+ mirror the in-memory impl), and decide
+  whether to backfill-delete already-orphaned rows. NOTE: the Option A chat-view change does NOT
+  make this worse — the new tap/reply rows live in `messages` keyed on the conversation `user_id`
+  (normalized E.164), which `delete_by_phone` already purges correctly.
+
 - **🔒 Admin-panel pre-deploy security hardening (from Phase 3.5 security review, 2026-07-30)** —
   five items intentionally NOT fixed in Phase 3.5 because they only bite once the panel is on a
   public Vercel URL (Vercel deliberately not connected yet). MUST be closed before the admin panel

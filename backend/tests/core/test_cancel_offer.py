@@ -19,7 +19,11 @@ from app.core.cancel_offer import is_cancel_request, offer_cancel
 from app.shopify.errors import ShopifyUnavailable
 from app.shopify.models import Order
 from app.store.base import MappingUpsert
-from app.store.memory import InMemoryConfigRepo, InMemoryIngestStore
+from app.store.memory import (
+    InMemoryConfigRepo,
+    InMemoryConversationStore,
+    InMemoryIngestStore,
+)
 
 OWNER = "919664290413"
 OWNER_E164 = "+919664290413"
@@ -129,6 +133,7 @@ class FakeContainer:
     http: object
     shopify: FakeShopify
     ingest: InMemoryIngestStore
+    conversations: InMemoryConversationStore
 
 
 class Sends:
@@ -161,6 +166,7 @@ def _container(master_key: str, orders: list[Order]) -> FakeContainer:
         http=object(),
         shopify=FakeShopify(orders),
         ingest=InMemoryIngestStore(),
+        conversations=InMemoryConversationStore(),
     )
 
 
@@ -400,3 +406,21 @@ async def test_before_send_runs_once_before_the_reply(master_key: str, sends: Se
 
     assert order_of == ["mark:0"]
     assert len(sends.buttons) == 1
+
+
+async def test_typed_cancel_prompt_is_persisted_to_the_chat_thread(
+    master_key: str, sends: Sends
+) -> None:
+    # A typed "cancel" routes through offer_cancel -> safe_send_buttons, which now persists the
+    # "are you sure?" prompt as an assistant message so the admin chat view shows it (it was
+    # invisible before -- this path returns before run_turn's own persist_turn).
+    gid = "gid://shopify/Order/1"
+    c = _container(master_key, [_order(gid, "tavas1")])
+
+    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+
+    rows = await c.conversations.find_messages_by_user_id(OWNER_E164)
+    msgs = [(m.role, m.content) for m in rows]
+    prompt = copy_for("cancel_are_you_sure_named", LANG).format(order_name="tavas1")
+    assert ("assistant", prompt) in msgs
+    _assert_no_mutation(c)

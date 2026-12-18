@@ -525,6 +525,38 @@ def test_conversation_thread_merges_all_three_sources(client: TestClient) -> Non
     assert "cod_confirmation" in template_entry["text"]
 
 
+def test_persisted_button_tap_turn_shows_as_message_pair_not_button_tap(
+    client: TestClient,
+) -> None:
+    # Option A (2026-12-18): dispatch_button persists the tap as a role="user" message and its
+    # reply as role="assistant" (see tests/core/test_button_dispatch.py for the dispatch side).
+    # Here we assert the VIEW contract: that pair renders as customer_message/ai_reply, and a
+    # sibling order_actions AUDIT row for the same tap is NOT additionally rendered as button_tap
+    # (which would double-show the tap).
+    login(client)
+    normalized = "+919664299999"
+    raw_wa_id = "919664299999"
+
+    async def _persist_tap_turn() -> None:
+        conv_id = await get_container().conversations.get_or_create(normalized)
+        await get_container().conversations.append_message(conv_id, "user", "Confirm")
+        await get_container().conversations.append_message(
+            conv_id, "assistant", "Your order tavas9 has been confirmed."
+        )
+
+    asyncio.run(_persist_tap_turn())
+    _record_button_tap("gid://shopify/Order/tavas9", raw_wa_id)  # the audit row must stay hidden
+
+    thread_id = _thread_id_for(client, normalized)
+    entries = client.get(f"/admin/conversations/{thread_id}").json()["entries"]
+    types = [e["type"] for e in entries]
+    assert "button_tap" not in types
+    customer = next(e for e in entries if e["type"] == "customer_message")
+    assert customer["text"] == "Confirm"
+    reply = next(e for e in entries if e["type"] == "ai_reply")
+    assert "confirmed" in reply["text"]
+
+
 def test_conversation_thread_template_entry_has_clean_text_and_status(
     client: TestClient,
 ) -> None:

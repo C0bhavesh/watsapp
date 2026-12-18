@@ -1347,7 +1347,8 @@ class PostgresIngestStore:
         Children (messages) are deleted before parents (conversations) for FK integrity.
         conversations/messages have no repo writer yet (Phase 4) but are cleaned defensively
         so erasure is complete the moment that layer starts persisting. pending_actions is
-        scoped by ``wa_id`` and order_actions by ``actor_wa_id`` (both the requester's number).
+        scoped by ``wa_id`` and order_actions by ``actor_wa_id`` (both the requester's number) --
+        matched in BOTH the raw and ``+``-prefixed forms (see the delete below).
 
         Known residuals:
         - processed_messages retains dedupe rows whose message_id embeds the requester's phone
@@ -1387,11 +1388,19 @@ class PostgresIngestStore:
                 mappings = await conn.execute(
                     "DELETE FROM order_mappings WHERE phone_e164 = $1", phone_e164
                 )
+                # order_actions.actor_wa_id (and pending_actions.wa_id) can hold the RAW wa_id
+                # (no leading +, from event.wa_id) as well as the normalized +E.164. Binding the
+                # +E.164 alone matched zero raw rows, leaving button-tap audit history behind on a
+                # right-to-erasure request. ltrim() derives the raw form in-SQL so BOTH match;
+                # ANY(ARRAY[...]) is a superset that also covers rows already stored normalized.
+                # This matches by value, so pre-existing orphaned rows are erased too (no backfill).
                 pending = await conn.execute(
-                    "DELETE FROM pending_actions WHERE wa_id = $1", phone_e164
+                    "DELETE FROM pending_actions WHERE wa_id = ANY(ARRAY[$1, ltrim($1, '+')])",
+                    phone_e164,
                 )
                 actions = await conn.execute(
-                    "DELETE FROM order_actions WHERE actor_wa_id = $1", phone_e164
+                    "DELETE FROM order_actions WHERE actor_wa_id = ANY(ARRAY[$1, ltrim($1, '+')])",
+                    phone_e164,
                 )
                 images = await conn.execute(
                     "DELETE FROM inbound_images WHERE phone_e164 = $1", phone_e164

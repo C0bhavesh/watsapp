@@ -886,14 +886,26 @@ class InMemoryIngestStore:
             del self._inbound_images[image_id]
         removed_language = self._customer_language.pop(phone_e164, None) is not None
         self._customer_language_updated_at.pop(phone_e164, None)
-        # No in-memory conversation/message/action store yet (Phase 4) -> those counts stay 0.
+        # order_actions.actor_wa_id is written RAW (no leading +, from event.wa_id); erasure binds
+        # the normalized +E.164. Match BOTH forms (mirrors the Postgres ltrim() dual-key) so a
+        # button-tap audit row keyed to the raw wa_id does not survive a right-to-erasure request.
+        wa_candidates = {phone_e164, phone_e164.lstrip("+")}
+        removed_actions = [
+            row for row in self.order_actions if row.get("actor_wa_id") in wa_candidates
+        ]
+        self.order_actions = [
+            row for row in self.order_actions if row.get("actor_wa_id") not in wa_candidates
+        ]
+        # No in-memory conversation/message store yet (Phase 4) -> those counts stay 0; there is
+        # also no in-memory pending_actions store, so that count stays 0 (the Postgres impl covers
+        # the real table).
         return DeletionResult(
             order_mappings=len(removed_mappings),
             outbound_messages=len(removed_outbound),
             conversations=0,
             messages=0,
             pending_actions=0,
-            order_actions=0,
+            order_actions=len(removed_actions),
             customers=len(removed_customers),
             orders=len(removed_orders),
             inbound_images=len(removed_images),

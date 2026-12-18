@@ -65,6 +65,43 @@ async def test_delete_by_phone_removes_only_that_number() -> None:
     assert set(store.outbound) == {"order_created:gid://shopify/Order/3"}
 
 
+async def test_delete_by_phone_erases_raw_keyed_order_actions() -> None:
+    """order_actions.actor_wa_id is stored RAW (no leading +, from event.wa_id), while erasure
+    binds the normalized +E.164. Match both forms or a customer's button-tap audit history
+    (order gid, action, result, phone) survives a right-to-erasure request — error_learnings
+    2026-12-18. The in-memory store also previously never deleted these rows at all and hardcoded
+    the count to 0, a false completeness signal on a legal obligation.
+    """
+    store = InMemoryIngestStore()
+    await store.record_order_action(
+        "gid://shopify/Order/1", "confirm", "919111111111", "wamid.A", "ok", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/2", "cancel_requested", "919222222222", "wamid.B", "ok", None
+    )
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.order_actions == 1
+    # The erased customer's audit rows are gone; the other number's survive.
+    assert [r["actor_wa_id"] for r in store.order_actions] == ["919222222222"]
+
+
+async def test_delete_by_phone_erases_order_actions_stored_normalized() -> None:
+    """The dual-form match must also cover a row whose actor_wa_id was stored WITH the leading +
+    (the normalized E.164), so the fix is a superset and never regresses the already-matching form.
+    """
+    store = InMemoryIngestStore()
+    await store.record_order_action(
+        "gid://shopify/Order/1", "confirm", "+919111111111", "wamid.A", "ok", None
+    )
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.order_actions == 1
+    assert store.order_actions == []
+
+
 async def test_delete_by_phone_removes_inbound_images() -> None:
     store = InMemoryIngestStore()
     await store.save_inbound_image("+919111111111", "wamid.A", "image/jpeg", b"x")
@@ -250,10 +287,31 @@ async def test_pg_delete_by_phone_targets_every_phone_bearing_table() -> None:
     assert "messages" in tables
     assert "pending_actions" in tables
     assert "order_actions" in tables
-    # pending_actions is phone-scoped on wa_id; order_actions on actor_wa_id.
+    # pending_actions is phone-scoped on wa_id; order_actions on actor_wa_id. Both columns can
+    # hold the RAW wa_id (no leading +, from event.wa_id) as well as the normalized +E.164, so
+    # erasure must match BOTH forms or raw-keyed button-tap audit rows survive (DPDP gap).
     joined = " ".join(conn.executed)
-    assert "DELETE FROM pending_actions WHERE wa_id = $1" in joined
-    assert "DELETE FROM order_actions WHERE actor_wa_id = $1" in joined
+    assert "DELETE FROM pending_actions WHERE wa_id = ANY(ARRAY[$1, ltrim($1, '+')])" in joined
+    assert (
+        "DELETE FROM order_actions WHERE actor_wa_id = ANY(ARRAY[$1, ltrim($1, '+')])" in joined
+    )
+
+
+async def test_pg_delete_by_phone_dual_keys_the_raw_and_normalized_wa_id() -> None:
+    """order_actions.actor_wa_id / pending_actions.wa_id can hold the RAW wa_id or the +E.164;
+    the single bound arg is the +E.164 and ltrim() derives the raw form in-SQL, so both match."""
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    bound = {sql: args for sql, args in conn.calls}
+    assert bound[
+        "DELETE FROM pending_actions WHERE wa_id = ANY(ARRAY[$1, ltrim($1, '+')])"
+    ] == ("+919111111111",)
+    assert bound[
+        "DELETE FROM order_actions WHERE actor_wa_id = ANY(ARRAY[$1, ltrim($1, '+')])"
+    ] == ("+919111111111",)
 
 
 async def test_pg_delete_by_phone_targets_inbound_images() -> None:

@@ -15,6 +15,7 @@ from app.core.intake_models import (
     MediaKind,
 )
 from app.core.notify_guard import FulfillmentNotifyState
+from app.core.phone import validate_e164
 from app.shopify.models import (
     TERMINAL_SHIPMENT_STATES,
     Customer,
@@ -845,6 +846,9 @@ class InMemoryIngestStore:
         return None if newest is None else newest[1]
 
     async def delete_by_phone(self, phone_e164: str) -> DeletionResult:
+        # Defence in depth (DPDP gap c): validate the argument at the store boundary too, so any
+        # caller bypassing the router's ErasureRequest regex cannot run a wildcard/empty erasure.
+        validate_e164(phone_e164)
         removed_mappings = [gid for gid, m in self.mappings.items() if m.phone_e164 == phone_e164]
         for gid in removed_mappings:
             del self.mappings[gid]
@@ -1832,7 +1836,10 @@ class InMemoryCaseStore:
         return True
 
     async def delete_by_phone(self, phone_e164: str) -> int:
-        ids = [c.id for c in self._cases.values() if c.phone_e164 == phone_e164]
+        # Dual-keyed (+E.164 and raw no-+ form) like the audit tables so a case written under a
+        # non-canonical phone is still erased (DPDP gap a, 2026-12-18).
+        candidates = {phone_e164, phone_e164.lstrip("+")}
+        ids = [c.id for c in self._cases.values() if c.phone_e164 in candidates]
         for case_id in ids:
             del self._cases[case_id]
         return len(ids)
@@ -1952,7 +1959,9 @@ class InMemoryIntakeStore:
         return max(rows, key=lambda i: i.id) if rows else None
 
     async def delete_by_phone(self, phone_e164: str) -> int:
-        ids = [i.id for i in self._rows.values() if i.phone_e164 == phone_e164]
+        # Dual-keyed (+E.164 and raw no-+ form) like the audit tables (DPDP gap a, 2026-12-18).
+        candidates = {phone_e164, phone_e164.lstrip("+")}
+        ids = [i.id for i in self._rows.values() if i.phone_e164 in candidates]
         for intake_id in ids:
             del self._rows[intake_id]
         return len(ids)
@@ -2011,7 +2020,9 @@ class InMemoryMediaStore:
         )
 
     async def delete_by_phone(self, phone_e164: str) -> int:
-        ids = [m.id for m in self._rows.values() if m.phone_e164 == phone_e164]
+        # Dual-keyed (+E.164 and raw no-+ form) like the audit tables (DPDP gap a, 2026-12-18).
+        candidates = {phone_e164, phone_e164.lstrip("+")}
+        ids = [m.id for m in self._rows.values() if m.phone_e164 in candidates]
         for media_id in ids:
             del self._rows[media_id]
         return len(ids)

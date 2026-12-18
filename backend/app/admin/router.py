@@ -624,34 +624,51 @@ async def erase_by_phone(request: Request, req: ErasureRequest) -> dict[str, obj
     never written to the log line; the resource is an HMAC fingerprint (recomputable, not PII).
     """
     c = get_container()
-    extra = await _erase_complaint_rows(c, req.phone)
+    # delete_by_phone runs FIRST and is atomic: if it raises, nothing has committed and the
+    # endpoint 500s cleanly (no partial state). The complaint-row deletes run AFTER it, each
+    # best-effort; any failure there is reported truthfully below rather than hidden (DPDP gap b).
     result = await c.ingest.delete_by_phone(req.phone)
+    extra, failed = await _erase_complaint_rows(c, req.phone)
     deleted = {**asdict(result), **extra}
     deleted_total = sum(deleted.values())
-    _audit(
-        "erasure",
-        "success",
-        resource=f"phone:{_phone_fingerprint(req.phone)}",
-        detail=f"deleted={deleted_total}",
-    )
+    resource = f"phone:{_phone_fingerprint(req.phone)}"
+    if failed:
+        # A complaint-store delete failed, so the erasure is INCOMPLETE. Report it (ok:false /
+        # partial) and audit "partial" -- never a blanket "success" on a legal obligation.
+        _audit(
+            "erasure",
+            "partial",
+            resource=resource,
+            detail=f"deleted={deleted_total} failed={','.join(failed)}",
+        )
+        return {"ok": False, "partial": True, "deleted": deleted, "failed": failed}
+    _audit("erasure", "success", resource=resource, detail=f"deleted={deleted_total}")
     return {"ok": True, "deleted": deleted}
 
 
-async def _erase_complaint_rows(c: Container, phone: str) -> dict[str, int]:
-    """Explicit erasure of complaint rows. In Postgres the conversations FK cascade inside
-    ``delete_by_phone`` is the guarantee; this also covers the in-memory stores and a row whose
-    own phone differs from the conversation owner. A failure (e.g. tables not yet migrated) is
-    logged by type and never blocks the rest of the erasure."""
+async def _erase_complaint_rows(c: Container, phone: str) -> tuple[dict[str, int], list[str]]:
+    """Explicit erasure of complaint rows, run OUTSIDE ``delete_by_phone``'s transaction.
+
+    In Postgres the conversations FK cascade inside ``delete_by_phone`` already removes complaint
+    rows owned by the erased customer's conversations; this additionally covers the in-memory
+    stores and any row whose own phone differs from the conversation owner. Each delete is
+    best-effort, but a failure (e.g. tables not yet migrated) is now RECORDED and returned as the
+    second element so the endpoint can report a partial erasure instead of a false ``ok: true``
+    (DPDP gap b, 2026-12-18) -- the failing table's count stays 0. The type is logged, never the
+    phone (PII)."""
     counts = {"complaint_media": 0, "complaint_intakes": 0}
+    failed: list[str] = []
     try:
         counts["complaint_media"] = await c.media.delete_by_phone(phone)
     except Exception as exc:
         logger.warning("erasure: complaint_media delete failed: type=%s", type(exc).__name__)
+        failed.append("complaint_media")
     try:
         counts["complaint_intakes"] = await c.intakes.delete_by_phone(phone)
     except Exception as exc:
         logger.warning("erasure: complaint_intakes delete failed: type=%s", type(exc).__name__)
-    return counts
+        failed.append("complaint_intakes")
+    return counts, failed
 
 
 @admin_router.get("/mappings", dependencies=[Depends(require_admin)])

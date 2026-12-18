@@ -11,8 +11,19 @@ from datetime import UTC, datetime
 
 from app.shopify.models import Customer, LineItem, Order
 from app.store.base import DeletionResult, MappingUpsert, OutboundDraft
-from app.store.memory import InMemoryExchangeStore, InMemoryIngestStore
-from app.store.postgres import PostgresCaseStore, PostgresIngestStore
+from app.store.memory import (
+    InMemoryCaseStore,
+    InMemoryExchangeStore,
+    InMemoryIngestStore,
+    InMemoryIntakeStore,
+    InMemoryMediaStore,
+)
+from app.store.postgres import (
+    PostgresCaseStore,
+    PostgresIngestStore,
+    PostgresIntakeStore,
+    PostgresMediaStore,
+)
 
 
 def _mapping(gid: str, phone: str) -> MappingUpsert:
@@ -138,6 +149,41 @@ async def test_delete_by_phone_dual_keys_exchange_requests() -> None:
 
     assert result.exchange_requests == 2
     assert exchanges._rows == {}
+
+
+async def test_inmemory_case_store_delete_by_phone_dual_keys() -> None:
+    """support_cases.phone_e164 can hold a raw wa_id (no +) as well as the normalized +E.164;
+    in-memory erasure must match both forms (DPDP gap a, 2026-12-18), leaving others intact."""
+    now = datetime.now(UTC)
+    store = InMemoryCaseStore()
+    await store.open_case(1, "919111111111", "damaged", "normal", now)  # raw
+    await store.open_case(2, "+919111111111", "damaged", "normal", now)  # normalized
+    await store.open_case(3, "+919222222222", "damaged", "normal", now)  # other customer
+
+    assert await store.delete_by_phone("+919111111111") == 2
+    assert [c.phone_e164 for c in store._cases.values()] == ["+919222222222"]
+
+
+async def test_inmemory_intake_store_delete_by_phone_dual_keys() -> None:
+    now = datetime.now(UTC)
+    store = InMemoryIntakeStore()
+    await store.start(1, "919111111111", "damaged", False, None, None, now)  # raw
+    await store.start(2, "+919111111111", "damaged", False, None, None, now)  # normalized
+    await store.start(3, "+919222222222", "damaged", False, None, None, now)  # other
+
+    assert await store.delete_by_phone("+919111111111") == 2
+    assert [i.phone_e164 for i in store._rows.values()] == ["+919222222222"]
+
+
+async def test_inmemory_media_store_delete_by_phone_dual_keys() -> None:
+    now = datetime.now(UTC)
+    store = InMemoryMediaStore()
+    await store.record(1, "919111111111", None, "video", "M-raw", "video/mp4", now)  # raw
+    await store.record(2, "+919111111111", None, "video", "M-norm", "video/mp4", now)  # normalized
+    await store.record(3, "+919222222222", None, "video", "M-other", "video/mp4", now)  # other
+
+    assert await store.delete_by_phone("+919111111111") == 2
+    assert [m.phone_e164 for m in store._rows.values()] == ["+919222222222"]
 
 
 async def test_delete_by_phone_without_exchange_store_reports_zero_exchanges() -> None:
@@ -425,16 +471,22 @@ async def test_pg_delete_by_phone_binds_the_e164_phone_to_conversations_user_id(
     await store.delete_by_phone("+919111111111")
 
     bound = {sql: args for sql, args in conn.calls}
-    assert bound["DELETE FROM conversations WHERE user_id = $1"] == ("+919111111111",)
+    # conversations.user_id can hold the RAW wa_id (no +) when normalize_phone returned None at
+    # write time, as well as the normalized +E.164; erasure must match BOTH forms (DPDP gap a,
+    # 2026-12-18) or raw-keyed chat history survives an apparently-successful erasure.
+    assert bound[
+        "DELETE FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')])"
+    ] == ("+919111111111",)
     assert bound[
         "DELETE FROM messages WHERE conversation_id IN "
-        "(SELECT id FROM conversations WHERE user_id = $1)"
+        "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))"
     ] == ("+919111111111",)
 
 
 async def test_pg_delete_by_phone_erases_cases_by_phone_or_conversation_owner() -> None:
     """A case whose phone string differs from its conversation's user_id must not block the
-    conversation delete (FK) and abort the whole erasure transaction."""
+    conversation delete (FK) and abort the whole erasure transaction. Both the phone and the
+    conversation-owner key are dual-keyed (raw wa_id + normalized +E.164), DPDP gap a."""
     conn = _FakeConn()
     store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
 
@@ -442,11 +494,14 @@ async def test_pg_delete_by_phone_erases_cases_by_phone_or_conversation_owner() 
 
     bound = {sql: args for sql, args in conn.calls}
     assert bound[
-        "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
-        "(SELECT id FROM conversations WHERE user_id = $1)"
+        "DELETE FROM support_cases WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+        "OR conversation_id IN "
+        "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))"
     ] == ("+919111111111",)
     cases_at = next(i for i, s in enumerate(conn.executed) if "FROM support_cases" in s)
-    convs_at = conn.executed.index("DELETE FROM conversations WHERE user_id = $1")
+    convs_at = conn.executed.index(
+        "DELETE FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')])"
+    )
     assert cases_at < convs_at
 
 
@@ -458,11 +513,72 @@ async def test_pg_case_store_delete_by_phone_also_matches_conversation_owner() -
 
     assert conn.calls == [
         (
-            "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
-            "(SELECT id FROM conversations WHERE user_id = $1)",
+            "DELETE FROM support_cases WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+            "OR conversation_id IN "
+            "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
             ("+919111111111",),
         )
     ]
+
+
+async def test_pg_intake_store_delete_by_phone_dual_keys_phone_and_owner() -> None:
+    """complaint_intakes.phone_e164 (and the conversation owner key) can hold a raw wa_id when
+    normalize_phone returned None at write time; erasure must match both forms (DPDP gap a)."""
+    conn = _FakeConn()
+    store = PostgresIntakeStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    assert conn.calls == [
+        (
+            "DELETE FROM complaint_intakes WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+            "OR conversation_id IN "
+            "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
+            ("+919111111111",),
+        )
+    ]
+
+
+async def test_pg_media_store_delete_by_phone_dual_keys_phone_and_owner() -> None:
+    """complaint_media.phone_e164 (and the conversation owner key) dual-keyed, DPDP gap a."""
+    conn = _FakeConn()
+    store = PostgresMediaStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    assert conn.calls == [
+        (
+            "DELETE FROM complaint_media WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+            "OR conversation_id IN "
+            "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
+            ("+919111111111",),
+        )
+    ]
+
+
+async def test_pg_delete_by_phone_rejects_non_e164_input() -> None:
+    """Defence in depth (DPDP gap c): delete_by_phone validates its own argument and raises on a
+    non-E.164 string BEFORE touching the connection, so a future caller that bypasses the router's
+    ErasureRequest regex cannot run a wildcard/empty erasure."""
+    import pytest
+
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    for bad in ("", "919111111111", "+91", "+9191111111111111", "'; DROP", "+91abc1111111"):
+        with pytest.raises(ValueError):
+            await store.delete_by_phone(bad)
+    # Nothing ran against the DB for any rejected value.
+    assert conn.calls == []
+
+
+async def test_inmemory_delete_by_phone_rejects_non_e164_input() -> None:
+    import pytest
+
+    store = InMemoryIngestStore()
+    for bad in ("", "919111111111", "+91", "not-a-phone"):
+        with pytest.raises(ValueError):
+            await store.delete_by_phone(bad)
 
 
 async def test_pg_delete_by_phone_returns_new_counts() -> None:

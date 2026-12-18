@@ -16,7 +16,7 @@ from app.core.intake_models import (
     MediaKind,
 )
 from app.core.notify_guard import FulfillmentNotifyState
-from app.core.phone import normalize_phone
+from app.core.phone import normalize_phone, validate_e164
 from app.shopify.models import (
     Customer,
     Fulfillment,
@@ -1355,6 +1355,10 @@ class PostgresIngestStore:
           in Meta's wamid encoding; these age out via purge_older_than's received_at cutoff but
           are not covered by an on-demand phone-scoped delete (decoding wamids to recover the
           sender number is deliberately out of scope).
+        - order_actions.source_wamid likewise embeds a Meta wamid that may encode the sender, but
+          the whole order_actions row is erased here (by actor_wa_id), so NO residual survives in
+          this table. The out-of-scope residual class is only the bare-wamid case above
+          (processed_messages); no other table retains a lone wamid for this phone.
         - an order whose ONLY phone lives on the linked customer resource (none of its own
           phone/shipping_phone/billing_phone columns set) is not matched by the orders delete;
           its customer row still goes (matched on that phone), and the FK's ON DELETE SET NULL
@@ -1365,22 +1369,32 @@ class PostgresIngestStore:
         note there); a concurrent erasure and mirror sync on the same customer can deadlock,
         which Postgres resolves by aborting one side.
         """
+        # Defence in depth (DPDP gap c): validate the argument at the store boundary, not only at
+        # the router's ErasureRequest regex, so any other caller cannot run a wildcard/empty
+        # erasure. Raises ValueError before any statement runs. The value is PII -- never logged.
+        validate_e164(phone_e164)
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 # support_cases FK-reference conversations: delete them first, also those whose
                 # own phone string differs from the conversation's user_id (else FK aborts us).
+                # conversations.user_id / support_cases.phone_e164 can hold the RAW wa_id (no +,
+                # when normalize_phone returned None at write time) as well as the normalized
+                # +E.164, so both are dual-keyed (ltrim derives the raw form in-SQL) or raw-keyed
+                # chat/case rows survive an apparently-successful erasure (DPDP gap a, 2026-12-18).
                 await conn.execute(
-                    "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
-                    "(SELECT id FROM conversations WHERE user_id = $1)",
+                    "DELETE FROM support_cases WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+                    "OR conversation_id IN "
+                    "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
                     phone_e164,
                 )
                 msgs = await conn.execute(
                     "DELETE FROM messages WHERE conversation_id IN "
-                    "(SELECT id FROM conversations WHERE user_id = $1)",
+                    "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
                     phone_e164,
                 )
                 convs = await conn.execute(
-                    "DELETE FROM conversations WHERE user_id = $1", phone_e164
+                    "DELETE FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')])",
+                    phone_e164,
                 )
                 outbound = await conn.execute(
                     "DELETE FROM outbound_messages WHERE phone_e164 = $1", phone_e164
@@ -2728,8 +2742,9 @@ class PostgresCaseStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                "DELETE FROM support_cases WHERE phone_e164 = $1 OR conversation_id IN "
-                "(SELECT id FROM conversations WHERE user_id = $1)",
+                "DELETE FROM support_cases WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
+                "OR conversation_id IN "
+                "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))",
                 phone_e164,
             )
         return _rows_affected(result)
@@ -2748,7 +2763,12 @@ _MEDIA_COLUMNS = (
     "storage_path, status, attempts, claimed_until, created_at"
 )
 _START_INTAKE_ATTEMPTS = 3
-_OWNED_CONVERSATIONS = "(SELECT id FROM conversations WHERE user_id = $1)"
+# Dual-keyed (raw wa_id + normalized +E.164) so an erasure also reaches complaint rows whose
+# conversation was keyed under a raw wa_id (DPDP gap a, 2026-12-18). Used only by the erasure
+# deletes below.
+_OWNED_CONVERSATIONS = (
+    "(SELECT id FROM conversations WHERE user_id = ANY(ARRAY[$1, ltrim($1, '+')]))"
+)
 
 
 def _intake_from_row(row: asyncpg.Record) -> ComplaintIntake:
@@ -2899,7 +2919,7 @@ class PostgresIntakeStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                "DELETE FROM complaint_intakes WHERE phone_e164 = $1 "
+                "DELETE FROM complaint_intakes WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
                 f"OR conversation_id IN {_OWNED_CONVERSATIONS}",
                 phone_e164,
             )
@@ -2954,7 +2974,7 @@ class PostgresMediaStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         async with self._pool.acquire() as conn:
             result = await conn.execute(
-                "DELETE FROM complaint_media WHERE phone_e164 = $1 "
+                "DELETE FROM complaint_media WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
                 f"OR conversation_id IN {_OWNED_CONVERSATIONS}",
                 phone_e164,
             )

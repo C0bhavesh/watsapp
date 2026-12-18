@@ -211,7 +211,14 @@ def test_erasure_deletes_exchange_requests(client: TestClient) -> None:
     assert len(asyncio.run(c.exchanges.list_for_phone(OTHER))) == 1
 
 
-def test_erasure_survives_a_failing_complaint_store(client: TestClient, monkeypatch) -> None:
+def test_erasure_reports_partial_on_a_failing_complaint_store(
+    client: TestClient, monkeypatch
+) -> None:
+    """A complaint-store delete that fails must NOT be hidden behind ok:true (DPDP gap b,
+    2026-12-18). The endpoint still erases everything it can (no crash, 200) but reports the
+    partial failure truthfully: ok:false, partial:true, and the failed table named — so the
+    operator knows erasure is incomplete and must retry, instead of a false completeness signal
+    on a legal obligation."""
     login(client)
 
     async def boom(phone: str) -> int:
@@ -220,4 +227,19 @@ def test_erasure_survives_a_failing_complaint_store(client: TestClient, monkeypa
     monkeypatch.setattr(get_container().media, "delete_by_phone", boom)
     r = client.post("/admin/erasure", json={"phone": PHONE})
     assert r.status_code == 200
-    assert r.json()["deleted"]["complaint_media"] == 0
+    body = r.json()
+    assert body["ok"] is False
+    assert body["partial"] is True
+    assert body["failed"] == ["complaint_media"]
+    # The rest of the erasure still ran; the failing table reports 0 rows removed.
+    assert body["deleted"]["complaint_media"] == 0
+
+
+def test_erasure_success_reports_ok_true_without_partial(client: TestClient) -> None:
+    """The happy path: no complaint-store failure means ok:true and no partial flag."""
+    login(client)
+    _ingest("gid://shopify/Order/1", PHONE)
+    body = client.post("/admin/erasure", json={"phone": PHONE}).json()
+    assert body["ok"] is True
+    assert body.get("partial", False) is False
+    assert body.get("failed", []) == []

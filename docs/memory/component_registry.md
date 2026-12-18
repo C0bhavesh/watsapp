@@ -815,11 +815,11 @@
 - **Used in:** PostgresConfigRepo, PostgresIngestStore, deps.Container.
 - **Notes:** asyncpg has no py.typed marker — `[[tool.mypy.overrides]] module="asyncpg.*" ignore_missing_imports=true` in pyproject.toml. **Supabase-host IPv4 pin (Vercel getaddrinfo EBUSY workaround, 2026-08-04):** when the DSN hostname contains `supabase.com`, `_get_pool` calls `_create_supabase_pool(host)` — it synchronously resolves IPv4 (`socket.getaddrinfo(host, None, family=AF_INET, type=SOCK_STREAM)[0][4][0]`) and passes `host=<ipv4>` + `ssl="require"` to `create_pool` (asyncpg kwarg overrides the DSN host; `ssl=require` encrypts without hostname verification since we connect by IP). This dodges Vercel's Python runtime raising `OSError [Errno 16] EBUSY` inside asyncio's threaded dual-stack (AF_UNSPEC) getaddrinfo. On resolution failure (`except OSError`) it falls back to the plain `create_pool(dsn, ...)` — never hard-fails worse than before. **Non-supabase DSNs are UNCHANGED** (no host override, no `ssl` kwarg) so local/other plain non-SSL Postgres still works. `statement_cache_size=0` kept on every path (transaction pooler breaks prepared statements). Wiring is unit-tested with mocks (`tests/store/test_lazypool_ipv4.py`); the bug itself only reproduces on the Vercel runtime.
 
-## normalize_phone (E.164)
+## normalize_phone / validate_e164 (E.164)
 - **File:** backend/app/core/phone.py
-- **Purpose:** normalize any phone/wa_id to E.164 with `+91` default for bare 10-digit Indian numbers.
-- **Public API:** `normalize_phone(raw: str | None) -> str | None`.
-- **Used in:** channels.shopify_orders (parser). core layer, no external deps.
+- **Purpose:** normalize any phone/wa_id to E.164 with `+91` default for bare 10-digit Indian numbers; and a strict E.164 validator for the DPDP erasure store boundary.
+- **Public API:** `normalize_phone(raw: str | None) -> str | None`; `validate_e164(phone: str) -> str` (returns it unchanged iff `^\+[0-9]{7,15}$`, else raises `ValueError`; message never echoes the PII value).
+- **Used in:** channels.shopify_orders (parser). `validate_e164` is called at the top of both `IngestStore.delete_by_phone` impls (Postgres + in-memory) as defence-in-depth so a caller bypassing the router's `ErasureRequest` regex cannot run a wildcard/empty erasure (DPDP gap c, 2026-12-18). core layer, no external deps; `_E164_RE` is the single source of truth shared conceptually with `admin.ErasureRequest`.
 - **Notes:** strips non-digits, drops leading `00`; 10-digit → `+91…`; 11-digit `0…` → `+91…`; 11–15 digits → `+…`; else None.
 
 ## Shopify order webhook parsing (IncomingOrder)

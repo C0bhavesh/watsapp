@@ -18,6 +18,7 @@ from app.core.intake_models import (
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone
 from app.shopify.models import (
+    STATUS_RANK,
     Customer,
     Fulfillment,
     LineItem,
@@ -26,7 +27,6 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
-    DELAYED_DEDUPE_PREFIX,
     INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
@@ -56,6 +56,12 @@ from app.store.base import (
 from app.store.pg_factory import LazyPool
 
 logger = logging.getLogger(__name__)
+
+
+def _rank_sql(expr: str) -> str:
+    # Built only from the constant STATUS_RANK table (never user input).
+    whens = " ".join(f"WHEN '{status}' THEN {rank}" for status, rank in STATUS_RANK.items())
+    return f"(CASE {expr} {whens} ELSE 0 END)"
 
 
 def _rows_affected(tag: str) -> int:
@@ -845,24 +851,28 @@ class PostgresIngestStore:
         last_scan: str | None = None,
         expected_date: str | None = None,
         checked_at: datetime | None = None,
-    ) -> None:
-        # Monotonic shipment_status via the CASE guard (a terminal stored state is never regressed);
-        # the tracking_* snapshot + checked_at are written unconditionally via COALESCE (a None
-        # argument keeps the stored value). Mirrors the in-memory impl exactly. This is the ONLY
-        # writer of these columns -- the webhook mirror upsert never touches them.
+    ) -> str | None:
+        # Forward-only shipment_status via the CASE guard (a terminal stored state, or one ranked
+        # higher on STATUS_RANK, is never regressed); the tracking_* snapshot + checked_at are
+        # written unconditionally via COALESCE (a None argument keeps the stored value). Mirrors
+        # the in-memory impl exactly. This is the ONLY writer of these columns -- the webhook
+        # mirror upsert never touches them. RETURNING gives the status actually stored.
         async with self._pool.acquire() as conn:
-            await conn.execute(
+            stored = await conn.fetchval(
                 "UPDATE fulfillments SET "
                 "shipment_status = CASE "
                 "WHEN fulfillments.shipment_status IN ('delivered','failure','rto') "
-                "THEN fulfillments.shipment_status ELSE $2 END, "
+                "THEN fulfillments.shipment_status "
+                f"WHEN {_rank_sql('fulfillments.shipment_status')} > {_rank_sql('$2::text')} "
+                "THEN fulfillments.shipment_status "
+                "ELSE $2 END, "
                 "tracking_checked_at = COALESCE($3, fulfillments.tracking_checked_at), "
                 "tracking_city = COALESCE($4, fulfillments.tracking_city), "
                 "tracking_hub = COALESCE($5, fulfillments.tracking_hub), "
                 "tracking_last_scan = COALESCE($6, fulfillments.tracking_last_scan), "
                 "tracking_expected_date = COALESCE($7, fulfillments.tracking_expected_date), "
                 "updated_at = now() "
-                "WHERE gid = $1",
+                "WHERE gid = $1 RETURNING shipment_status",
                 fulfillment_gid,
                 shipment_status,
                 checked_at,
@@ -871,6 +881,7 @@ class PostgresIngestStore:
                 last_scan,
                 expected_date,
             )
+        return None if stored is None else str(stored)
 
     async def recent_mappings(self, limit: int) -> list[MappingView]:
         async with self._pool.acquire() as conn:
@@ -1759,9 +1770,8 @@ class PostgresIngestStore:
         limit: int,
     ) -> list[TransitCandidate]:
         # Small table (a few thousand fulfillments): the created_at range + joins need no new
-        # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index. No upper
-        # created_at bound: out-for-delivery is driven by status change, so a freshly shipped
-        # fulfillment is a candidate too (the delay window applies only in is_delayed_in_transit).
+        # index. No upper created_at bound, and a fulfillment that already has a delayed message
+        # is still a candidate (it can still be delivered/returned).
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT f.gid, f.order_gid, f.tracking_number, f.created_at"
@@ -1773,14 +1783,11 @@ class PostgresIngestStore:
                 "   AND (f.tracking_checked_at IS NULL OR f.tracking_checked_at < $3)"
                 "   AND NOT EXISTS (SELECT 1 FROM pending_delivery_confirmations p"
                 "                   WHERE p.fulfillment_gid = f.gid)"
-                "   AND NOT EXISTS (SELECT 1 FROM outbound_messages m"
-                "                   WHERE m.dedupe_key = $4 || f.gid)"
                 " ORDER BY f.tracking_checked_at ASC NULLS FIRST, f.created_at ASC"
-                " LIMIT $5",
+                " LIMIT $4",
                 shipped_after,
                 list(TRANSIT_SWEEP_EXCLUDED_STATES),
                 checked_before,
-                DELAYED_DEDUPE_PREFIX,
                 limit,
             )
         return [

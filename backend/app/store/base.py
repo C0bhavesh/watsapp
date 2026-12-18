@@ -72,18 +72,16 @@ class PendingDeliveryConfirmation:
     state: str  # pending | sent | rto | abandoned
 
 
-# shipment_status values that take a fulfillment out of the delayed-in-transit sweep (delivered or
-# returned, a failed attempt -- out of scope for this message -- or already out for delivery).
+# shipment_status values that take a fulfillment out of the tracking sweep: nothing more can
+# happen to it. An out-for-delivery or delayed parcel is still watched (it can still be delivered
+# or returned).
 TRANSIT_SWEEP_EXCLUDED_STATES: tuple[str, ...] = (
     "delivered",
     "failure",
     "rto",
     "undelivered",
     "cancelled",
-    "out_for_delivery",
-    "attempted_delivery",
 )
-DELAYED_DEDUPE_PREFIX = "fulfillment_delayed_in_transit:"
 
 
 @dataclass(frozen=True)
@@ -403,14 +401,12 @@ class IngestStore(Protocol):
         self, fulfillment_gid: str
     ) -> FulfillmentNotifyState | None: ...
 
-    # Shipped, not-yet-delivered fulfillments the proactive-shipping sweep should re-check:
-    # fulfillments shipped (created) at or after shipped_after (the 15-day lookback upper bound on
-    # age), with a tracking number, order not cancelled, shipment_status NULL or not in
-    # TRANSIT_SWEEP_EXCLUDED_STATES, never checked or last checked before checked_before, with no
-    # pending_delivery_confirmations row and no fulfillment_delayed_in_transit: outbound row;
-    # never-checked first, then oldest check, then oldest shipment; capped at limit. There is NO
-    # lower ship-age bound: out-for-delivery is driven by status change, so a freshly shipped
-    # fulfillment is a candidate too -- the delay window applies only in is_delayed_in_transit.
+    # Shipped, not-yet-delivered fulfillments the tracking sweep should re-check: candidates are
+    # shipped (created) at or after shipped_after, tracked, uncancelled, not in
+    # TRANSIT_SWEEP_EXCLUDED_STATES, not parked in pending_delivery_confirmations, and never
+    # checked or last checked before checked_before; oldest-checked first (never-checked first,
+    # then oldest shipment); capped at limit. There is NO lower ship-age bound, and a fulfillment
+    # that already has a delayed message is still a candidate (it can still be delivered/returned).
     async def find_transit_candidates(
         self,
         *,
@@ -538,10 +534,11 @@ class IngestStore(Protocol):
     async def set_delivery_confirmation_state(self, fulfillment_gid: str, state: str) -> None: ...
 
     # Writes our OWN normalized shipment_status + cached ad2ship tracking snapshot onto a mirrored
-    # fulfillment. shipment_status is MONOTONIC: progression is in_transit -> out_for_delivery ->
-    # attempted_delivery -> (delivered|failure|rto), the last three TERMINAL. If the stored
-    # shipment_status is already one of {delivered, failure, rto}, an incoming call does NOT change
-    # it -- but the tracking_* fields + checked_at ARE written unconditionally regardless.
+    # fulfillment. shipment_status is FORWARD-ONLY (see STATUS_RANK in app.shopify.models): a lower
+    # ranked write is ignored, and a stored terminal status (delivered|failure|rto) is never
+    # changed -- but the tracking_* fields + checked_at ARE written unconditionally regardless.
+    # Returns the status stored after the write (the higher-ranked of existing and new unless the
+    # existing one is terminal), or None when the fulfillment gid is unknown.
     async def set_fulfillment_shipment_status(
         self,
         fulfillment_gid: str,
@@ -552,7 +549,7 @@ class IngestStore(Protocol):
         last_scan: str | None = None,
         expected_date: str | None = None,
         checked_at: datetime | None = None,
-    ) -> None: ...
+    ) -> str | None: ...
 
     async def customer_exists(self, gid: str) -> bool: ...
 

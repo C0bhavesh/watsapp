@@ -130,6 +130,27 @@ class Fulfillment:
 # because SQL cannot import a Python frozenset -- keep the two in sync by hand if this changes.
 TERMINAL_SHIPMENT_STATES = frozenset({"delivered", "failure", "rto"})
 
+# Forward-only ladder for `shipment_status`. A write whose rank is LOWER than the stored rank is
+# ignored (the tracking snapshot is still written). Unknown tokens rank 0, so they never displace
+# a known status. `in_city` is derived by the sweep (scan city == delivery city), not an ad2ship
+# value. NOTE: store/postgres.py builds its SQL CASE from this dict -- keep it the single source.
+STATUS_RANK: dict[str, int] = {
+    "in_transit": 1,
+    "picked_up": 1,
+    "in_city": 2,
+    "out_for_delivery": 3,
+    "attempted_delivery": 3,
+    "delivered": 4,
+    "rto": 4,
+    "failure": 4,
+    "cancelled": 4,
+    "undelivered": 4,
+}
+
+
+def status_rank(status: str | None) -> int:
+    return STATUS_RANK.get(status or "", 0)
+
 
 @dataclass(frozen=True)
 class Order:

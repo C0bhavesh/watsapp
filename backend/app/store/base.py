@@ -283,6 +283,11 @@ class DeletionResult:
 
     ``customer_language`` (the stored Hindi/English preference) is in the same retention class:
     erased with the phone, and aged out by ``purge_older_than`` on its ``updated_at``.
+
+    ``exchange_requests`` (phone + order + requested size + return/replacement tracking URLs) has
+    NO FK cascade off any phone-keyed parent, so ``delete_by_phone`` deletes it explicitly. Like
+    the order/customer-mirror fields it is ``delete_by_phone``-only (never age-purged — exchange
+    history follows the same indefinite-retention rule as order data, Q15). Defaulted to 0.
     """
 
     order_mappings: int
@@ -295,6 +300,7 @@ class DeletionResult:
     orders: int = 0
     inbound_images: int = 0
     customer_language: int = 0
+    exchange_requests: int = 0
 
 
 class IngestStore(Protocol):
@@ -826,6 +832,12 @@ class ExchangeStore(Protocol):
     async def set_return_tracking_url(self, id: int, url: str) -> None: ...
 
     async def set_replacement_tracking_url(self, id: int, url: str) -> None: ...
+
+    # DPDP right-to-erasure: delete every exchange request for this phone (no FK cascade reaches
+    # it). Dual-keyed on both the +E.164 and the raw (no-+) form, like the audit tables. Returns
+    # the row count. In Postgres the erasure runs INSIDE PostgresIngestStore.delete_by_phone's
+    # transaction (atomic with the rest); this method backs the in-memory store + any direct caller.
+    async def delete_by_phone(self, phone_e164: str) -> int: ...
 
 
 class CaseStore(Protocol):

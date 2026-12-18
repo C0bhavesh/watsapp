@@ -193,6 +193,24 @@ def test_erasure_deletes_complaint_intakes_and_media(client: TestClient) -> None
     assert len(asyncio.run(c.media.list_for_conversation(2))) == 1
 
 
+def test_erasure_deletes_exchange_requests(client: TestClient) -> None:
+    """exchange_requests (phone + order + size + tracking URLs) has no FK cascade; the endpoint
+    must surface its erasure count and leave another customer's request intact."""
+    login(client)
+    c = get_container()
+
+    async def _seed() -> None:
+        await c.exchanges.create("gid://shopify/Order/ex1", "tavas1", PHONE, "M")
+        await c.exchanges.create("gid://shopify/Order/ex2", "tavas2", OTHER, "L")
+
+    asyncio.run(_seed())
+    r = client.post("/admin/erasure", json={"phone": PHONE})
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["exchange_requests"] == 1
+    assert asyncio.run(c.exchanges.list_for_phone(PHONE)) == []
+    assert len(asyncio.run(c.exchanges.list_for_phone(OTHER))) == 1
+
+
 def test_erasure_survives_a_failing_complaint_store(client: TestClient, monkeypatch) -> None:
     login(client)
 

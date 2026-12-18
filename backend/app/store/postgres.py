@@ -1402,6 +1402,16 @@ class PostgresIngestStore:
                     "DELETE FROM order_actions WHERE actor_wa_id = ANY(ARRAY[$1, ltrim($1, '+')])",
                     phone_e164,
                 )
+                # exchange_requests (phone + order + requested size + return/replacement tracking
+                # URLs) has NO FK cascade off any phone-keyed parent, so it must be deleted
+                # explicitly. Kept INSIDE this transaction so erasure stays atomic (unlike the
+                # complaint-row deletes in admin.router, which run outside it). Dual-keyed like the
+                # audit tables above: phone_e164 is normally the +E.164, but match the raw form too.
+                exchanges = await conn.execute(
+                    "DELETE FROM exchange_requests "
+                    "WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')])",
+                    phone_e164,
+                )
                 images = await conn.execute(
                     "DELETE FROM inbound_images WHERE phone_e164 = $1", phone_e164
                 )
@@ -1432,6 +1442,7 @@ class PostgresIngestStore:
             orders=len(order_rows),
             inbound_images=_rows_affected(images),
             customer_language=_rows_affected(language),
+            exchange_requests=_rows_affected(exchanges),
         )
 
     async def purge_older_than(self, cutoff: datetime) -> DeletionResult:
@@ -2523,6 +2534,17 @@ class PostgresExchangeStore:
                 url,
                 id,
             )
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        # DPDP erasure for a direct caller. The main erasure path deletes exchange_requests inside
+        # PostgresIngestStore.delete_by_phone's transaction (atomic); this standalone method mirrors
+        # the other stores' delete_by_phone and uses the same dual key (+E.164 and raw no-+ form).
+        async with self._pool.acquire() as conn:
+            tag = await conn.execute(
+                "DELETE FROM exchange_requests WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')])",
+                phone_e164,
+            )
+        return _rows_affected(tag)
 
 
 _CASE_COLUMNS = (

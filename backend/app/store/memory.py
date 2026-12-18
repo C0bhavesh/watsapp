@@ -203,7 +203,12 @@ class InMemoryConfigRepo:
 
 
 class InMemoryIngestStore:
-    def __init__(self) -> None:
+    def __init__(self, exchanges: "InMemoryExchangeStore | None" = None) -> None:
+        # Optional sibling exchange store (mirrors InMemoryMediaStore(intakes=, cases=)). Wired by
+        # the Container so delete_by_phone can erase exchange_requests, which has no FK cascade in
+        # Postgres and lives in a separate object in-memory. Most unit tests construct the store
+        # bare, so this defaults to None (exchange count then reports 0, never raises).
+        self._exchanges = exchanges
         self.webhooks: set[tuple[str, str]] = set()
         self.mappings: dict[str, MappingUpsert] = {}
         self.outbound: dict[str, OutboundDraft] = {}
@@ -896,6 +901,11 @@ class InMemoryIngestStore:
         self.order_actions = [
             row for row in self.order_actions if row.get("actor_wa_id") not in wa_candidates
         ]
+        # exchange_requests has no FK cascade (Postgres deletes it inside this store's erasure
+        # transaction); in-memory it lives in the sibling store, erased here when one is wired.
+        removed_exchanges = (
+            await self._exchanges.delete_by_phone(phone_e164) if self._exchanges is not None else 0
+        )
         # No in-memory conversation/message store yet (Phase 4) -> those counts stay 0; there is
         # also no in-memory pending_actions store, so that count stays 0 (the Postgres impl covers
         # the real table).
@@ -906,6 +916,7 @@ class InMemoryIngestStore:
             messages=0,
             pending_actions=0,
             order_actions=len(removed_actions),
+            exchange_requests=removed_exchanges,
             customers=len(removed_customers),
             orders=len(removed_orders),
             inbound_images=len(removed_images),
@@ -1678,6 +1689,15 @@ class InMemoryExchangeStore:
         self._rows[id] = replace(
             row, replacement_tracking_url=url, updated_at=datetime.now(UTC).isoformat()
         )
+
+    async def delete_by_phone(self, phone_e164: str) -> int:
+        # DPDP erasure. Dual-keyed (+E.164 and raw no-+ form) like the audit tables, so a request
+        # written under a non-canonical phone is still erased. Returns the deleted row count.
+        candidates = {phone_e164, phone_e164.lstrip("+")}
+        doomed = [rid for rid, r in self._rows.items() if r.phone_e164 in candidates]
+        for rid in doomed:
+            del self._rows[rid]
+        return len(doomed)
 
 
 _NOTIFY_FIELD: dict[str, str] = {

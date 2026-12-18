@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from app.shopify.models import Customer, LineItem, Order
 from app.store.base import DeletionResult, MappingUpsert, OutboundDraft
-from app.store.memory import InMemoryIngestStore
+from app.store.memory import InMemoryExchangeStore, InMemoryIngestStore
 from app.store.postgres import PostgresCaseStore, PostgresIngestStore
 
 
@@ -90,16 +90,64 @@ async def test_delete_by_phone_erases_raw_keyed_order_actions() -> None:
 async def test_delete_by_phone_erases_order_actions_stored_normalized() -> None:
     """The dual-form match must also cover a row whose actor_wa_id was stored WITH the leading +
     (the normalized E.164), so the fix is a superset and never regresses the already-matching form.
+    Survivor rows prove the match is targeted: another customer's raw row AND a non-phone 'system'
+    actor row must both outlive the erasure.
     """
     store = InMemoryIngestStore()
     await store.record_order_action(
         "gid://shopify/Order/1", "confirm", "+919111111111", "wamid.A", "ok", None
     )
+    await store.record_order_action(
+        "gid://shopify/Order/2", "confirm", "919222222222", "wamid.B", "ok", None
+    )
+    await store.record_order_action(
+        "gid://shopify/Order/3", "cancel_requested", "system", "wamid.C", "ok", None
+    )
 
     result = await store.delete_by_phone("+919111111111")
 
     assert result.order_actions == 1
-    assert store.order_actions == []
+    assert [r["actor_wa_id"] for r in store.order_actions] == ["919222222222", "system"]
+
+
+async def test_delete_by_phone_erases_exchange_requests() -> None:
+    """exchange_requests holds phone + order + requested size + return/replacement tracking URLs
+    and has NO FK cascade off any phone-keyed parent, so erasure must delete it explicitly or the
+    data survives a right-to-erasure request (security-review follow-up, 2026-12-18). The in-memory
+    ingest store deletes it through its wired exchange-store reference."""
+    exchanges = InMemoryExchangeStore()
+    store = InMemoryIngestStore(exchanges=exchanges)
+    await exchanges.create("gid://shopify/Order/1", "tavas1", "+919111111111", "M")
+    await exchanges.create("gid://shopify/Order/2", "tavas2", "+919222222222", "L")
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.exchange_requests == 1
+    assert [r.phone_e164 for r in exchanges._rows.values()] == ["+919222222222"]
+
+
+async def test_delete_by_phone_dual_keys_exchange_requests() -> None:
+    """exchange_requests.phone_e164 is normally the +E.164, but match the raw (no-+) form too so a
+    row written under a non-canonical phone is still erased — same dual key as the audit tables."""
+    exchanges = InMemoryExchangeStore()
+    store = InMemoryIngestStore(exchanges=exchanges)
+    await exchanges.create("gid://shopify/Order/1", "tavas1", "919111111111", "M")  # raw
+    await exchanges.create("gid://shopify/Order/2", "tavas2", "+919111111111", "L")  # normalized
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.exchange_requests == 2
+    assert exchanges._rows == {}
+
+
+async def test_delete_by_phone_without_exchange_store_reports_zero_exchanges() -> None:
+    """A bare InMemoryIngestStore (no wired exchange store, as in most unit tests) has no exchange
+    rows to reach, so the count is 0 — it must not raise."""
+    store = InMemoryIngestStore()
+
+    result = await store.delete_by_phone("+919111111111")
+
+    assert result.exchange_requests == 0
 
 
 async def test_delete_by_phone_removes_inbound_images() -> None:
@@ -311,6 +359,22 @@ async def test_pg_delete_by_phone_dual_keys_the_raw_and_normalized_wa_id() -> No
     ] == ("+919111111111",)
     assert bound[
         "DELETE FROM order_actions WHERE actor_wa_id = ANY(ARRAY[$1, ltrim($1, '+')])"
+    ] == ("+919111111111",)
+
+
+async def test_pg_delete_by_phone_erases_exchange_requests_dual_key() -> None:
+    """exchange_requests has no FK cascade, so the erasure transaction must delete it directly;
+    dual-keyed like the audit tables and bound to the +E.164."""
+    conn = _FakeConn()
+    store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
+
+    await store.delete_by_phone("+919111111111")
+
+    tables = _targets(conn)
+    assert "exchange_requests" in tables
+    bound = {sql: args for sql, args in conn.calls}
+    assert bound[
+        "DELETE FROM exchange_requests WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')])"
     ] == ("+919111111111",)
 
 

@@ -89,10 +89,14 @@ def get_container() -> Container:
             media: MediaStore = PostgresMediaStore(pool)
         else:
             config_repo = InMemoryConfigRepo()
-            ingest = InMemoryIngestStore()
             messages = InMemoryMessageStore()
             conversations = InMemoryConversationStore()
-            exchanges = InMemoryExchangeStore()
+            # Concrete exchange store first so the ingest store can erase exchange_requests
+            # (no FK cascade) through it in delete_by_phone — same sibling-reference pattern as
+            # InMemoryMediaStore(intakes=, cases=) below.
+            mem_exchanges = InMemoryExchangeStore()
+            exchanges = mem_exchanges
+            ingest = InMemoryIngestStore(exchanges=mem_exchanges)
             health = InMemoryHealthStore()
             # Concrete locals so InMemoryMediaStore gets the sibling in-memory stores it types
             # (the Protocol-typed branch variables below would not satisfy its constructor).

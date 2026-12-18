@@ -38,7 +38,7 @@ from app.config.crypto import VaultError
 from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
-from app.core.phone import normalize_phone
+from app.core.phone import E164_FIELD_PATTERN, normalize_phone
 from app.deps import Container, build_provider, get_container
 from app.jobs.outbox_drain import OUTCOME_SENT, OUTCOME_SUPPRESSED, send_inline_outbound
 from app.knowledge.loader import KINDS, SEEDS_DIR, KnowledgeLoader
@@ -611,7 +611,7 @@ class ErasureRequest(BaseModel):
     digit strings would pass yet match zero real rows (a false "success"). ``[0-9]`` pins it.
     """
 
-    phone: str = Field(max_length=32, pattern=r"^\+[0-9]{7,15}$")
+    phone: str = Field(max_length=32, pattern=E164_FIELD_PATTERN)
 
 
 @admin_router.post("/erasure", dependencies=[Depends(require_admin)])

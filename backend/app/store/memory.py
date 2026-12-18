@@ -1697,6 +1697,7 @@ class InMemoryExchangeStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         # DPDP erasure. Dual-keyed (+E.164 and raw no-+ form) like the audit tables, so a request
         # written under a non-canonical phone is still erased. Returns the deleted row count.
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         candidates = {phone_e164, phone_e164.lstrip("+")}
         doomed = [rid for rid, r in self._rows.items() if r.phone_e164 in candidates]
         for rid in doomed:
@@ -1838,6 +1839,7 @@ class InMemoryCaseStore:
     async def delete_by_phone(self, phone_e164: str) -> int:
         # Dual-keyed (+E.164 and raw no-+ form) like the audit tables so a case written under a
         # non-canonical phone is still erased (DPDP gap a, 2026-12-18).
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         candidates = {phone_e164, phone_e164.lstrip("+")}
         ids = [c.id for c in self._cases.values() if c.phone_e164 in candidates]
         for case_id in ids:
@@ -1960,6 +1962,7 @@ class InMemoryIntakeStore:
 
     async def delete_by_phone(self, phone_e164: str) -> int:
         # Dual-keyed (+E.164 and raw no-+ form) like the audit tables (DPDP gap a, 2026-12-18).
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         candidates = {phone_e164, phone_e164.lstrip("+")}
         ids = [i.id for i in self._rows.values() if i.phone_e164 in candidates]
         for intake_id in ids:
@@ -2021,6 +2024,7 @@ class InMemoryMediaStore:
 
     async def delete_by_phone(self, phone_e164: str) -> int:
         # Dual-keyed (+E.164 and raw no-+ form) like the audit tables (DPDP gap a, 2026-12-18).
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         candidates = {phone_e164, phone_e164.lstrip("+")}
         ids = [m.id for m in self._rows.values() if m.phone_e164 in candidates]
         for media_id in ids:

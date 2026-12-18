@@ -2553,6 +2553,7 @@ class PostgresExchangeStore:
         # DPDP erasure for a direct caller. The main erasure path deletes exchange_requests inside
         # PostgresIngestStore.delete_by_phone's transaction (atomic); this standalone method mirrors
         # the other stores' delete_by_phone and uses the same dual key (+E.164 and raw no-+ form).
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         async with self._pool.acquire() as conn:
             tag = await conn.execute(
                 "DELETE FROM exchange_requests WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')])",
@@ -2740,6 +2741,7 @@ class PostgresCaseStore:
         return row is not None
 
     async def delete_by_phone(self, phone_e164: str) -> int:
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         async with self._pool.acquire() as conn:
             result = await conn.execute(
                 "DELETE FROM support_cases WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
@@ -2917,6 +2919,7 @@ class PostgresIntakeStore:
         return _intake_from_row(row) if row is not None else None
 
     async def delete_by_phone(self, phone_e164: str) -> int:
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         async with self._pool.acquire() as conn:
             result = await conn.execute(
                 "DELETE FROM complaint_intakes WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "
@@ -2972,6 +2975,7 @@ class PostgresMediaStore:
         return [_media_from_row(r) for r in rows]
 
     async def delete_by_phone(self, phone_e164: str) -> int:
+        validate_e164(phone_e164)  # reject "" / non-E.164 before matching (defence in depth)
         async with self._pool.acquire() as conn:
             result = await conn.execute(
                 "DELETE FROM complaint_media WHERE phone_e164 = ANY(ARRAY[$1, ltrim($1, '+')]) "

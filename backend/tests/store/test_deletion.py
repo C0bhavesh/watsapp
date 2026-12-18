@@ -20,6 +20,7 @@ from app.store.memory import (
 )
 from app.store.postgres import (
     PostgresCaseStore,
+    PostgresExchangeStore,
     PostgresIngestStore,
     PostgresIntakeStore,
     PostgresMediaStore,
@@ -565,7 +566,18 @@ async def test_pg_delete_by_phone_rejects_non_e164_input() -> None:
     conn = _FakeConn()
     store = PostgresIngestStore(_FakePool(conn))  # type: ignore[arg-type]
 
-    for bad in ("", "919111111111", "+91", "+9191111111111111", "'; DROP", "+91abc1111111"):
+    # The trailing-newline case ("+919111111111\n") is the regression a `$`/`.match` guard would
+    # let through (`$` matches before a final \n) -- validate_e164 must use fullmatch and reject it.
+    bad_values = (
+        "",
+        "919111111111",
+        "+91",
+        "+9191111111111111",
+        "'; DROP",
+        "+91abc1111111",
+        "+919111111111\n",
+    )
+    for bad in bad_values:
         with pytest.raises(ValueError):
             await store.delete_by_phone(bad)
     # Nothing ran against the DB for any rejected value.
@@ -576,9 +588,38 @@ async def test_inmemory_delete_by_phone_rejects_non_e164_input() -> None:
     import pytest
 
     store = InMemoryIngestStore()
-    for bad in ("", "919111111111", "+91", "not-a-phone"):
+    for bad in ("", "919111111111", "+91", "not-a-phone", "+919111111111\n"):
         with pytest.raises(ValueError):
             await store.delete_by_phone(bad)
+
+
+async def test_pg_substores_delete_by_phone_reject_non_e164_input() -> None:
+    """Defence in depth (security-review follow-up): the sub-stores' delete_by_phone validate too,
+    so a bypassing caller can never pass "" (which would match empty-phone rows) or a
+    trailing-newline string. Each must raise BEFORE touching the connection."""
+    import pytest
+
+    for cls in (PostgresExchangeStore, PostgresCaseStore, PostgresIntakeStore, PostgresMediaStore):
+        conn = _FakeConn()
+        store = cls(_FakePool(conn))  # type: ignore[arg-type]
+        for bad in ("", "not-a-phone", "+919111111111\n"):
+            with pytest.raises(ValueError):
+                await store.delete_by_phone(bad)
+        assert conn.calls == []
+
+
+async def test_inmemory_substores_delete_by_phone_reject_non_e164_input() -> None:
+    import pytest
+
+    for store in (
+        InMemoryExchangeStore(),
+        InMemoryCaseStore(),
+        InMemoryIntakeStore(),
+        InMemoryMediaStore(),
+    ):
+        for bad in ("", "not-a-phone", "+919111111111\n"):
+            with pytest.raises(ValueError):
+                await store.delete_by_phone(bad)
 
 
 async def test_pg_delete_by_phone_returns_new_counts() -> None:

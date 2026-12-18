@@ -818,8 +818,8 @@
 ## normalize_phone / validate_e164 (E.164)
 - **File:** backend/app/core/phone.py
 - **Purpose:** normalize any phone/wa_id to E.164 with `+91` default for bare 10-digit Indian numbers; and a strict E.164 validator for the DPDP erasure store boundary.
-- **Public API:** `normalize_phone(raw: str | None) -> str | None`; `validate_e164(phone: str) -> str` (returns it unchanged iff `^\+[0-9]{7,15}$`, else raises `ValueError`; message never echoes the PII value).
-- **Used in:** channels.shopify_orders (parser). `validate_e164` is called at the top of both `IngestStore.delete_by_phone` impls (Postgres + in-memory) as defence-in-depth so a caller bypassing the router's `ErasureRequest` regex cannot run a wildcard/empty erasure (DPDP gap c, 2026-12-18). core layer, no external deps; `_E164_RE` is the single source of truth shared conceptually with `admin.ErasureRequest`.
+- **Public API:** `normalize_phone(raw: str | None) -> str | None`; `validate_e164(phone: str) -> str` (returns it unchanged iff `re.fullmatch(E164_FIELD_PATTERN)`, else raises `ValueError`; message never echoes the PII value); `E164_FIELD_PATTERN` (`r"^\+[0-9]{7,15}$"`, the shared pattern string).
+- **Used in:** channels.shopify_orders (parser). `validate_e164` is called at the top of both `IngestStore.delete_by_phone` impls AND every sub-store `delete_by_phone` (Postgres + in-memory: exchange/case/intake/media) as defence-in-depth so a caller bypassing the router's `ErasureRequest` regex cannot run a wildcard/empty erasure (DPDP gap c + round-3 review, 2026-12-18). `admin.ErasureRequest`'s pydantic `Field(pattern=E164_FIELD_PATTERN)` imports the same constant — a real single source of truth. `validate_e164` uses `fullmatch` (not `.match`) so a trailing `\n` is rejected. core layer, no external deps.
 - **Notes:** strips non-digits, drops leading `00`; 10-digit → `+91…`; 11-digit `0…` → `+91…`; 11–15 digits → `+…`; else None.
 
 ## Shopify order webhook parsing (IncomingOrder)

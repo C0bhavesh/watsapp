@@ -512,17 +512,17 @@ def test_conversation_thread_merges_all_three_sources(client: TestClient) -> Non
     assert resp.status_code == 200
     entries = resp.json()["entries"]
     types = [e["type"] for e in entries]
-    # All three sources surface in ONE thread even though order_actions is keyed RAW while the
-    # AI chat + outbound are keyed NORMALIZED -- the dual-format lookup is what proves finding #1.
+    # Outbound templates + AI chat messages surface in ONE thread (both keyed NORMALIZED).
     assert "template_sent" in types
     assert "customer_message" in types
     assert "ai_reply" in types
-    assert "button_tap" in types
+    # Option A (2026-12-18): button taps are no longer rendered from the order_actions AUDIT rows;
+    # dispatch_button persists taps/replies as ordinary user/assistant messages instead, so the
+    # audit row seeded here must NOT appear as a separate "button_tap" entry (avoids double-showing
+    # a successful tap, which now already shows as a customer_message/ai_reply pair).
+    assert "button_tap" not in types
     template_entry = next(e for e in entries if e["type"] == "template_sent")
     assert "cod_confirmation" in template_entry["text"]
-    button_entry = next(e for e in entries if e["type"] == "button_tap")
-    assert "confirm" in button_entry["text"]
-    assert "ok" in button_entry["text"]
 
 
 def test_conversation_thread_template_entry_has_clean_text_and_status(

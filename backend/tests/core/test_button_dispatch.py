@@ -20,7 +20,11 @@ from app.core import order_actions
 from app.core.order_actions import dispatch_button
 from app.shopify.errors import ShopifyGraphQLError, ShopifyUnavailable
 from app.shopify.models import CancelRequested, Order
-from app.store.memory import InMemoryConfigRepo, InMemoryIngestStore
+from app.store.memory import (
+    InMemoryConfigRepo,
+    InMemoryConversationStore,
+    InMemoryIngestStore,
+)
 
 OWNER = "919664290413"
 OWNER_E164 = "+919664290413"
@@ -109,6 +113,7 @@ class FakeContainer:
     http: object
     shopify: FakeShopify
     ingest: InMemoryIngestStore
+    conversations: InMemoryConversationStore
 
 
 class Sends:
@@ -158,27 +163,35 @@ async def _container(
     if allowlist is not None:
         await config.set_plain("allowlist_phones", json.dumps(allowlist))
     return FakeContainer(
-        config=config, http=object(), shopify=shopify, ingest=InMemoryIngestStore()
+        config=config,
+        http=object(),
+        shopify=shopify,
+        ingest=InMemoryIngestStore(),
+        conversations=InMemoryConversationStore(),
     )
 
 
-def _button(payload: str, wa_id: str = OWNER, mid: str = "m1") -> InboundButton:
+def _button(
+    payload: str, wa_id: str = OWNER, mid: str = "m1", button_text: str = ""
+) -> InboundButton:
     return InboundButton(
         message_id=mid,
         wa_id=wa_id,
         payload=payload,
-        button_text="",
+        button_text=button_text,
         context_message_id=None,
         timestamp="",
     )
 
 
-def _interactive(button_id: str, wa_id: str = OWNER, mid: str = "m1") -> InboundInteractive:
+def _interactive(
+    button_id: str, wa_id: str = OWNER, mid: str = "m1", button_title: str = ""
+) -> InboundInteractive:
     return InboundInteractive(
         message_id=mid,
         wa_id=wa_id,
         button_id=button_id,
-        button_title="",
+        button_title=button_title,
         timestamp="",
     )
 
@@ -586,3 +599,80 @@ async def test_preference_read_failure_falls_back_to_the_order_language(
     monkeypatch.setattr(c.ingest, "get_customer_language", boom)
     await dispatch_button(c, _button(f"order:confirm:{GID}"))
     assert sends.last_text == copy_for("order_confirmed", "hi").format(order_name=ORDER_NAME)
+
+
+# --- Option A: full conversation visibility -- every tap + reply persisted to the chat thread ---
+# dispatch_button saves the tap (role="user") and safe_send_text / safe_send_buttons save the
+# reply (role="assistant"), so EVERY branch -- including the ~10 no-mutation ones that write no
+# order_actions audit row -- shows up in the admin conversation view.
+
+
+async def _thread_messages(c: FakeContainer) -> list[tuple[str, str]]:
+    rows = await c.conversations.find_messages_by_user_id(OWNER_E164)
+    return [(m.role, m.content) for m in rows]
+
+
+async def test_confirm_tap_persists_tap_and_reply_to_chat_thread(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    msgs = await _thread_messages(c)
+    assert ("user", "Confirm") in msgs
+    assert (
+        "assistant",
+        copy_for("order_confirmed", "en").format(order_name=ORDER_NAME),
+    ) in msgs
+
+
+async def test_interactive_tap_uses_button_title_as_user_message(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _interactive(f"order:confirm:{GID}", button_title="Confirm"))
+    assert ("user", "Confirm") in await _thread_messages(c)
+
+
+async def test_no_mutation_branch_still_visible_in_chat_thread(
+    master_key: str, sends: Sends
+) -> None:
+    # An already-cancelled confirm tap writes NO order_actions row, yet both the tap and the reply
+    # must appear in the thread -- this is exactly the gap Option A closes.
+    shopify = FakeShopify(order=_order(cancelled_at="2026-08-10T00:00:00Z"))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    assert c.ingest.order_actions == []  # confirms this is a no-mutation branch
+    msgs = await _thread_messages(c)
+    assert ("user", "Confirm") in msgs
+    assert ("assistant", copy_for("already_cancelled", "en")) in msgs
+
+
+async def test_cancel_request_prompt_persisted_as_assistant(master_key: str, sends: Sends) -> None:
+    # The first Cancel tap only asks "are you sure?" (no mutation, no audit row); the prompt goes
+    # out via safe_send_buttons and must be persisted so the thread shows it.
+    shopify = FakeShopify(order=_order())  # COD + not dispatched -> eligible
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(f"order:cancel:{GID}", button_text="Cancel order"))
+    assert c.ingest.order_actions == []
+    msgs = await _thread_messages(c)
+    assert ("user", "Cancel order") in msgs
+    assert ("assistant", copy_for("cancel_are_you_sure", "en")) in msgs
+
+
+async def test_unparseable_tap_still_persisted(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button("garbage-payload", button_text="???"))
+    msgs = await _thread_messages(c)
+    assert ("user", "???") in msgs
+    assert ("assistant", copy_for("error_fallback", "en")) in msgs
+
+
+async def test_suppressed_tap_persists_nothing(master_key: str, sends: Sends) -> None:
+    # A shadow-mode tap has no live effect and no reply -- and nothing is written to the thread.
+    shopify = FakeShopify(order=_order())
+    c = await _container(master_key, shopify, send_mode="shadow")
+    await dispatch_button(c, _button(f"order:confirm:{GID}", button_text="Confirm"))
+    assert await _thread_messages(c) == []

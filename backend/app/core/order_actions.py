@@ -117,8 +117,42 @@ def _payload_of(event: Event) -> str:
     return event.payload if isinstance(event, InboundButton) else event.button_id
 
 
+def _tap_title(event: Event) -> str:
+    """The human-readable label the customer tapped -- what shows as their chat bubble. Falls back
+    to the raw payload only if Meta sent no title (real taps always carry one)."""
+    if isinstance(event, InboundButton):
+        return event.button_text or event.payload
+    return event.button_title or event.button_id
+
+
+async def _persist_chat_message(c: Container, to: str, role: str, content: str) -> None:
+    """Persist one button-tap turn to the ``messages`` table so it shows in the admin chat view.
+
+    ``role`` is ``"user"`` for the customer's tap and ``"assistant"`` for our deterministic reply.
+    Keyed on the normalized phone, exactly like ``run_turn`` opens its conversation, so a tap lands
+    in the same thread as the customer's typed messages. ``append_message`` stores the row already
+    ``answered``, so it is shown (and replayed as history context) but never pulled into a new turn.
+    Best-effort: a persistence failure must never break dispatch or the signed webhook's 200 ack.
+    """
+    # Local import (circular-import guard): app.core.conversation reaches this module via
+    # cancel_offer / case_handover, so the conversation-side helper is imported inside the function
+    # to keep order_actions free of any import-time coupling with the conversation layer.
+    from app.core.memory import open_conversation
+
+    try:
+        conversation_id = await open_conversation(c.conversations, normalize_phone(to) or to)
+        await c.conversations.append_message(conversation_id, role, content)
+    except Exception:
+        logger.warning("button dispatch: chat-view persist failed for a %s message", role)
+
+
 async def safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str) -> None:
-    """Send a reply, swallowing a transport failure so dispatch never raises."""
+    """Send a reply, swallowing a transport failure so dispatch never raises.
+
+    The reply is persisted to the chat thread (role='assistant') BEFORE it is sent, so every
+    button-tap reply branch -- including the no-mutation ones that write no order_actions audit row
+    -- is visible in the admin conversation view (Option A, full conversation visibility)."""
+    await _persist_chat_message(c, to, "assistant", body)
     try:
         await send_text(c.http, cfg, to, body)
     except WhatsAppSendError:
@@ -128,6 +162,9 @@ async def safe_send_text(c: Container, cfg: WhatsAppConfig, to: str, body: str) 
 async def safe_send_buttons(
     c: Container, cfg: WhatsAppConfig, to: str, body_text: str, buttons: list[tuple[str, str]]
 ) -> None:
+    # Persist the prompt body (role='assistant') for the chat view, same rationale as
+    # safe_send_text -- the two-phase cancel "are you sure?" prompt must be visible too.
+    await _persist_chat_message(c, to, "assistant", body_text)
     try:
         await send_buttons(c.http, cfg, to, body_text, buttons)
     except WhatsAppSendError:
@@ -151,6 +188,11 @@ async def dispatch_button(c: Container, event: Event) -> None:
     if cfg is None:
         logger.warning("button dispatch: whatsapp not configured; tap ignored")
         return
+    # Record the tap itself as the customer's chat message (role='user') BEFORE parsing/handling,
+    # so EVERY tap -- including an unparseable/foreign payload or a no-mutation branch -- is visible
+    # in the admin chat view (Option A). The matching reply is persisted centrally by
+    # safe_send_text / safe_send_buttons.
+    await _persist_chat_message(c, event.wa_id, "user", _tap_title(event))
     # The customer's stored Hindi/English choice wins; else the order's locale, else the default.
     preferred = await stored_language(c.ingest, normalize_phone(event.wa_id))
     default_lang = preferred or controls.default_language

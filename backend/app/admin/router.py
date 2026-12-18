@@ -756,10 +756,6 @@ def _template_message_text(payload_json: str) -> str:
     return _template_sent_text(payload_json)
 
 
-def _button_tap_text(action: str, result: str) -> str:
-    return f"Tapped {action} → {result}"
-
-
 def _payload_template_name(payload_json: str) -> str | None:
     try:
         data = json.loads(payload_json)
@@ -1106,18 +1102,13 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
             sent_entry.update(rendered.entry_fields())
         entries.append(sent_entry)
 
-    # order_actions.actor_wa_id is written RAW (no +); query with BOTH the normalized and the
-    # digits-only candidate so button taps merge into the same thread (read-side fix for finding
-    # #1 -- the write format in core/order_actions.py is deliberately left untouched).
-    candidate_wa_ids = list({user_id, user_id.lstrip("+")})
-    for action in await c.ingest.find_order_actions_by_wa_ids(candidate_wa_ids, limit=200):
-        entries.append(
-            {
-                "type": "button_tap",
-                "timestamp": action.created_at,
-                "text": _button_tap_text(action.action, action.result),
-            }
-        )
+    # Button taps are no longer surfaced from the order_actions AUDIT rows here (Option A, full
+    # conversation visibility, 2026-12-18): dispatch_button now persists every tap as a role='user'
+    # message and every tap-reply as a role='assistant' message, so a tap appears above as an
+    # ordinary customer_message/ai_reply pair -- including the no-mutation branches that write no
+    # audit row at all. Rendering the audit rows too would double-show every successful tap, so the
+    # display is driven purely off the messages table. order_actions remains the authoritative
+    # audit/idempotency record (reconcile_cancels, size-edit claims, /activity change detection).
 
     # Guarded for the same reason as the exchanges lookup below: a failure here (e.g. the
     # inbound_images table missing before the owner runs its migration) must never sink the

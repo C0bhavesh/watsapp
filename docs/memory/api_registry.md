@@ -164,7 +164,15 @@
     first (latest message `created_at`, falling back to pre-`get_or_create`-bump `last_active_at`).
   - `GET /admin/conversations/{thread_id}` (INT path param; was `{wa_id}`) → `list[{type, timestamp,
     text}]` sorted chronologically ascending. `type ∈ {customer_message, ai_reply, template_sent,
-    button_tap}`. Resolves the normalized phone via `get_user_id(thread_id)` — **unknown id → 404**
+    button_tap}`. **⚠ 2026-12-18 (Option A, `fix/button-tap-panel-visibility`): the `button_tap`
+    type is NO LONGER emitted** — `get_conversation_thread` stopped rendering `order_actions` audit
+    rows (removed the dual-format `find_order_actions_by_wa_ids` lookup + the `_button_tap_text`
+    helper). A tap now appears as an ordinary `customer_message` (the tapped button's label, saved
+    by `dispatch_button`) + `ai_reply` (the bot's reply, saved by `safe_send_text`/`safe_send_buttons`)
+    pair, covering every branch including the no-mutation ones that never wrote an audit row.
+    `order_actions` writes are unchanged (still the audit/idempotency source); only this display
+    double-source was dropped to avoid showing a successful tap twice. See component_registry's
+    button-tap-dispatch entry. Resolves the normalized phone via `get_user_id(thread_id)` — **unknown id → 404**
     (a bad literal id genuinely does not exist; distinct from a real empty thread). Merges three
     sources per customer: AI messages (`find_messages_by_user_id(user_id)`), template sends
     (`find_outbound_by_phone(user_id)` — text `[state] template → body_params`, each value capped

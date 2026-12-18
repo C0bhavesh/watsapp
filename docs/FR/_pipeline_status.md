@@ -120,6 +120,8 @@ copied to this new read on first pass). Feature is now fully deployed and unbloc
 
 ## Deferred — logged for later
 
+- **🟡 "Why" reply returns the error message after a Cancel tap (owner observation #1, 2026-12-18)** — runs through `run_turn`, separate from the button-tap panel-visibility fix. Not investigated; needs Vercel/server logs from the error-reply timestamp, then `systematic-debugger`. See `docs/memory/observations.md` #1.
+
 - **🔴 DPDP erasure gap — `delete_by_phone` deletes ZERO `order_actions`/`pending_actions` rows (pre-existing, found 2026-08-17 during the Chat-view security review; NOT fixed in that read-only feature).** Those tables' identifier columns are written RAW (no `+`, `event.wa_id`) but `delete_by_phone` binds the `+`-prefixed E.164 phone, so a right-to-erasure silently removes nothing from them while returning `ok: true`. More urgent now that the Chats view visibly renders button-tap rows for an already-"erased" customer. Fix normalizes the WRITE side (touches `core/order_actions.py`, off-limits for the chat-view feature) OR dual-keys the delete (E.164 + digits-only). Full detail + fix options in `docs/memory/error_learnings.md` (2026-08-17 "KNOWN FOLLOW-UP" entry). Separate task, own commit.
 
 - **🟡 Fulfillment tracking-data pruning (owner-directed, 2026-08-15) — SPLIT into a safe/buildable

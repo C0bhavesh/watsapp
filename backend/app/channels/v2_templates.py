@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
 from app.core.language_pref import Lang
+from app.core.rto_reason import RtoReason
 
 V2_PREPAID = "v2_prepaid"
 V2_COD = "v2_cod"
@@ -13,6 +14,8 @@ V2_DISPATCHED = "v2_dispatched"
 V2_OUT_FOR_DELIVERY = "v2_out_for_delivery"
 V2_DELIVERED = "v2_delivered"
 V2_DELAYED = "v2_delayed"
+V2_IN_CITY = "v2_in_city"
+V2_RTO = "v2_rto"
 
 # Above this (in rupees) an order amount is treated as corrupt: format_amount raises ValueError so
 # the caller falls back to the v1 payload instead of rendering a nonsense or enormous number.
@@ -175,6 +178,26 @@ def out_for_delivery_params(
     en = _normalise({**base, "payment_line": payment_line(is_cod, amount, "en")})
     hi = _normalise({**base, "payment_line": payment_line(is_cod, amount, "hi")})
     return en, hi
+
+
+def in_city_params(
+    customer_name: str, order_name: str, city: str, expected_date: str | None
+) -> tuple[dict[str, str], dict[str, str]]:
+    base = {"customer_name": customer_name, "order_id": order_name, "city_name": city}
+    date_text = (expected_date or "").strip()
+    en = _normalise({**base, "delivery_date": date_text or "very soon"})
+    hi = _normalise({**base, "delivery_date": date_text or "जल्द ही"})
+    return en, hi
+
+
+def rto_params(
+    customer_name: str, order_name: str, reason: RtoReason
+) -> tuple[dict[str, str], dict[str, str]]:
+    base = {"customer_name": customer_name, "order_id": order_name}
+    return (
+        _normalise({**base, "rto_reason": reason.en}),
+        _normalise({**base, "rto_reason": reason.hi}),
+    )
 
 
 def awb_for(tracking_number: str | None, tracking_url: str | None) -> str | None:

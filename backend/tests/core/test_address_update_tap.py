@@ -22,6 +22,7 @@ from app.shopify.models import ShippingAddress
 from tests.core.test_button_dispatch import (  # noqa: F401  (sends is a fixture)
     GID,
     ORDER_NAME,
+    OWNER_E164,
     FakeShopify,
     Sends,
     _button,
@@ -61,7 +62,7 @@ class UpdateShopify(FakeShopify):
 async def _pending(c: object, address: ShippingAddress = NEW, *, ttl_min: int = 30) -> int:
     now = datetime.now(UTC)
     return await c.ingest.create_pending_address(  # type: ignore[attr-defined]
-        GID, "+919876543210", json.dumps(asdict(address)), now, now + timedelta(minutes=ttl_min)
+        GID, OWNER_E164, json.dumps(asdict(address)), now, now + timedelta(minutes=ttl_min)
     )
 
 
@@ -125,7 +126,10 @@ async def test_foreign_phone_gets_not_found_and_pending_untouched(
     assert shopify.update_calls == []
     assert sends.last_text == copy_for("not_found", "en")
     # The row was never consumed: it is still claimable.
-    assert await c.ingest.consume_pending_address(pending_id, GID, datetime.now(UTC)) is not None
+    assert (
+        await c.ingest.consume_pending_address(pending_id, GID, OWNER_E164, datetime.now(UTC))
+        is not None
+    )
 
 
 async def test_shopify_error_audits_hands_over_and_replies_address_failed(
@@ -143,7 +147,10 @@ async def test_shopify_error_audits_hands_over_and_replies_address_failed(
     await dispatch_button(c, _button(_payload(pending_id)))
     assert sends.last_text == copy_for("address_failed", "en")
     assert len(handovers) == 1
-    assert await c.ingest.consume_pending_address(pending_id, GID, datetime.now(UTC)) is None
+    assert (
+        await c.ingest.consume_pending_address(pending_id, GID, OWNER_E164, datetime.now(UTC))
+        is None
+    )
     rows = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_UPDATE_ACTION]
     assert len(rows) == 1 and rows[0]["result"] == "error"
 
@@ -189,9 +196,9 @@ async def test_pending_row_of_another_order_is_not_consumed(master_key: str, sen
     c = await _container(master_key, shopify)
     now = datetime.now(UTC)
     other_id = await c.ingest.create_pending_address(
-        other, "+919876543210", json.dumps(asdict(NEW)), now, now + timedelta(minutes=30)
+        other, OWNER_E164, json.dumps(asdict(NEW)), now, now + timedelta(minutes=30)
     )
     await dispatch_button(c, _button(encode_update_payload(other_id, GID)))
     assert shopify.update_calls == []
     assert sends.last_text in (copy_for("address_expired", "en"), copy_for("not_found", "en"))
-    assert await c.ingest.consume_pending_address(other_id, other, now) is not None
+    assert await c.ingest.consume_pending_address(other_id, other, OWNER_E164, now) is not None

@@ -114,8 +114,27 @@ async def test_consume_pending_address_wins_exactly_once(pool: LazyPool, tracked
         gid, "+919664290413", '{"a": 1}', NOW, NOW + timedelta(minutes=30)
     )
     results = await asyncio.gather(
-        store.consume_pending_address(pid, gid, NOW + timedelta(minutes=1)),
-        store.consume_pending_address(pid, gid, NOW + timedelta(minutes=1)),
+        store.consume_pending_address(pid, gid, "+919664290413", NOW + timedelta(minutes=1)),
+        store.consume_pending_address(pid, gid, "+919664290413", NOW + timedelta(minutes=1)),
     )
     won = [r for r in results if r is not None]
     assert len(won) == 1 and won[0].address_json == '{"a": 1}'
+
+
+async def test_pending_rows_of_every_phone_are_pruned_and_phone_bound(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
+    store = PostgresIngestStore(pool)
+    gid = await _seed(store, tracked)
+    stale = await store.create_pending_address(
+        gid, "+919000000001", "{}", NOW, NOW + timedelta(minutes=30)
+    )
+    later = NOW + timedelta(hours=2)
+    fresh = await store.create_pending_address(
+        gid, "+919664290413", "{}", later, later + timedelta(minutes=30)
+    )
+    # The other phone's expired row was pruned by this create (not only the same phone's).
+    assert await store.consume_pending_address(stale, gid, "+919000000001", NOW) is None
+    # A tap from a different phone consumes nothing; the owner still can.
+    assert await store.consume_pending_address(fresh, gid, "+919000000001", later) is None
+    assert await store.consume_pending_address(fresh, gid, "+919664290413", later) is not None

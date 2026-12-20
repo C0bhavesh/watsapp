@@ -162,7 +162,7 @@ async def commit_pending_address(
         return _too_late(order, language)
 
     when = now or datetime.now(UTC)
-    pending = await ingest.consume_pending_address(pending_id, order.gid, when)
+    pending = await ingest.consume_pending_address(pending_id, order.gid, auth.verified_phone, when)
     if pending is None:
         return AddressOutcome(copy_for("address_expired", language))
     try:

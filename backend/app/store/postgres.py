@@ -1565,6 +1565,10 @@ class PostgresIngestStore:
                 language = await conn.execute(
                     "DELETE FROM customer_language WHERE updated_at < $1", cutoff
                 )
+                # Short-lived (30 min) address read-backs: nothing may outlive the retention age.
+                await conn.execute(
+                    "DELETE FROM pending_address_changes WHERE expires_at < $1", cutoff
+                )
         return DeletionResult(
             order_mappings=0,  # kept indefinitely — never age-purged (client Q15)
             outbound_messages=0,  # kept indefinitely — never age-purged (client Q15)
@@ -2007,8 +2011,7 @@ class PostgresIngestStore:
                     order_gid,
                 )
                 await conn.execute(
-                    "DELETE FROM pending_address_changes WHERE phone_e164 = $1 AND expires_at < $2",
-                    phone_e164,
+                    "DELETE FROM pending_address_changes WHERE expires_at < $1",
                     now,
                 )
                 new_id = await conn.fetchval(
@@ -2023,16 +2026,19 @@ class PostgresIngestStore:
         return int(new_id)
 
     async def consume_pending_address(
-        self, pending_id: int, order_gid: str, now: datetime
+        self, pending_id: int, order_gid: str, phone_e164: str, now: datetime
     ) -> PendingAddress | None:
-        # One atomic UPDATE ... RETURNING: of two concurrent taps exactly one wins.
+        # One atomic UPDATE ... RETURNING: of two concurrent taps exactly one wins. The row is
+        # bound to the phone that created it: a tap from any other number consumes nothing.
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 "UPDATE pending_address_changes SET state = 'used'"
-                " WHERE id = $1 AND order_gid = $2 AND state = 'pending' AND expires_at > $3"
+                " WHERE id = $1 AND order_gid = $2 AND phone_e164 = $3"
+                " AND state = 'pending' AND expires_at > $4"
                 " RETURNING id, order_gid, phone_e164, address_json, expires_at",
                 pending_id,
                 order_gid,
+                phone_e164,
                 now,
             )
         if row is None:

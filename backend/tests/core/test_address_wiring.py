@@ -169,7 +169,7 @@ async def test_agent_question_without_facts_sends_its_text_and_stores_nothing(
     assert shopify.mutations == []
     now = datetime.now(UTC)
     for pending_id in range(1, 4):
-        assert await h.c.ingest.consume_pending_address(pending_id, GID, now) is None
+        assert await h.c.ingest.consume_pending_address(pending_id, GID, PHONE, now) is None
 
 
 async def test_address_change_resolves_orders_live_not_from_the_mirror(
@@ -206,7 +206,7 @@ async def test_typed_yes_never_mutates_and_leaves_the_pending_row_claimable(
 
     assert shopify.mutations == []
     assert h.sent == ["reply2"]
-    claimed = await h.c.ingest.consume_pending_address(pending_id, GID, datetime.now(UTC))
+    claimed = await h.c.ingest.consume_pending_address(pending_id, GID, PHONE, datetime.now(UTC))
     assert claimed is not None
 
 

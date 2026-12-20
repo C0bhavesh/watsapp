@@ -984,6 +984,10 @@ class InMemoryIngestStore:
         for phone in old_language:
             self._customer_language.pop(phone, None)
             del self._customer_language_updated_at[phone]
+        for pid in [
+            p for p, (row, _) in self._pending_addresses.items() if row.expires_at < cutoff
+        ]:
+            del self._pending_addresses[pid]
         return DeletionResult(
             order_mappings=0,
             outbound_messages=0,
@@ -1284,7 +1288,7 @@ class InMemoryIngestStore:
         for pid, (row, state) in list(self._pending_addresses.items()):
             if row.order_gid == order_gid and state == "pending":
                 self._pending_addresses[pid] = (row, "superseded")
-            if row.phone_e164 == phone_e164 and row.expires_at < now:
+            if row.expires_at < now:
                 del self._pending_addresses[pid]
         pid = self._pending_next_id
         self._pending_next_id += 1
@@ -1293,13 +1297,18 @@ class InMemoryIngestStore:
         return pid
 
     async def consume_pending_address(
-        self, pending_id: int, order_gid: str, now: datetime
+        self, pending_id: int, order_gid: str, phone_e164: str, now: datetime
     ) -> PendingAddress | None:
         entry = self._pending_addresses.get(pending_id)
         if entry is None:
             return None
         row, state = entry
-        if state != "pending" or row.order_gid != order_gid or row.expires_at <= now:
+        if (
+            state != "pending"
+            or row.order_gid != order_gid
+            or row.phone_e164 != phone_e164
+            or row.expires_at <= now
+        ):
             return None
         self._pending_addresses[pending_id] = (row, "used")
         return row

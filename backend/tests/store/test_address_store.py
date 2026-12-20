@@ -71,21 +71,21 @@ async def test_pending_address_is_consumed_exactly_once() -> None:
     pid = await store.create_pending_address(
         GID, PHONE, '{"a": 1}', NOW, NOW + timedelta(minutes=30)
     )
-    first = await store.consume_pending_address(pid, GID, NOW + timedelta(minutes=1))
+    first = await store.consume_pending_address(pid, GID, PHONE, NOW + timedelta(minutes=1))
     assert first is not None and first.address_json == '{"a": 1}' and first.phone_e164 == PHONE
-    assert await store.consume_pending_address(pid, GID, NOW + timedelta(minutes=2)) is None
+    assert await store.consume_pending_address(pid, GID, PHONE, NOW + timedelta(minutes=2)) is None
 
 
 async def test_expired_pending_address_is_refused() -> None:
     store = await _store()
     pid = await store.create_pending_address(GID, PHONE, "{}", NOW, NOW + timedelta(minutes=30))
-    assert await store.consume_pending_address(pid, GID, NOW + timedelta(minutes=31)) is None
+    assert await store.consume_pending_address(pid, GID, PHONE, NOW + timedelta(minutes=31)) is None
 
 
 async def test_pending_address_for_another_order_is_refused() -> None:
     store = await _store()
     pid = await store.create_pending_address(GID, PHONE, "{}", NOW, NOW + timedelta(minutes=30))
-    assert await store.consume_pending_address(pid, "gid://shopify/Order/2", NOW) is None
+    assert await store.consume_pending_address(pid, "gid://shopify/Order/2", PHONE, NOW) is None
 
 
 async def test_newer_pending_address_supersedes_the_older_one() -> None:
@@ -96,16 +96,35 @@ async def test_newer_pending_address_supersedes_the_older_one() -> None:
     new = await store.create_pending_address(
         GID, PHONE, '{"v": 2}', NOW, NOW + timedelta(minutes=30)
     )
-    assert await store.consume_pending_address(old, GID, NOW) is None
-    consumed = await store.consume_pending_address(new, GID, NOW)
+    assert await store.consume_pending_address(old, GID, PHONE, NOW) is None
+    consumed = await store.consume_pending_address(new, GID, PHONE, NOW)
     assert consumed is not None and consumed.address_json == '{"v": 2}'
+
+
+async def test_a_tap_from_another_phone_consumes_nothing() -> None:
+    store = await _store()
+    pid = await store.create_pending_address(GID, PHONE, "{}", NOW, NOW + timedelta(minutes=30))
+    assert await store.consume_pending_address(pid, GID, "+919000000001", NOW) is None
+    # Not burnt by the foreign tap: the owner can still claim it.
+    assert await store.consume_pending_address(pid, GID, PHONE, NOW) is not None
+
+
+async def test_purge_older_than_drops_pending_rows_expired_before_the_cutoff() -> None:
+    store = await _store()
+    old = await store.create_pending_address(GID, PHONE, "{}", NOW, NOW + timedelta(minutes=30))
+    live = await store.create_pending_address(
+        GID, PHONE, "{}", NOW + timedelta(days=400), NOW + timedelta(days=400, minutes=30)
+    )
+    await store.purge_older_than(NOW + timedelta(days=365))
+    assert old not in store._pending_addresses
+    assert live in store._pending_addresses
 
 
 async def test_erasure_removes_pending_addresses() -> None:
     store = await _store()
     pid = await store.create_pending_address(GID, PHONE, "{}", NOW, NOW + timedelta(minutes=30))
     await store.delete_by_phone(PHONE)
-    assert await store.consume_pending_address(pid, GID, NOW) is None
+    assert await store.consume_pending_address(pid, GID, PHONE, NOW) is None
 
 
 # --- additions beyond the brief: pin rules the brief's tests leave unproven ---
@@ -135,14 +154,14 @@ async def test_expired_rows_of_the_same_phone_are_deleted_on_create() -> None:
     assert stale not in store._pending_addresses
 
 
-async def test_expired_rows_of_another_phone_are_kept_on_create() -> None:
+async def test_expired_rows_of_another_phone_are_also_deleted_on_create() -> None:
     store = await _store()
     other = await store.create_pending_address(
         GID, "+919000000001", "{}", NOW, NOW + timedelta(minutes=30)
     )
     later = NOW + timedelta(hours=2)
     await store.create_pending_address(GID, PHONE, "{}", later, later + timedelta(minutes=30))
-    assert other in store._pending_addresses
+    assert other not in store._pending_addresses
 
 
 async def test_erasure_leaves_another_phones_pending_address() -> None:
@@ -151,7 +170,7 @@ async def test_erasure_leaves_another_phones_pending_address() -> None:
         GID, "+919000000001", "{}", NOW, NOW + timedelta(minutes=30)
     )
     await store.delete_by_phone(PHONE)
-    assert await store.consume_pending_address(keep, GID, NOW) is not None
+    assert await store.consume_pending_address(keep, GID, "+919000000001", NOW) is not None
 
 
 async def test_erasure_drops_due_and_finished_state_of_the_removed_mapping() -> None:
@@ -174,7 +193,7 @@ async def test_pending_address_expires_exactly_at_its_expiry_instant() -> None:
     store = await _store()
     expires = NOW + timedelta(minutes=30)
     pid = await store.create_pending_address(GID, PHONE, "{}", NOW, expires)
-    assert await store.consume_pending_address(pid, GID, expires) is None
+    assert await store.consume_pending_address(pid, GID, PHONE, expires) is None
 
 
 async def test_finished_prompt_records_no_new_due_time() -> None:

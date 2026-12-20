@@ -410,7 +410,7 @@ async def test_typed_yes_without_a_tap_never_mutates(
     await conv.run_turn(h.c, event("yes", "wamid.y2"))
 
     assert shopify.mutations == 0
-    claimed = await h.c.ingest.consume_pending_address(decoded[0], GID, datetime.now(UTC))
+    claimed = await h.c.ingest.consume_pending_address(decoded[0], GID, PHONE, datetime.now(UTC))
     assert claimed is not None
 
 
@@ -438,7 +438,7 @@ async def test_dispatched_between_readback_and_tap_is_refused_and_row_kept(
     assert shopify.update_calls == []
     assert sends.last_text == copy_for("address_too_late", "en").format(order_name=NAME)
     assert handovers == [WA_ID]
-    claimed = await h.c.ingest.consume_pending_address(decoded[0], GID, datetime.now(UTC))
+    claimed = await h.c.ingest.consume_pending_address(decoded[0], GID, PHONE, datetime.now(UTC))
     assert claimed is not None
 
 
@@ -452,7 +452,7 @@ async def test_pending_row_is_stored_for_the_offer_only(
     await _typed_change(h, monkeypatch, AddressChanges(address1="99 New Road"), "wamid.p1")
     decoded = decode_update_payload(readbacks[0][2][0][0])
     assert decoded is not None
-    pending = await h.c.ingest.consume_pending_address(decoded[0], GID, datetime.now(UTC))
+    pending = await h.c.ingest.consume_pending_address(decoded[0], GID, PHONE, datetime.now(UTC))
     assert pending is not None
     assert json.loads(pending.address_json) == asdict(replace(ADDRESS, address1="99 New Road"))
 

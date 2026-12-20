@@ -152,7 +152,7 @@ async def test_offer_stores_pending_and_builds_one_button() -> None:
     assert decoded is not None and decoded[1] == GID
     assert "tavas6220" in outcome.text and "99 New Road" in outcome.text
     assert "Surat" in outcome.text  # full merged address, not just the changed field
-    row = await ingest.consume_pending_address(decoded[0], GID, NOW)
+    row = await ingest.consume_pending_address(decoded[0], GID, PHONE, NOW)
     assert row is not None
     assert ShippingAddress(**json.loads(row.address_json)) == replace(
         ADDRESS, address1="99 New Road"
@@ -166,7 +166,7 @@ async def test_offer_with_bad_pincode_asks_and_stores_nothing() -> None:
     outcome, _, ingest = await _offer(AddressChanges(pincode="123"))
     assert outcome.text == copy_for("address_problem_pincode", "en")
     assert outcome.buttons is None
-    assert await ingest.consume_pending_address(1, GID, NOW) is None
+    assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
 
 
 async def test_offer_with_unknown_state_asks_for_the_state() -> None:
@@ -195,7 +195,7 @@ async def test_gate_runs_only_when_the_validator_is_clean(monkeypatch: pytest.Mo
     assert gated.text == copy_for("address_problem_pincode", "en")
     assert gated.buttons is None
     assert bad.buttons is None
-    assert await ingest.consume_pending_address(1, GID, NOW) is None
+    assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
 
 
 async def test_offer_dispatched_order_is_too_late_with_handoff() -> None:
@@ -229,14 +229,14 @@ async def test_offer_foreign_phone_reveals_nothing() -> None:
     assert outcome.text == copy_for("not_found", "en")
     assert outcome.handoff is False and outcome.buttons is None
     assert shopify.calls == ["get_order"]
-    assert await ingest.consume_pending_address(1, GID, NOW) is None
+    assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
 
 
 async def test_offer_identical_address_is_address_same() -> None:
     outcome, _, ingest = await _offer(AddressChanges(address1="12 Old Street"))
     assert outcome.text == copy_for("address_same", "en").format(order_name="tavas6220")
     assert outcome.buttons is None
-    assert await ingest.consume_pending_address(1, GID, NOW) is None
+    assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
 
 
 async def test_offer_shopify_read_failure_hands_off() -> None:
@@ -257,8 +257,8 @@ async def test_second_offer_supersedes_the_first() -> None:
     first_id = decode_update_payload(first.buttons[0][0])
     second_id = decode_update_payload(second.buttons[0][0])
     assert first_id is not None and second_id is not None
-    assert await ingest.consume_pending_address(first_id[0], GID, NOW) is None
-    assert await ingest.consume_pending_address(second_id[0], GID, NOW) is not None
+    assert await ingest.consume_pending_address(first_id[0], GID, PHONE, NOW) is None
+    assert await ingest.consume_pending_address(second_id[0], GID, PHONE, NOW) is not None
 
 
 async def test_offer_language_prefers_stored_choice() -> None:
@@ -333,7 +333,7 @@ async def test_commit_dispatched_refuses_with_handoff_and_leaves_pending_unconsu
     assert outcome.text == copy_for("address_too_late", "en").format(order_name="tavas6220")
     assert outcome.handoff is True
     assert shopify.updates == []
-    assert await ingest.consume_pending_address(pending_id, GID, NOW) is not None
+    assert await ingest.consume_pending_address(pending_id, GID, PHONE, NOW) is not None
 
 
 async def test_commit_cancelled_refuses_without_handoff_and_leaves_pending() -> None:
@@ -346,7 +346,7 @@ async def test_commit_cancelled_refuses_without_handoff_and_leaves_pending() -> 
     assert outcome.text == copy_for("already_cancelled", "en")
     assert outcome.handoff is False
     assert shopify.updates == []
-    assert await ingest.consume_pending_address(pending_id, GID, NOW) is not None
+    assert await ingest.consume_pending_address(pending_id, GID, PHONE, NOW) is not None
 
 
 async def test_commit_tag_failure_does_not_undo_the_update() -> None:

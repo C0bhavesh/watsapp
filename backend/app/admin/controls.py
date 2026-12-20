@@ -80,9 +80,7 @@ class AdminControls(BaseModel):
     # Backup LLM model tried after the primary fails twice (chat quality spec 2026-12-09). Must
     # share the active provider's prefix (same credentials); "" = no backup step.
     llm_backup_model: str = Field(default="", max_length=128)
-    # Proactive shipping messages (spec 2026-12-09, part 4). Off until both Meta templates are
-    # approved; N days without a courier scan before the "delayed" message.
-    proactive_shipping: Literal["off", "on"] = "off"
+    # N days without a courier scan before the "delayed" message.
     delayed_transit_days: int = Field(default=3, ge=2, le=10)
     # Automated pre-dispatch size change (spec 2026-12-10). OFF until the owner enables it after
     # the live drill; while off the exchange agent behaves exactly as before (no offer, no button,
@@ -145,7 +143,6 @@ _STR_KEYS: tuple[str, ...] = (
     "public_base_url",
     "owner_alert_number",
     "llm_backup_model",
-    "proactive_shipping",
     "size_change",
     "template_fallback_image_url",
 )

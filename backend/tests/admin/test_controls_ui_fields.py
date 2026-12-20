@@ -8,7 +8,6 @@ import pytest
 STATIC = Path(__file__).parents[2] / "app" / "admin" / "static"
 FIELDS = [
     ("c-backup-model", "llm_backup_model"),
-    ("c-proactive", "proactive_shipping"),
     ("c-delayed-days", "delayed_transit_days"),
     ("c-size-change", "size_change"),
     ("c-template-fallback-image", "template_fallback_image_url"),

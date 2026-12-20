@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 _FIELDS = ("address1", "address2", "city", "state", "pincode", "phone")
 _MAX_LENGTH = 120
 _MAX_LENGTH_BY_FIELD = {"pincode": 12, "phone": 20}
+# Zero-width (non-)joiner: format characters Indic scripts need; every other control / format
+# character (bidi overrides, zero-width space, BOM, NUL) is refused.
+_JOINERS = frozenset("\u200c\u200d")
 
 _SYSTEM_TEMPLATE = """{personality}
 
@@ -36,12 +39,15 @@ address or phone, so never guess or repeat one -- only extract what the customer
 
 {order_context}
 
-- If the customer wants to change or correct a delivery address but has not yet stated the
-  details, ask for whatever is missing in one short sentence.
-- Once the message states address details, extract ONLY the fields the customer actually stated
-  into "address_change": {{"order_gid": "<exact gid from the list>", "address1": str or null,
-  "address2": str or null, "city": str or null, "state": str or null, "pincode": str or null,
-  "phone": str or null}}. Use null for every field they did not state.
+- As soon as the customer wants to change or correct a delivery address, set "address_change"
+  to {{"order_gid": "<exact gid from the list>", "address1": str or null, "address2": str or
+  null, "city": str or null, "state": str or null, "pincode": str or null, "phone": str or
+  null}}, even when they have not stated any details yet (then every field is null). Fill ONLY
+  the fields the customer actually stated; use null for every field they did not state.
+- Include every field the customer stated for THIS change across the recent conversation (the
+  earlier messages above too), not only the latest message.
+- Write "state" in English (for example Gujarat), even if the customer wrote it in another
+  script or language.
 - Never say the address "has been changed" or "updated": the system will show the new address
   and ask the customer to confirm with a button.
 - If there is more than one order and the customer did not say which, ask which order and do not
@@ -55,11 +61,11 @@ Respond with STRICT JSON only, no other text:
 
 
 def _status(order: Order) -> str:
-    if order.cancelled_at is not None:
+    if order.is_cancelled():
         return "cancelled"
-    if (order.fulfillment_status or "").upper() in {"", "UNFULFILLED"}:
-        return "not yet shipped"
-    return "already shipped"
+    if order.is_dispatched():
+        return "already shipped"
+    return "not yet shipped"
 
 
 def _order_context(orders: list[AuthorizedOrder]) -> str:
@@ -80,7 +86,7 @@ def _clean_field(name: str, value: object) -> str | None | bool:
         return None
     if len(collapsed) > _MAX_LENGTH_BY_FIELD.get(name, _MAX_LENGTH):
         return False
-    if any(unicodedata.category(ch).startswith("C") for ch in collapsed):
+    if any(unicodedata.category(ch).startswith("C") and ch not in _JOINERS for ch in collapsed):
         return False
     return collapsed
 
@@ -109,10 +115,9 @@ def _validated_address_change(
             logger.warning("address_change rejected: unsafe value in field %s", name)
             return None
         cleaned[name] = value if isinstance(value, str) else None
+    # A gid-only object (no field stated yet) is valid: core/address_flow.py runs the cancelled /
+    # dispatched checks and otherwise asks the customer for the address.
     changes = AddressChanges(**cleaned)
-    if changes.is_empty():
-        logger.warning("address_change rejected: no field survived")
-        return None
     return AddressChangeFacts(order_gid=order_gid, changes=changes)
 
 
@@ -145,4 +150,8 @@ async def run(context: AgentContext) -> AgentReply:
     if reply_text == fallback:
         return AgentReply(text=reply_text, handoff=handoff)
     facts = _validated_address_change(data, context.orders)
+    if facts is None and data is not None and data.get("address_change") is not None:
+        # The model claimed a change but it failed validation: never pass its own wording on
+        # (it may say "updated"); ask for the address again with fixed copy.
+        reply_text = copy_for("address_send_new", context.language)
     return AgentReply(text=reply_text, handoff=handoff, address_change=facts)

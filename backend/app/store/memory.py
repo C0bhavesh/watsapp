@@ -1272,7 +1272,9 @@ class InMemoryIngestStore:
             for gid, when in self._address_due.items()
             if when <= now and gid not in self._address_finished and gid in self.mappings
         )
-        return [DueAddressPrompt(gid, self.mappings[gid].phone_e164) for _, gid in due[:limit]]
+        return [
+            DueAddressPrompt(gid, self.mappings[gid].phone_e164, when) for when, gid in due[:limit]
+        ]
 
     async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None:
         self._address_finished.add(order_gid)

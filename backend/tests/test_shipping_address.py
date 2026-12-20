@@ -13,7 +13,15 @@ def _node(shipping: dict | None) -> dict:
 
 
 def test_order_fields_select_the_address_parts_orderupdate_needs() -> None:
-    for field in ("firstName", "lastName", "provinceCode", "countryCodeV2", "zip", "address1"):
+    for field in (
+        "firstName",
+        "lastName",
+        "company",
+        "provinceCode",
+        "countryCodeV2",
+        "zip",
+        "address1",
+    ):
         assert field in ORDER_FIELDS
 
 
@@ -78,3 +86,9 @@ def test_is_dispatched_only_for_fulfilled_states() -> None:
     assert _order("FULFILLED").is_dispatched()
     assert _order("PARTIALLY_FULFILLED").is_dispatched()
     assert replace(_order("IN_PROGRESS")).is_dispatched()
+
+
+def test_company_is_read_so_orderupdate_does_not_blank_it() -> None:
+    order = _order_from_node(_node({"address1": "1 Road", "company": "Acme Traders"}))
+    assert order.shipping_address is not None
+    assert order.shipping_address.company == "Acme Traders"

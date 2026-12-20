@@ -193,3 +193,46 @@ async def test_an_enqueue_failure_leaves_the_prompt_due(
     monkeypatch.setattr(c.ingest, "enqueue_outbound", boom)
     assert (await run_address_prompts(c, NOW))["retry"] == 1
     assert len(await c.ingest.find_due_address_prompts(NOW)) == 1
+
+
+async def _seed_second(c: Container, gid: str, phone: str) -> None:
+    await c.ingest.ingest_order_created(
+        "w2",
+        "orders/create",
+        MappingUpsert(gid, "tavas2", 2, phone, "Asha", None, "en", None, False),
+        None,
+    )
+    await c.ingest.set_address_due(gid, NOW + timedelta(seconds=1))
+
+
+class _PoisonedFirst(FakeShopify):
+    def __init__(self, order: Order, bad_gid: str, error: Exception) -> None:
+        super().__init__(order)
+        self.bad_gid, self.error = bad_gid, error
+
+    async def get_order(self, gid: str) -> Order | None:
+        if gid == self.bad_gid:
+            raise self.error
+        return replace(self.order, gid=gid)  # type: ignore[arg-type]
+
+
+async def test_one_poisoned_row_does_not_block_the_next_row() -> None:
+    c = await _seed()
+    gid2 = "gid://shopify/Order/2"
+    await _seed_second(c, gid2, "+919876543210")
+    c.shopify = _PoisonedFirst(_order(), GID, ValueError("bad row"))  # type: ignore[assignment]
+    result = await run_address_prompts(c, NOW + timedelta(minutes=1))
+    assert result == {"due": 2, "queued": 1, "skipped": 0, "retry": 1}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"address_prompt:{gid2}") is not None
+    assert await c.ingest.find_outbound_by_dedupe_key(f"address_prompt:{GID}") is None
+    # Still due for the next tick (not lost, not finished).
+    due = await c.ingest.find_due_address_prompts(NOW + timedelta(minutes=2))
+    assert [d.order_gid for d in due] == [GID]
+
+
+async def test_a_poisoned_row_is_abandoned_after_the_give_up_window() -> None:
+    c = await _seed()
+    c.shopify = FakeShopify(None, ValueError("bad row"))  # type: ignore[assignment]
+    late = NOW + timedelta(hours=25)
+    assert await run_address_prompts(c, late) == {"due": 1, "queued": 0, "skipped": 1, "retry": 0}
+    assert await c.ingest.find_due_address_prompts(late) == []

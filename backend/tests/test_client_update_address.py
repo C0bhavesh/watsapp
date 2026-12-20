@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -45,6 +46,7 @@ async def test_update_shipping_address_sends_the_full_address(settings, master_k
             "firstName": "Suman",
             "lastName": "Shah",
             "phone": "+919664290413",
+            "company": None,
         },
     }
     assert "orderUpdate" in captured["query"]
@@ -61,3 +63,16 @@ async def test_update_shipping_address_user_errors_raise(settings, master_key) -
     await seed(config)
     with pytest.raises(ShopifyGraphQLError):
         await client.update_shipping_address(AUTH, ADDRESS)
+
+
+async def test_update_shipping_address_writes_the_company_back(settings, master_key) -> None:
+    captured: dict = {}
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"orderUpdate": {"userErrors": []}}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    await client.update_shipping_address(AUTH, replace(ADDRESS, company="Acme Traders"))
+    assert captured["variables"]["input"]["shippingAddress"]["company"] == "Acme Traders"

@@ -119,3 +119,13 @@ def test_changes_is_empty() -> None:
 @pytest.mark.parametrize("phone", ["919664290413", "09664290413"])
 def test_phone_variants_that_normalise_to_a_valid_mobile_are_accepted(phone: str) -> None:
     assert validate_address(merge_address(CURRENT, AddressChanges(phone=phone))) == ()
+
+
+@pytest.mark.parametrize(
+    ("state", "code"),
+    [("गुजरात", "GJ"), ("महाराष्ट्र", "MH"), ("ગુજરાત", "GJ"), ("ઉત્તર પ્રદેશ", "UP")],
+)
+def test_devanagari_and_gujarati_state_names_map_to_a_province_code(state: str, code: str) -> None:
+    merged = merge_address(CURRENT, AddressChanges(state=state))
+    assert merged.province_code == code
+    assert "state" not in validate_address(merged)

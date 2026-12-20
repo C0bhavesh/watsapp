@@ -639,6 +639,18 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         ),
         "gu": "માફ કરશો, અમે સરનામું આપોઆપ અપડેટ કરી શક્યા નથી. અમારી ટીમ ટૂંક સમયમાં તમને મદદ કરશે.",
     },
+    "address_send_new": {
+        "en": (
+            "Please send the new delivery address in one message: house number and street, "
+            "city, state and pincode."
+        ),
+        "hi": ("कृपया नया डिलीवरी पता एक ही मैसेज में भेजें: मकान नंबर और सड़क, शहर, राज्य और पिनकोड।"),
+        "hinglish": (
+            "Kripya naya delivery address ek hi message mein bhejein: house number aur street, "
+            "city, state aur pincode."
+        ),
+        "gu": ("કૃપા કરીને નવું ડિલિવરી સરનામું એક જ મેસેજમાં મોકલો: મકાન નંબર અને શેરી, શહેર, રાજ્ય અને પિનકોડ."),
+    },
     "address_problem_address1": {
         "en": "Please send the full street address, with the house number and street name.",
         "hi": "कृपया पूरा पता भेजें, मकान नंबर और सड़क के नाम के साथ।",
@@ -653,9 +665,9 @@ _COPY: Final[dict[str, dict[str, str]]] = {
     },
     "address_problem_state": {
         "en": "Please tell us the state for the delivery address (for example, Gujarat).",
-        "hi": "कृपया डिलीवरी पते का राज्य बताएँ (जैसे गुजरात)।",
+        "hi": "कृपया डिलीवरी पते का राज्य बताएँ (जैसे Gujarat)।",
         "hinglish": "Kripya delivery address ka state batayein (jaise Gujarat).",
-        "gu": "કૃપા કરીને ડિલિવરી સરનામાનું રાજ્ય જણાવો (જેમ કે ગુજરાત).",
+        "gu": "કૃપા કરીને ડિલિવરી સરનામાનું રાજ્ય જણાવો (જેમ કે Gujarat).",
     },
     "address_problem_pincode": {
         "en": "The pincode looks incomplete. Please send a valid 6-digit pincode.",

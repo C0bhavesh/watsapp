@@ -69,8 +69,8 @@ ORDER_FIELDS = (
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
     "totalPriceSet { shopMoney { amount currencyCode } } "
-    "shippingAddress { firstName lastName phone address1 address2 city province provinceCode "
-    "zip country countryCodeV2 } "
+    "shippingAddress { firstName lastName company phone address1 address2 city province "
+    "provinceCode zip country countryCodeV2 } "
     "billingAddress { phone } "
     "customer { id firstName lastName email updatedAt } "
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
@@ -261,6 +261,7 @@ def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
         zip=raw.get("zip"),
         country_code=raw.get("countryCodeV2"),
         phone=raw.get("phone"),
+        company=raw.get("company"),
     )
 
 
@@ -677,6 +678,7 @@ class ShopifyClient:
                         "firstName": address.first_name,
                         "lastName": address.last_name,
                         "phone": address.phone,
+                        "company": address.company,
                     },
                 }
             },

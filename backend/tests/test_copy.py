@@ -244,6 +244,7 @@ ADDRESS_KEYS = (
     "address_update_title",
     "address_expired",
     "address_failed",
+    "address_send_new",
     *(f"address_problem_{p}" for p in ("address1", "city", "state", "pincode", "phone")),
 )
 
@@ -275,3 +276,10 @@ def test_address_problem_copy_exists_for_every_problem() -> None:
     for problem in ("address1", "city", "state", "pincode", "phone"):
         for language in ("en", "hi", "hinglish", "gu"):
             assert copy_for(f"address_problem_{problem}", language)
+
+
+def test_state_problem_example_is_in_latin_script_for_every_language() -> None:
+    # INDIA_STATE_CODES is keyed on English names: a Devanagari example taught customers a state
+    # the validator then rejected.
+    for language in ("en", "hi", "hinglish", "gu"):
+        assert "Gujarat" in copy_for("address_problem_state", language)

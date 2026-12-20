@@ -59,7 +59,7 @@ async def test_blank_field_is_dropped_but_others_survive() -> None:
 async def test_unknown_order_gid_gives_no_facts() -> None:
     reply, _ = await _run(_payload({**_change(city="Surat"), "order_gid": "gid://o/999"}))
     assert reply.address_change is None
-    assert reply.text == "Please confirm below."
+    assert reply.text == copy_for("address_send_new", "en")
 
 
 @pytest.mark.parametrize(
@@ -77,11 +77,6 @@ async def test_unknown_order_gid_gives_no_facts() -> None:
 )
 async def test_unsafe_values_reject_the_whole_object(fields: dict[str, object]) -> None:
     reply, _ = await _run(_payload(_change(**fields)))
-    assert reply.address_change is None
-
-
-async def test_all_null_fields_give_no_facts() -> None:
-    reply, _ = await _run(_payload(_change()))
     assert reply.address_change is None
 
 
@@ -140,3 +135,78 @@ async def test_prompt_lists_order_name_and_gid_but_no_address_or_phone() -> None
     assert "already shipped" in prompt
     for private in ("Secret Lane", "Flat 9", "Vadodara", "390001", "8888877777"):
         assert private not in prompt
+
+
+async def test_zero_width_joiners_are_allowed_but_bidi_overrides_are_not() -> None:
+    # U+200C / U+200D are legitimate in Indic scripts (conjuncts); every other Cf is refused.
+    ok, _ = await _run(_payload(_change(city="\u0915\u094d\u200d\u0937 Nagar\u200c")))
+    assert ok.address_change is not None
+    for bad in ("\u202a", "\u202e", "\u2066", "\u2069", "\u200b", "\ufeff"):
+        reply, _ = await _run(_payload(_change(city=f"Sur{bad}at")))
+        assert reply.address_change is None, hex(ord(bad))
+
+
+async def test_gid_only_object_is_kept_as_facts_with_no_changes() -> None:
+    reply, _ = await _run(_payload(_change()))
+    assert reply.address_change == AddressChangeFacts(GID, AddressChanges())
+
+
+async def test_gid_only_object_with_unknown_gid_is_still_rejected() -> None:
+    reply, _ = await _run(_payload({**_change(), "order_gid": "gid://o/999"}))
+    assert reply.address_change is None
+
+
+@pytest.mark.parametrize("bad", ["Surat", 5, ["x"], True])
+async def test_rejected_object_replaces_the_model_text_with_the_fixed_resend_reply(
+    bad: object,
+) -> None:
+    reply, _ = await _run(_payload(bad, reply="Sure, I have updated it for you!"))
+    assert reply.address_change is None
+    assert reply.text == copy_for("address_send_new", "en")
+
+
+async def test_unsafe_value_replaces_the_model_text_with_the_fixed_resend_reply() -> None:
+    reply, _ = await _run(_payload(_change(city="Surat\u202e"), reply="Done, address changed!"))
+    assert reply.address_change is None
+    assert reply.text == copy_for("address_send_new", "en")
+
+
+async def test_null_address_change_keeps_the_model_text() -> None:
+    reply, _ = await _run(_payload(None, reply="Which order is it?"))
+    assert reply.text == "Which order is it?"
+
+
+async def test_prompt_demands_english_state_and_every_field_of_this_change() -> None:
+    _, provider = await _run(_payload(None))
+    assert provider.captured_messages is not None
+    prompt = provider.captured_messages[0].content
+    assert "in English" in prompt
+    assert "recent conversation" in prompt and "not only the latest message" in prompt
+
+
+async def test_two_turn_conversation_reaches_the_model_and_merged_facts_survive() -> None:
+    from app.providers.base import Message
+
+    provider = _CapturingProvider(_payload(_change(address1="12 MG Road", pincode="395007")))
+    context = _context(provider, "pincode 395007", [_authorized()])
+    context = replace(
+        context,
+        history=[
+            Message(role="user", content="change address to 12 MG Road"),
+            Message(role="assistant", content="Please send the pincode too."),
+        ],
+    )
+    reply = await run(context)
+    assert provider.captured_messages is not None
+    sent = [m.content for m in provider.captured_messages]
+    assert "change address to 12 MG Road" in sent and sent[-1] == "pincode 395007"
+    assert reply.address_change == AddressChangeFacts(
+        GID, AddressChanges(address1="12 MG Road", pincode="395007")
+    )
+
+
+async def test_status_uses_is_dispatched_semantics() -> None:
+    for status, label in (("PARTIAL", "already shipped"), ("UNFULFILLED", "not yet shipped")):
+        _, provider = await _run(_payload(None), [_authorized(fulfillment_status=status)])
+        assert provider.captured_messages is not None
+        assert label in provider.captured_messages[0].content

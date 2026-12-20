@@ -189,7 +189,13 @@ async def test_a_failing_sweep_never_stops_the_drain(monkeypatch: pytest.MonkeyP
     (push,) = await c.ingest.claim_queued_outbound()
     await c.ingest.mark_outbound_sent(push.id, "wamid.push")
     await c.ingest.set_address_due(GID, datetime.now(UTC) - timedelta(minutes=1))
-    c.shopify = FakeShopify(raises=RuntimeError("boom"))  # type: ignore[assignment]
+    # Per-row failures are now contained inside the sweep itself; a sweep that fails as a whole
+    # (here: the due-row read) must still never stop the drain.
+
+    async def boom(now: datetime, limit: int = 25) -> list[object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(c.ingest, "find_due_address_prompts", boom)
     # A separate ready row proves the drain still sends after the sweep blew up.
     await c.ingest.enqueue_outbound(
         OutboundDraft(

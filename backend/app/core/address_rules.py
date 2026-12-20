@@ -66,6 +66,32 @@ INDIA_STATE_CODES: Final[dict[str, str]] = {
     "uttar pradesh": "UP",
     "uttarakhand": "UK",
     "west bengal": "WB",
+    # Devanagari and Gujarati spellings of the commonly ordered-from states (the agent is told
+    # to write the state in English; these catch the cases where the model copies the script).
+    "गुजरात": "GJ",
+    "महाराष्ट्र": "MH",
+    "दिल्ली": "DL",
+    "राजस्थान": "RJ",
+    "कर्नाटक": "KA",
+    "तमिलनाडु": "TN",
+    "उत्तर प्रदेश": "UP",
+    "मध्य प्रदेश": "MP",
+    "पश्चिम बंगाल": "WB",
+    "पंजाब": "PB",
+    "हरियाणा": "HR",
+    "केरल": "KL",
+    "ગુજરાત": "GJ",
+    "મહારાષ્ટ્ર": "MH",
+    "દિલ્હી": "DL",
+    "રાજસ્થાન": "RJ",
+    "કર્ણાટક": "KA",
+    "તમિલનાડુ": "TN",
+    "ઉત્તર પ્રદેશ": "UP",
+    "મધ્ય પ્રદેશ": "MP",
+    "પશ્ચિમ બંગાળ": "WB",
+    "પંજાબ": "PB",
+    "હરિયાણા": "HR",
+    "કેરળ": "KL",
 }
 
 

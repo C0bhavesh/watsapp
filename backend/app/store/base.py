@@ -155,6 +155,7 @@ class MappingView:
 class DueAddressPrompt:
     order_gid: str
     phone_e164: str | None
+    due_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -474,8 +475,8 @@ class IngestStore(Protocol):
     ) -> int: ...
 
     # Atomically flips a still-'pending', unexpired row for this order to 'used' and returns it;
-    # every other case (used, superseded, expired, wrong order or phone, unknown id) returns None, so of
-    # two concurrent button taps exactly one wins.
+    # every other case (used, superseded, expired, wrong order or phone, unknown id) returns None,
+    # so of two concurrent button taps exactly one wins.
     async def consume_pending_address(
         self, pending_id: int, order_gid: str, phone_e164: str, now: datetime
     ) -> PendingAddress | None: ...

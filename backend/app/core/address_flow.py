@@ -4,7 +4,9 @@ The LLM never reaches here: the exchange-style agent reports FACTS (AddressChang
 module re-fetches the order LIVE, ownership-checks it (``resolve_by_gid``), decides everything
 deterministically and either asks for the missing part or builds the read-back with one button.
 Nothing is mutated here; the only mutation is ``commit_pending_address`` on the deterministic
-"Yes, update address" tap. Pure of adapters: only Protocols and value types are imported.
+"Yes, update address" tap. Core imports no concrete adapter (no store.memory/postgres, no
+Shopify client): the Shopify and ingest objects arrive as Protocols; only value types and the
+pure rule modules are imported.
 """
 
 import json
@@ -99,6 +101,8 @@ async def evaluate_address_change(
     try:
         auth = await resolve_by_gid(shopify, wa_id, facts.order_gid)
     except ShopifyError as exc:
+        # Defensive: resolve_by_gid currently folds a read failure into None (-> not_found below),
+        # so this is unreachable today; it keeps the offer safe if that ever starts raising.
         logger.warning("address-change order read failed type=%s", type(exc).__name__)
         return AddressOutcome(copy_for("address_failed", language), handoff=True)
     if auth is None:
@@ -116,6 +120,10 @@ async def evaluate_address_change(
     if current is None:
         return AddressOutcome(copy_for("address_failed", language), handoff=True)
 
+    if facts.changes.is_empty():
+        # Nothing stated yet (the agent reports the order alone): the cancelled / dispatched
+        # checks above already ran, so just ask for the new address with fixed copy.
+        return AddressOutcome(copy_for("address_send_new", language))
     merged = merge_address(current, facts.changes, auth.verified_phone)
     problems = await _problems(order, merged)
     if problems:

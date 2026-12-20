@@ -178,6 +178,7 @@ class ShippingAddress:
     zip: str | None
     country_code: str | None
     phone: str | None
+    company: str | None = None
 
 
 @dataclass(frozen=True)

@@ -399,3 +399,23 @@ async def test_commit_gate_problem_blocks_the_update(monkeypatch: pytest.MonkeyP
     outcome = await _commit(shopify, ingest, pending_id)
     assert outcome.text == copy_for("address_problem_pincode", "en")
     assert shopify.updates == []
+
+
+async def test_offer_with_no_stated_fields_asks_for_the_address() -> None:
+    outcome, _, ingest = await _offer(AddressChanges())
+    assert outcome.text == copy_for("address_send_new", "en")
+    assert outcome.buttons is None and outcome.handoff is False
+    assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
+
+
+async def test_offer_with_no_fields_on_a_dispatched_order_refuses_and_hands_off() -> None:
+    outcome, _, _ = await _offer(AddressChanges(), order=_order(fulfillment_status="FULFILLED"))
+    assert outcome.text == copy_for("address_too_late", "en").format(order_name="tavas6220")
+    assert outcome.handoff is True
+
+
+async def test_offer_with_no_fields_on_a_cancelled_order_says_cancelled() -> None:
+    outcome, _, _ = await _offer(
+        AddressChanges(), order=_order(cancelled_at="2026-12-19T00:00:00Z")
+    )
+    assert outcome.text == copy_for("already_cancelled", "en")

@@ -1967,7 +1967,7 @@ class PostgresIngestStore:
     ) -> list[DueAddressPrompt]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT order_gid, phone_e164 FROM order_mappings"
+                "SELECT order_gid, phone_e164, address_due_at FROM order_mappings"
                 " WHERE address_due_at IS NOT NULL AND address_due_at <= $1"
                 " AND address_sent_at IS NULL AND address_skip_reason IS NULL"
                 " ORDER BY address_due_at LIMIT $2",
@@ -1976,7 +1976,9 @@ class PostgresIngestStore:
             )
         return [
             DueAddressPrompt(
-                str(r["order_gid"]), None if r["phone_e164"] is None else str(r["phone_e164"])
+                str(r["order_gid"]),
+                None if r["phone_e164"] is None else str(r["phone_e164"]),
+                r["address_due_at"],
             )
             for r in rows
         ]

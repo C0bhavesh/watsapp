@@ -423,11 +423,15 @@ async def v2_fulfillment_payload(
     awb: str | None = None,
     header_image: bool = False,
     image_url: str | None = None,
+    lang: Lang | None = None,
 ) -> dict[str, object]:
     """Build a v2 fulfillment-lifecycle payload in the customer's stored language. ``awb`` becomes
     the URL-button suffix; ``header_image`` marks image-header templates (product image, else the
-    configured fallback)."""
-    lang = await _customer_language_or_en(c, phone_e164)
+    configured fallback). Pass ``lang`` to use an already-resolved language (the admin manual-resend
+    path reads it ONCE so the language that received the admin's edit is exactly the one sent),
+    otherwise it is resolved from the customer's stored preference here."""
+    if lang is None:
+        lang = await _customer_language_or_en(c, phone_e164)
     fallback = await _fallback_image_url(c) if header_image else None
     if header_image and image_url is None and fallback is None:
         logger.warning("v2 fulfillment template has no product image and no fallback image")

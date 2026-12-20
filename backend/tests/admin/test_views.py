@@ -2013,7 +2013,41 @@ def _seed_order_for_thread(
     fulfilled: bool = False,
     payment_gateway_names: list[str] | None = None,
     shipment_status: str | None = None,
+    mapping_status: str = "pending",
+    tracking_number: str | None = "AWB50001",
 ) -> int:
+    gateways = (
+        payment_gateway_names if payment_gateway_names is not None else ["Cash on Delivery (COD)"]
+    )
+    is_cod = any("cash on delivery" in g.lower() for g in gateways)
+    # An order_mappings row (status pending by default) is needed for v2_cod's awaits-answer gate
+    # (the Confirm-button template is only offered/sent while the order still awaits an answer).
+    order_number = int(order_gid.rsplit("/", 1)[-1])
+    asyncio.run(
+        get_container().ingest.ingest_order_created(
+            f"wh-seed-{order_gid}",
+            "orders/create",
+            MappingUpsert(
+                order_gid=order_gid,
+                order_name=order_name,
+                order_number_int=order_number,
+                phone_e164=phone,
+                customer_name="Test",
+                email=None,
+                language="en",
+                financial_status_at_create="pending",
+                is_cod=is_cod,
+            ),
+            OutboundDraft(
+                dedupe_key=f"order_created:{order_gid}",
+                kind="order_confirmation",
+                phone_e164=phone,
+                payload_json="{}",
+            ),
+        )
+    )
+    if mapping_status != "pending":
+        asyncio.run(get_container().ingest.set_mapping_status(order_gid, mapping_status))
     # NOTE: find_mirrored_orders_by_phone (used by both new endpoints) reads from the order
     # MIRROR (ingest.upsert_order_mirror), not from order_mappings -- ingest_order_created alone
     # (the pattern used by _ingest_one/_seed_outbound_at above) would leave the mirror empty and
@@ -2051,8 +2085,12 @@ def _seed_order_for_thread(
                     gid=ff_gid,
                     status="success",
                     tracking_company="Delhivery",
-                    tracking_number="AWB50001",
-                    tracking_url="https://track.example/AWB50001",
+                    tracking_number=tracking_number,
+                    tracking_url=(
+                        f"https://track.example/{tracking_number}"
+                        if tracking_number is not None
+                        else None
+                    ),
                 ),
             )
         )
@@ -2400,6 +2438,7 @@ def test_send_template_edit_applies_only_to_sent_language_not_hindi(
     keeps the order's own Hindi defaults, so a later Hindi language-switch resend never carries the
     admin's English free text."""
     from app.admin.controls import AdminControls, save_controls
+    from app.admin.template_catalog import build_template_params
     from app.channels.whatsapp_sender import SendResult
 
     login(client)
@@ -2432,10 +2471,64 @@ def test_send_template_edit_applies_only_to_sent_language_not_hindi(
     # The sent (English) body carries the edit.
     assert fake.calls[0]["language"] == "en"
     assert fake.calls[0]["body_params"]["customer_name"] == "Edited Name"
-    # The stored Hindi copy does NOT carry the English edit -- it keeps the order's own default.
+    # The stored Hindi copy equals the order's DERIVED Hindi default (NOT the English edit).
+    order = asyncio.run(get_container().ingest.get_mirrored_order("gid://shopify/Order/50001"))
+    assert order is not None
+    _, derived_hi = build_template_params("v2_cod", order)
     payload = json.loads(drafts[0].payload_json)
     assert payload["body_params"]["customer_name"] == "Edited Name"
+    assert payload["body_params_hi"]["customer_name"] == derived_hi["customer_name"]
     assert payload["body_params_hi"]["customer_name"] != "Edited Name"
+
+
+def test_send_template_hindi_customer_edit_lands_in_hi_only(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Hindi customer's edit lands in the Hindi body (the sent language). build_payload stores
+    only the sent-language body_params (+ body_params_hi), so the edit is confined to Hindi and the
+    product fields keep their order-derived Hindi defaults."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.admin.template_catalog import build_template_params
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    phone = "+919876500071"
+    order_gid = "gid://shopify/Order/50071"
+    thread_id = _seed_order_for_thread(order_name="tavas5071", phone=phone, order_gid=order_gid)
+    asyncio.run(get_container().ingest.set_customer_language(phone, "hi"))
+
+    drafts: list[object] = []
+    real_enqueue = get_container().ingest.enqueue_outbound
+
+    async def _capture(draft):
+        drafts.append(draft)
+        return await real_enqueue(draft)
+
+    monkeypatch.setattr(get_container().ingest, "enqueue_outbound", _capture)
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.HIEDIT", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5071",
+            "template": "v2_cod",
+            "values": {"customer_name": "संपादित नाम"},
+        },
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["language"] == "hi"
+    assert fake.calls[0]["body_params"]["customer_name"] == "संपादित नाम"
+    # A non-edited product field keeps the order's own derived Hindi default (only the edited
+    # customer_name changed).
+    order = asyncio.run(get_container().ingest.get_mirrored_order(order_gid))
+    assert order is not None
+    _, derived_hi = build_template_params("v2_cod", order)
+    payload = json.loads(drafts[0].payload_json)
+    assert payload["body_params_hi"]["customer_name"] == "संपादित नाम"
+    assert payload["body_params_hi"]["product_name"] == derived_hi["product_name"]
 
 
 def test_send_template_hindi_customer_sends_hindi(
@@ -2705,10 +2798,10 @@ def test_send_template_does_not_touch_order_mappings_status(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A resend uses the "admin_resend:" dedupe family (NOT the order-confirmation family), so a
-    successful send must never advance order_mappings.status."""
+    successful send must never advance order_mappings.status. The seed helper creates the mapping
+    (status pending), which also satisfies v2_cod's awaits-answer gate."""
     from app.admin.controls import AdminControls, save_controls
     from app.channels.whatsapp_sender import SendResult
-    from app.store.base import MappingUpsert
 
     login(client)
     _seed_whatsapp_config()
@@ -2718,28 +2811,6 @@ def test_send_template_does_not_touch_order_mappings_status(
         order_name="tavas5060",
         phone="+919876500062",
         order_gid=order_gid,
-    )
-    mapping = MappingUpsert(
-        order_gid=order_gid,
-        order_name="tavas5060",
-        order_number_int=5060,
-        phone_e164="+919876500062",
-        customer_name="Test",
-        email=None,
-        language="en",
-        financial_status_at_create="pending",
-        is_cod=True,
-    )
-    outbound = OutboundDraft(
-        dedupe_key=f"order_created:{order_gid}",
-        kind="order_confirmation",
-        phone_e164="+919876500062",
-        payload_json="{}",
-    )
-    asyncio.run(
-        get_container().ingest.ingest_order_created(
-            f"wh-{order_gid}", "orders/create", mapping, outbound
-        )
     )
 
     fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.TPL8", error=None))
@@ -2804,6 +2875,303 @@ def test_queued_admin_resend_row_drains_via_backstop_job(
     assert len(fake.calls) == 1
     assert fake.calls[0]["template"] == "v2_dispatched"
     assert fake.calls[0]["url_button_suffix"] == "AWB50001"
+
+def test_list_templates_money_fields_are_read_only(client: TestClient) -> None:
+    """The money fields are server-pinned: order_amount (v2_cod) and payment_line
+    (v2_out_for_delivery) must render read_only in the dialog so the admin cannot edit them."""
+    login(client)
+    thread_id = _seed_order_for_thread(phone="+919876500080", fulfilled=True)
+    resp = client.get(f"/admin/conversations/{thread_id}/templates")
+    assert resp.status_code == 200
+    templates = resp.json()["orders"][0]["templates"]
+    cod = next(t for t in templates if t["key"] == "v2_cod")
+    amount = next(f for f in cod["fields"] if f["key"] == "order_amount")
+    assert amount["read_only"] is True
+    ofd = next(t for t in templates if t["key"] == "v2_out_for_delivery")
+    payment = next(f for f in ofd["fields"] if f["key"] == "payment_line")
+    assert payment["read_only"] is True
+
+
+def test_send_template_ignores_money_field_edit_server_pinned(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """order_amount is read-only/server-pinned: an admin edit to it is dropped, and the sent body
+    carries the order's own derived amount, never the submitted override."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.admin.template_catalog import build_template_params
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    order_gid = "gid://shopify/Order/50081"
+    thread_id = _seed_order_for_thread(
+        order_name="tavas5081", phone="+919876500081", order_gid=order_gid
+    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.MONEY", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5081",
+            "template": "v2_cod",
+            "values": {"order_amount": "₹1"},
+        },
+    )
+    assert resp.status_code == 200
+    order = asyncio.run(get_container().ingest.get_mirrored_order(order_gid))
+    assert order is not None
+    params_en, _ = build_template_params("v2_cod", order)
+    body_params = fake.calls[0]["body_params"]
+    assert isinstance(body_params, dict)
+    assert body_params["order_amount"] == params_en["order_amount"]  # server value
+    assert body_params["order_amount"] != "₹1"
+
+
+def test_list_templates_confirmed_order_does_not_offer_v2_cod(client: TestClient) -> None:
+    """v2_cod carries the live Confirm button, so it is offered only while the order still awaits
+    an answer. A confirmed order (status != pending/template_sent) must not be offered v2_cod."""
+    login(client)
+    thread_id = _seed_order_for_thread(
+        phone="+919876500082",
+        mapping_status="confirmed",
+    )
+    resp = client.get(f"/admin/conversations/{thread_id}/templates")
+    assert resp.status_code == 200
+    assert "v2_cod" not in _template_keys(resp)
+
+
+def test_send_template_v2_cod_rejected_for_confirmed_order(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A direct POST of v2_cod for an already-confirmed order is rejected (400) and never sends -- a
+    stale Confirm button must never go out."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(
+        order_name="tavas5083",
+        phone="+919876500083",
+        mapping_status="confirmed",
+    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.CNF", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5083", "template": "v2_cod", "values": {}},
+    )
+    assert resp.status_code == 400
+    assert len(fake.calls) == 0
+
+
+def test_list_templates_v2_cod_omitted_when_awaits_answer_check_fails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The awaits-answer gate fails CLOSED: if the lookup raises, v2_cod is simply not offered (a
+    stale Confirm button is worse than one missing template)."""
+    login(client)
+    thread_id = _seed_order_for_thread(phone="+919876500084")
+
+    async def _boom(c, phone, order_gid):
+        raise RuntimeError("mappings read down")
+
+    monkeypatch.setattr("app.admin.router._order_awaits_answer", _boom)
+    resp = client.get(f"/admin/conversations/{thread_id}/templates")
+    assert resp.status_code == 200
+    assert "v2_cod" not in _template_keys(resp)
+
+
+def test_send_template_reads_customer_language_exactly_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send path reads the customer's language ONCE and threads it into the payload builder, so
+    the language that received the admin's edit is exactly the one sent (no second lookup that could
+    flip the language between edit-overlay and send)."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(order_name="tavas5085", phone="+919876500085")
+
+    calls = {"n": 0}
+
+    async def _flipping(c, phone):
+        # First read -> hi; any later read would flip to en, exposing a double-lookup bug.
+        calls["n"] += 1
+        return "hi" if calls["n"] == 1 else "en"
+
+    monkeypatch.setattr("app.admin.router._customer_language_or_en", _flipping)
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.ONCE", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5085", "template": "v2_cod", "values": {}},
+    )
+    assert resp.status_code == 200
+    assert calls["n"] == 1  # read exactly once
+    assert fake.calls[0]["language"] == "hi"  # the first (and only) read's value
+
+
+def test_send_template_strips_control_and_format_chars_from_edit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A spoofing/garbling vector: NUL (Cc) plus bidi/zero-width format chars (RLM, LRM, RLO, ZWSP)
+    are stripped from an edited value before it goes to Meta (Meta also rejects control chars)."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(order_name="tavas5086", phone="+919876500086")
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.CTRL", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    # NUL, RLM (U+200F), LRM (U+200E), RLO (U+202E), ZWSP (U+200B) interleaved with clean letters.
+    dirty = "A\x00B\u200fC\u200eD\u202eE\u200bF"
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5086", "template": "v2_cod", "values": {"customer_name": dirty}},
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["body_params"]["customer_name"] == "ABCDEF"
+
+
+def test_send_template_rejects_oversized_edit_value(client: TestClient) -> None:
+    """Each editable value is capped near Meta's ~1024-char parameter limit; an oversized value is a
+    clean 422 at the schema boundary, never an unbounded string riding into the send pipeline."""
+    login(client)
+    _seed_whatsapp_config()
+    thread_id = _seed_order_for_thread(order_name="tavas5087", phone="+919876500087")
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5087",
+            "template": "v2_cod",
+            "values": {"customer_name": "x" * 1025},
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_send_template_out_for_delivery_header_image_is_server_built(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v2_out_for_delivery is an image-header template: its header image is server-built (the
+    configured fallback when no product image resolves), never taken from the request body."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    asyncio.run(
+        get_container().config.set_plain(
+            "template_fallback_image_url", "https://cdn.example/ofd.png"
+        )
+    )
+    thread_id = _seed_order_for_thread(
+        order_name="tavas5088", phone="+919876500088", fulfilled=True
+    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.OFD", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5088",
+            "template": "v2_out_for_delivery",
+            "values": {"image_url": "https://evil.example/x.png"},
+        },
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["header_image_url"] == "https://cdn.example/ofd.png"
+
+
+def test_send_template_delivered_header_image_is_server_built(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v2_delivered is an image-header template too: the same server-built fallback rule applies."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    asyncio.run(
+        get_container().config.set_plain(
+            "template_fallback_image_url", "https://cdn.example/delivered.png"
+        )
+    )
+    thread_id = _seed_order_for_thread(
+        order_name="tavas5089", phone="+919876500089", fulfilled=True
+    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.DLV", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5089",
+            "template": "v2_delivered",
+            "values": {"image_url": "https://evil.example/x.png"},
+        },
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["header_image_url"] == "https://cdn.example/delivered.png"
+
+
+def test_list_templates_fulfilled_without_awb_omits_url_button_templates(
+    client: TestClient,
+) -> None:
+    """A fulfilled parcel with no usable AWB cannot carry a tracking URL button, so the four
+    URL-button templates are not offered -- but v2_delivered (no URL button) still is."""
+    login(client)
+    thread_id = _seed_order_for_thread(
+        phone="+919876500090", fulfilled=True, tracking_number=None
+    )
+    resp = client.get(f"/admin/conversations/{thread_id}/templates")
+    assert resp.status_code == 200
+    keys = _template_keys(resp)
+    assert "v2_dispatched" not in keys
+    assert "v2_out_for_delivery" not in keys
+    assert "v2_delayed" not in keys
+    assert "v2_in_city" not in keys
+    assert "v2_delivered" in keys  # delivered needs no AWB
+
+
+def test_send_template_url_button_rejected_when_fulfillment_has_no_awb(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A direct POST of a URL-button template for a no-AWB fulfilled order is rejected (400): the
+    template does not apply (choose_fulfillment finds no AWB-bearing parcel), and nothing sends."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(
+        order_name="tavas5091",
+        phone="+919876500091",
+        fulfilled=True,
+        tracking_number=None,
+    )
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.NOAWB", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5091", "template": "v2_dispatched", "values": {}},
+    )
+    assert resp.status_code == 400
+    assert len(fake.calls) == 0
+
 
 # --- Cheap thread-activity poll endpoint (2026-08-29 egress work) ---
 

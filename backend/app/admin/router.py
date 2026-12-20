@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ from app.admin.template_cache import (
 from app.admin.template_catalog import (
     V2_TEMPLATE_CATALOG,
     build_template_params,
-    first_fulfillment_awb,
+    choose_fulfillment,
 )
 from app.admin.template_render import render_template_message
 from app.channels.shopify_webhook import (
@@ -36,6 +37,7 @@ from app.channels.shopify_webhook import (
     order_created_image,
     v2_fulfillment_payload,
 )
+from app.channels.v2_templates import V2_COD, awb_for
 from app.channels.whatsapp_config import (
     WHATSAPP_PLAIN_FIELDS,
     WHATSAPP_SECRET_FIELDS,
@@ -49,7 +51,12 @@ from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
 from app.core.phone import E164_FIELD_PATTERN, normalize_phone
 from app.deps import Container, build_provider, get_container
-from app.jobs.outbox_drain import OUTCOME_SENT, OUTCOME_SUPPRESSED, send_inline_outbound
+from app.jobs.outbox_drain import (
+    OUTCOME_SENT,
+    OUTCOME_SUPPRESSED,
+    _order_awaits_answer,
+    send_inline_outbound,
+)
 from app.knowledge.loader import KINDS, SEEDS_DIR, KnowledgeLoader
 from app.providers.base import ProviderErrorKind
 from app.providers.registry import get_provider, list_providers
@@ -1469,8 +1476,32 @@ async def send_manual_reply(
     return {"ok": True, "wamid": result.wamid}
 
 
+# Admin-edited text is placed in a WhatsApp template body param: Meta rejects a param carrying a
+# control/format character (NUL, bidi overrides, zero-width), and such characters are also a
+# spoofing/log-injection vector. Strip them, collapse whitespace (so a pasted multi-line value never
+# reaches the param with raw newlines/tabs), and leave the blank->placeholder step to build_payload.
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
+
+
+def _sanitize_edit(value: str) -> str:
+    collapsed = " ".join(value.split())
+    return "".join(ch for ch in collapsed if unicodedata.category(ch) not in _CONTROL_CATEGORIES)
+
+
+async def _cod_still_offerable(c: Container, phone_e164: str, order_gid: str) -> bool:
+    """True only while the order is still awaiting an answer (pending/template_sent) -- the same
+    gate the Hindi-replay path uses for v2_cod. Fails CLOSED: a lookup error means do NOT offer the
+    Confirm-button template (a stale Confirm button must never go out), degrading safely."""
+    try:
+        return await _order_awaits_answer(c, phone_e164, order_gid)
+    except Exception as exc:
+        logger.warning("admin v2_cod awaits-answer check failed: type=%s", type(exc).__name__)
+        return False
+
+
 @admin_router.get("/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)])
-async def list_templates(thread_id: int) -> dict[str, object]:
+@limiter.limit("60/minute")
+async def list_templates(request: Request, thread_id: int) -> dict[str, object]:
     """List every order for this thread's customer with each applicable v2 template's editable
     fields pre-filled from that order, in the customer's saved language -- purely a read, no send.
 
@@ -1498,6 +1529,10 @@ async def list_templates(thread_id: int) -> dict[str, object]:
         templates: list[dict[str, object]] = []
         for key, tmpl in V2_TEMPLATE_CATALOG.items():
             if not tmpl.applies(order):
+                continue
+            # v2_cod additionally requires the order to still be awaiting an answer (its Confirm
+            # button is meaningless once confirmed/cancelled) -- an async check on top of applies.
+            if key == V2_COD and not await _cod_still_offerable(c, user_id, order.gid):
                 continue
             try:
                 params_en, params_hi = tmpl.build_params(order)
@@ -1584,8 +1619,14 @@ async def send_admin_template(
     if not tmpl.applies(order):
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=400, detail="template does not apply to this order")
+    # v2_cod also requires the order to still be awaiting an answer (the GET list applies the same
+    # async gate); a stale Confirm button must never be sent, and a lookup failure fails CLOSED.
+    if body.template == V2_COD and not await _cod_still_offerable(c, user_id, order.gid):
+        _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
+        raise HTTPException(status_code=400, detail="template does not apply to this order")
 
-    # The customer's SAVED language drives the send (owner decision 2026-12-20).
+    # Read the language ONCE and thread it into the payload builder, so the language that received
+    # the admin's edit (below) is EXACTLY the one sent (no second lookup that could flip).
     lang = await _customer_language_or_en(c, user_id)
     try:
         params_en, params_hi = build_template_params(body.template, order)
@@ -1598,23 +1639,29 @@ async def send_admin_template(
     # Overlay the admin's edits onto ONLY the language actually being sent; the OTHER language keeps
     # the order's own derived defaults. An edited text applies to one language -- we never invent a
     # translation -- so a later Hindi lang-switch resend (which replays body_params_hi) carries the
-    # order's valid Hindi defaults, never the admin's English free text. order_id is read-only, so a
-    # `values["order_id"]` is ignored; any `values` key that is not one of this template's fields is
-    # dropped. order identity is then force-pinned in BOTH languages so the visible order text can
-    # never desync from the server-built Confirm button / URL.
+    # order's valid Hindi defaults, never the admin's English free text. read_only fields (order_id
+    # and the money fields order_amount/payment_line) are NEVER overlaid -- the server pins them
+    # from the order -- and any `values` key not in this template's fields is dropped. Each edit is
+    # stripped of control/format chars + whitespace-collapsed before it goes in (Meta rejects a
+    # param with a control char; it is also a spoofing vector). order identity is then force-pinned
+    # in BOTH languages so the visible order text can never desync from the server-built button/URL.
     target = params_hi if lang == "hi" else params_en
     editable = {f.key for f in tmpl.fields if not f.read_only}
     for key, value in body.values.items():
         if key in editable:
-            target[key] = value
+            target[key] = _sanitize_edit(value)
     params_en["order_id"] = order.name
     params_hi["order_id"] = order.name
 
-    # build_payload (inside v2_fulfillment_payload) runs every param through _safe: whitespace
-    # (incl. newlines/tabs) is collapsed and a blank becomes EMPTY_PARAM_PLACEHOLDER, so an edited
-    # value can never reach Meta as "" or carry formatting. Image/URL-suffix are server-built here;
+    # build_payload (inside v2_fulfillment_payload) runs every param through _safe: a blank becomes
+    # EMPTY_PARAM_PLACEHOLDER, so an edited value can never reach Meta as "". Image/URL-suffix are
+    # server-built here (the AWB comes from the SAME fulfillment choose_fulfillment picked for the
+    # body params, so a split-shipment order never mixes one parcel's text with another's tracking);
     # the Confirm button payload (v2_cod only) is the order's own gid.
-    awb = first_fulfillment_awb(order) if tmpl.has_url_button else None
+    awb: str | None = None
+    if tmpl.has_url_button:
+        chosen = choose_fulfillment(body.template, order)
+        awb = awb_for(chosen.tracking_number, chosen.tracking_url) if chosen else None
     image_url = await order_created_image(c, order.gid) if tmpl.has_image_header else None
     payload = await v2_fulfillment_payload(
         c,
@@ -1624,6 +1671,7 @@ async def send_admin_template(
         awb=awb,
         header_image=tmpl.has_image_header,
         image_url=image_url,
+        lang=lang,
     )
     if tmpl.has_confirm_button:
         payload["buttons"] = [f"order:confirm:{order.gid}"]

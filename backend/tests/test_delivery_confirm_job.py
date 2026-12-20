@@ -7,16 +7,19 @@ leaky Shopify heuristic only when ad2ship can't be read. Only a confirmed genuin
 """
 
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from app.admin.controls import AdminControls, save_controls
 from app.channels.whatsapp_sender import SendResult
+from app.core.transit_delay import ist_today
 from app.deps import get_container, reset_container
 from app.jobs.delivery_confirm import run_delivery_confirm
 from app.shopify.ad2ship import Ad2shipTracking
 from app.shopify.models import Fulfillment, FulfillmentEvent, Order
+from tests.tracking_helpers import tracking
 
 PHONE = "+919664290413"
 CRON = "topsecret-delivery-1"  # >= 16 chars
@@ -203,6 +206,39 @@ async def test_ad2ship_rto_records_rto_and_never_sends(
     assert result["sent"] == 0
     assert await _outbound_rows(DEDUPE) == []
     assert (await _stored_fulfillment()).shipment_status == "rto"
+
+
+async def test_rto_found_by_ad2ship_also_messages_the_customer_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange exactly like test_ad2ship_rto_records_rto_and_never_sends, but with a FRESH scan date
+    # so apply_tracking_status crosses the freshness gate and queues the RTO message once. A no-op
+    # spy stands in for the inline send so nothing hits the wire; the enqueued row is what we check.
+    c = get_container()
+    _install_sender(monkeypatch)
+    sends: list[float] = []
+
+    async def _spy(container: object, outbound_id: int | None, timeout: float = 3.0) -> None:
+        sends.append(timeout)
+
+    monkeypatch.setattr("app.channels.shopify_webhook.send_inline_outbound", _spy)
+    _install_ad2ship(
+        monkeypatch,
+        tracking("rto_delivered", scan_on=ist_today(datetime.now(UTC)), remark="Customer refused"),
+    )
+    await _seed()
+
+    result = await run_delivery_confirm(c)
+
+    assert result["rto"] == 1
+    key = f"fulfillment_rto:{FUL_GID}"
+    payload = json.loads(c.ingest.outbound[key].payload_json)  # type: ignore[attr-defined]
+    assert payload["template"] == "v2_rto"
+    # The genuine-delivery message is NEVER queued for an RTO.
+    assert not any(k.startswith("fulfillment_delivered:") for k in c.ingest.outbound)  # type: ignore[attr-defined]
+    # A second sweep re-dedupes on the same key -> still exactly one RTO message.
+    await run_delivery_confirm(c)
+    assert len([k for k in c.ingest.outbound if k == key]) == 1  # type: ignore[attr-defined]
 
 
 async def test_stored_rto_short_circuits_before_send(

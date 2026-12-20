@@ -601,7 +601,10 @@ class PostgresIngestStore:
             )
             fulfillment_rows = await conn.fetch(
                 f"SELECT order_gid, {_FULFILLMENT_COLUMNS} FROM fulfillments "
-                "WHERE order_gid = ANY($1)",
+                # Deterministic per-order ordering (created_at ASC, gid ASC) so fulfillments[-1]
+                # is the NEWEST parcel on every backend -- the admin template picker's
+                # choose_fulfillment relies on it. Matches _fetch_mirror_fulfillments' own ORDER BY.
+                "WHERE order_gid = ANY($1) ORDER BY created_at NULLS LAST, gid",
                 gids,
             )
         items_by_gid: dict[str, list[LineItem]] = {}
@@ -1312,6 +1315,11 @@ class PostgresIngestStore:
                 "SELECT dedupe_key, kind, phone_e164, payload_json FROM outbound_messages"
                 " WHERE phone_e164 = $1 AND state = 'sent'"
                 " AND (payload_json::jsonb ->> 'template') LIKE 'v2\\_%'"
+                # Exclude admin manual resends from the Hindi lang-switch replay: an admin row's
+                # dedupe key carries the ORDER gid (not a fulfillment gid), so replaying it would
+                # break the drain's fulfillment-gid stale check, and an admin message is a one-off
+                # we never auto-translate. The replay falls back to the last AUTOMATIC v2 message.
+                " AND kind <> 'admin_template_resend'"
                 " AND created_at >= $2"
                 " ORDER BY created_at DESC, id DESC LIMIT 1",
                 phone_e164,

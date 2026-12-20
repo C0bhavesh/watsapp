@@ -52,6 +52,55 @@ async def test_find_last_v2_outbound_picks_newest_sent_v2() -> None:
 
 
 @pytest.mark.asyncio
+async def test_find_last_v2_outbound_excludes_admin_template_resend() -> None:
+    # An admin manual resend (kind admin_template_resend) must NOT be picked up by the Hindi
+    # lang-switch replay: its dedupe key carries the ORDER gid, not a fulfillment gid, so replaying
+    # it would break the drain's fulfillment-gid stale check; an admin message is a one-off too.
+    store = InMemoryIngestStore()
+    auto_id = await store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key="fulfillment_shipped:gid://shopify/Fulfillment/2",
+            kind="fulfillment_shipped",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_dispatched", "language": "en"}),
+        )
+    )
+    assert auto_id is not None
+    await store.mark_outbound_sent(auto_id, "wamid.auto")
+    # A LATER admin resend of a v2 template (would win on recency if not excluded).
+    admin_id = await store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key="admin_resend:gid://shopify/Order/9:v2_dispatched:uuid",
+            kind="admin_template_resend",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_dispatched", "language": "en"}),
+        )
+    )
+    assert admin_id is not None
+    await store.mark_outbound_sent(admin_id, "wamid.admin")
+
+    last = await store.find_last_v2_outbound(PHONE)
+    assert last is not None
+    assert last.kind == "fulfillment_shipped"  # the automatic row, NOT the admin resend
+
+
+@pytest.mark.asyncio
+async def test_find_last_v2_outbound_none_when_only_admin_resend() -> None:
+    store = InMemoryIngestStore()
+    row_id = await store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key="admin_resend:gid://shopify/Order/9:v2_cod:uuid",
+            kind="admin_template_resend",
+            phone_e164=PHONE,
+            payload_json=json.dumps({"template": "v2_cod", "language": "en"}),
+        )
+    )
+    assert row_id is not None
+    await store.mark_outbound_sent(row_id, "wamid.admin")
+    assert await store.find_last_v2_outbound(PHONE) is None
+
+
+@pytest.mark.asyncio
 async def test_find_last_v2_outbound_ignores_unsent_rows() -> None:
     store = InMemoryIngestStore()
     await store.enqueue_outbound(
@@ -145,6 +194,7 @@ async def test_pg_find_last_v2_outbound_bounds_created_at_by_the_lookback() -> N
 
     (sql, args) = conn.calls[0]
     assert "AND created_at >= $2" in sql
+    assert "kind <> 'admin_template_resend'" in sql  # admin resends excluded from the Hindi replay
     assert args[0] == PHONE
     cutoff = args[1]
     assert isinstance(cutoff, datetime)

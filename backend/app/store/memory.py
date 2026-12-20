@@ -446,7 +446,12 @@ class InMemoryIngestStore:
         stored = self.fulfillments.get(order.gid)
         if not stored:
             return order
-        return replace(order, fulfillments=tuple(stored.values()))
+        # Match Postgres' ORDER BY created_at NULLS LAST, gid so fulfillments[-1] is the NEWEST
+        # parcel on both backends (the admin picker's choose_fulfillment relies on this order).
+        ordered = sorted(
+            stored.values(), key=lambda f: (f.created_at is None, f.created_at or "", f.gid)
+        )
+        return replace(order, fulfillments=tuple(ordered))
 
     async def customer_exists(self, gid: str) -> bool:
         return gid in self.customers
@@ -844,6 +849,11 @@ class InMemoryIngestStore:
         for key, draft in self.outbound.items():
             meta = self._outbound_meta[key]
             if draft.phone_e164 != phone_e164 or meta.state != "sent" or meta.created_at < since:
+                continue
+            # Mirror Postgres: admin manual resends are excluded from the Hindi lang-switch replay
+            # (their dedupe key carries the ORDER gid, not a fulfillment gid -- see the Postgres
+            # find_last_v2_outbound comment).
+            if draft.kind == "admin_template_resend":
                 continue
             try:
                 template = json.loads(draft.payload_json).get("template")

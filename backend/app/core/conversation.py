@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.admin.controls import AdminControls, load_controls
 from app.agents import (
+    address,
     customer_support,
     exchange,
     order_tracking,
@@ -48,6 +49,7 @@ from app.core.ack_detector import (
     classify_lone_emoji,
     is_pure_acknowledgement,
 )
+from app.core.address_flow import evaluate_address_change
 from app.core.cancel_offer import is_cancel_request, offer_cancel
 from app.core.cancel_source import cancel_notes_for
 from app.core.case_alerts import fallback_alert_text, intake_alert_text, open_alert_text
@@ -209,6 +211,8 @@ async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> Age
         return await recommendations.run(context, c.shopify)
     if intent == "exchange":
         return await exchange.run(context, c.exchanges)
+    if intent == "address_change":
+        return await address.run(context)
     return await customer_support.run(context)
 
 
@@ -1556,7 +1560,7 @@ async def _agent_reply(
     order_number_format_hint: str | None = None
     exchange_requests: list[ExchangeRequest] = []
     cancel_notes: str | None = None
-    if intent in ("order_tracking", "exchange"):
+    if intent in ("order_tracking", "exchange", "address_change"):
         # order_tracking Q&A reads from our database first (near-real-time via the
         # orders/create, orders/updated, customers/update webhooks), falling back to live
         # Shopify on a miss or database error. This does NOT apply to the Confirm/Cancel
@@ -1571,8 +1575,13 @@ async def _agent_reply(
         # order "hasn't been delivered yet". So exchange always resolves via c.shopify
         # directly, accepting the extra live-Shopify latency on this rarer intent in exchange
         # for eligibility correctness.
+        #
+        # address_change likewise resolves live: the mirror's Order carries no shipping address,
+        # so the address agent could not tell which orders are still editable from it.
         order_source: OrderSource = (
-            c.shopify if intent == "exchange" else MirrorOrderSource(c.ingest, c.shopify)
+            c.shopify
+            if intent in ("exchange", "address_change")
+            else MirrorOrderSource(c.ingest, c.shopify)
         )
         async with timed("resolve_orders"):
             orders = await resolve_by_phone(order_source, c.ingest, event.wa_id)
@@ -1678,6 +1687,27 @@ async def _agent_reply(
             )
         else:
             agent_reply = replace(agent_reply, size_change=None)
+    if agent_reply.address_change is not None:
+        # The address agent only reports facts; the deterministic step re-fetches the order LIVE,
+        # re-checks ownership, merges, validates and builds the read-back with one button. It
+        # never mutates (the only mutation is the later "Yes, update address" tap).
+        async with timed("address_change_offer"):
+            address_outcome = await evaluate_address_change(
+                c.shopify,
+                c.ingest,
+                event.wa_id,
+                agent_reply.address_change,
+                language,
+                preferred=preferred,
+            )
+        agent_reply = replace(
+            agent_reply,
+            text=address_outcome.text,
+            handoff=address_outcome.handoff,
+            buttons=address_outcome.buttons,
+            address_change=None,
+            handoff_pre_ack=address_outcome.text if address_outcome.handoff else None,
+        )
     # Single sanitize choke point for every LLM specialist reply: strip any leaked
     # chain-of-thought <think> block FIRST (NVIDIA NIM safety net), then convert markdown to
     # WhatsApp-plain text. Deterministic replies (no think markers) pass strip_reasoning through

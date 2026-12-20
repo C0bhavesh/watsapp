@@ -83,7 +83,7 @@ FULFILLMENT_TEMPLATE_LANGUAGE = "en"
 # rows ended inline_timeout at the 1.6 s httpx cut-off). 2.5 s leaves ~2.5 s of Shopify's 5 s ack
 # for the ~10 DB round trips and any cold start. A timeout is requeued once (outbox_drain).
 _FULFILLMENT_INLINE_SEND_TIMEOUT_SECONDS = 2.5
-# Budget for sends made by cron sweeps (delivery_confirm, proactive_shipping): no Shopify ack to
+# Budget for sends made by cron sweeps (delivery_confirm, tracking_sweep): no Shopify ack to
 # protect, only the function's 300 s limit across a batch.
 SWEEP_SEND_TIMEOUT_SECONDS = 4.0
 
@@ -190,9 +190,9 @@ async def _notify_fulfillment_events(
     raw_payload since fulfillment_from_webhook_payload's Fulfillment model intentionally does not
     carry this field, see fulfillment_from_webhook_payload's own docstring).
 
-    Out-for-delivery = the raw payload's shipment_status is exactly "out_for_delivery"; it queues
-    the order_out_for_delivery template (dedupe key per fulfillment) ONLY when the proactive switch
-    is on and the order is not cancelled, and is QUEUED not sent inline (the drain's stale guard
+    Out-for-delivery = the raw payload's shipment_status is exactly "out_for_delivery"; it records
+    the status on the ladder immediately and queues the order_out_for_delivery template (dedupe key
+    per fulfillment) unless the order is cancelled; QUEUED not sent inline (the drain's stale guard
     re-checks the order), keeping this webhook's single inline send for the shipped notification.
     """
     is_shipped = bool(fulfillment.tracking_company) and bool(
@@ -202,6 +202,8 @@ async def _notify_fulfillment_events(
     is_out_for_delivery = raw_payload.get("shipment_status") == "out_for_delivery"
     if not is_shipped and not is_delivered and not is_out_for_delivery:
         return
+    if is_out_for_delivery:
+        await _record_live_status(c, fulfillment.gid, "out_for_delivery")
     try:
         order = await c.ingest.get_mirrored_order(order_gid)
         # Route to the phone that actually held the WhatsApp conversation: the order's mapping
@@ -262,7 +264,7 @@ async def _notify_fulfillment_events(
                 else None
             ),
         )
-    if is_out_for_delivery and not order.is_cancelled() and await _proactive_enabled(c):
+    if is_out_for_delivery and not order.is_cancelled():
         # One per fulfillment (dedupe key). Queued, not sent inline: the shipped send is this
         # webhook's single inline send budget; the drain re-checks the order (stale guard).
         await _enqueue_and_send_fulfillment_notification(
@@ -317,14 +319,13 @@ def _log_notify_failure(order_gid: str, exc: BaseException) -> None:
     )
 
 
-async def _proactive_enabled(c: Container) -> bool:
-    """The owner's proactive-shipping switch, read raw so channels/ stays admin-free. A read
-    failure means off: it must never block or fail the ack."""
+async def _record_live_status(c: Container, fulfillment_gid: str, status: str) -> None:
+    """Instant status write from a live Shopify event (the hourly sweep is the backstop). Never
+    raises past the ack; no checked_at, because that column means "ad2ship last polled"."""
     try:
-        return (await c.config.get_plain("proactive_shipping")) == "on"
+        await c.ingest.set_fulfillment_shipment_status(fulfillment_gid, status)
     except Exception as exc:
-        logger.warning("proactive switch read failed: type=%s", type(exc).__name__)
-        return False
+        logger.warning("live status write failed: type=%s", type(exc).__name__)
 
 
 # A v2 payload that cannot be built (a corrupt amount, bad order facts) must never cost the customer

@@ -1465,12 +1465,11 @@ async def _ofd_event(order_gid: str, fulfillment_gid: str, webhook_id: str) -> N
     await post(fbody, headers(fbody, topic="fulfillments/update", webhook_id=webhook_id))
 
 
-async def test_out_for_delivery_is_queued_not_sent_inline_when_enabled() -> None:
+async def test_out_for_delivery_is_queued_not_sent_inline() -> None:
     order_gid, fgid = "gid://shopify/Order/600", "gid://shopify/Fulfillment/600"
     body = json.dumps(payload(order_gid)).encode()
     await post(body, headers(body, webhook_id="wh-o-600"))
     store = get_container().ingest
-    await get_container().config.set_plain("proactive_shipping", "on")
     await _ofd_event(order_gid, fgid, "wh-f-600a")
     await _ofd_event(order_gid, fgid, "wh-f-600b")  # replay: still one row
     key = f"fulfillment_out_for_delivery:{fgid}"
@@ -1483,27 +1482,27 @@ async def test_out_for_delivery_is_queued_not_sent_inline_when_enabled() -> None
     assert store._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
 
 
-async def test_out_for_delivery_is_not_queued_while_the_switch_is_off() -> None:
-    order_gid, fgid = "gid://shopify/Order/601", "gid://shopify/Fulfillment/601"
+async def test_out_for_delivery_event_records_the_status_instantly() -> None:
+    order_gid, fgid = "gid://shopify/Order/610", "gid://shopify/Fulfillment/610"
     body = json.dumps(payload(order_gid)).encode()
-    await post(body, headers(body, webhook_id="wh-o-601"))
-    await _ofd_event(order_gid, fgid, "wh-f-601")
-    assert f"fulfillment_out_for_delivery:{fgid}" not in get_container().ingest.outbound  # type: ignore[attr-defined]
+    await post(body, headers(body, webhook_id="wh-o-610"))
+    await _ofd_event(order_gid, fgid, "wh-f-610")
+    state = await get_container().ingest.get_fulfillment_notify_state(fgid)
+    assert state is not None and state.shipment_status == "out_for_delivery"
 
 
-async def test_out_for_delivery_is_never_queued_for_a_cancelled_order() -> None:
-    from dataclasses import replace
-
-    order_gid, fgid = "gid://shopify/Order/602", "gid://shopify/Fulfillment/602"
+async def test_out_for_delivery_status_is_recorded_even_for_a_cancelled_order() -> None:
+    order_gid, fgid = "gid://shopify/Order/611", "gid://shopify/Fulfillment/611"
     body = json.dumps(payload(order_gid)).encode()
-    await post(body, headers(body, webhook_id="wh-o-602"))
+    await post(body, headers(body, webhook_id="wh-o-611"))
     store = get_container().ingest
     store.orders[order_gid] = replace(  # type: ignore[attr-defined]
         store.orders[order_gid],
         cancelled_at="2026-12-09T00:00:00Z",  # type: ignore[attr-defined]
     )
-    await get_container().config.set_plain("proactive_shipping", "on")
-    await _ofd_event(order_gid, fgid, "wh-f-602")
+    await _ofd_event(order_gid, fgid, "wh-f-611")
+    state = await store.get_fulfillment_notify_state(fgid)
+    assert state is not None and state.shipment_status == "out_for_delivery"
     assert f"fulfillment_out_for_delivery:{fgid}" not in store.outbound  # type: ignore[attr-defined]
 
 
@@ -1653,7 +1652,6 @@ async def test_v2_shipped_without_awb_falls_back_to_v1_template() -> None:
 
 async def test_v2_out_for_delivery_cod_uses_fallback_image_and_awb() -> None:
     c = get_container()
-    await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     _, fgid = await _seed_order_and_fulfill(703, shipment_status="out_for_delivery")
     key = f"fulfillment_out_for_delivery:{fgid}"
@@ -1673,7 +1671,6 @@ async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = get_container()
-    await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
 
     async def fake_image(product_gid: str, variant_gid: str | None = None) -> str:
@@ -1696,7 +1693,6 @@ async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(
 
 async def test_v2_out_for_delivery_non_https_stored_image_uses_fallback() -> None:
     c = get_container()
-    await c.config.set_plain("proactive_shipping", "on")
     await c.config.set_plain("template_fallback_image_url", "https://cdn.example.com/fb.jpg")
     order_gid, fgid = "gid://shopify/Order/706", "gid://shopify/Fulfillment/706"
     body = json.dumps(payload(order_gid)).encode()
@@ -1753,8 +1749,6 @@ async def test_v2_order_with_an_absurd_amount_falls_back_to_the_v1_payload(
 
 
 async def test_v2_out_for_delivery_with_an_absurd_amount_falls_back_to_v1() -> None:
-    c = get_container()
-    await c.config.set_plain("proactive_shipping", "on")
     order_gid, fgid = "gid://shopify/Order/720", "gid://shopify/Fulfillment/720"
     body_dict = payload(order_gid)
     body_dict["total_price"] = "99999999999"

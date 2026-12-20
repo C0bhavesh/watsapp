@@ -1,4 +1,8 @@
-from app.admin.template_catalog import V2_TEMPLATE_CATALOG, build_template_params
+from app.admin.template_catalog import (
+    V2_TEMPLATE_CATALOG,
+    build_template_params,
+    choose_fulfillment,
+)
 from app.channels.v2_templates import (
     V2_COD,
     V2_DELAYED,
@@ -103,13 +107,27 @@ def test_url_button_flags_match_the_automatic_sends() -> None:
         assert tmpl.has_url_button is (key in with_url)
 
 
-def test_order_id_field_is_read_only_everywhere() -> None:
+# The server-pinned (read-only) body params: order identity + the money fields. Every OTHER field
+# is admin-editable text.
+_SERVER_PINNED = {"order_id", "order_amount", "payment_line"}
+
+
+def test_only_identity_and_money_fields_are_read_only() -> None:
     for tmpl in V2_TEMPLATE_CATALOG.values():
         order_id = next(f for f in tmpl.fields if f.key == "order_id")
         assert order_id.read_only is True
         for field in tmpl.fields:
-            if field.key != "order_id":
-                assert field.read_only is False
+            assert field.read_only is (field.key in _SERVER_PINNED)
+
+
+def test_money_fields_are_read_only() -> None:
+    cod = next(f for f in V2_TEMPLATE_CATALOG[V2_COD].fields if f.key == "order_amount")
+    prepaid = next(f for f in V2_TEMPLATE_CATALOG[V2_PREPAID].fields if f.key == "order_amount")
+    ofd_fields = V2_TEMPLATE_CATALOG[V2_OUT_FOR_DELIVERY].fields
+    ofd = next(f for f in ofd_fields if f.key == "payment_line")
+    assert cod.read_only is True
+    assert prepaid.read_only is True
+    assert ofd.read_only is True
 
 
 def test_fields_match_the_builder_param_names() -> None:
@@ -245,3 +263,67 @@ def test_applies_cancelled_order_offers_no_fulfillment_templates() -> None:
         V2_RTO,
     ):
         assert V2_TEMPLATE_CATALOG[key].applies(cancelled) is False
+
+
+# --- Item 4: do not offer templates the automatic stale rules would never send ---
+
+
+def test_url_button_templates_not_offered_for_a_terminal_parcel() -> None:
+    for status in ("delivered", "rto", "failure", "cancelled", "undelivered"):
+        order = _order(fulfillments=(_fulfillment(shipment_status=status),))
+        for key in (V2_DISPATCHED, V2_OUT_FOR_DELIVERY, V2_DELAYED, V2_IN_CITY):
+            assert V2_TEMPLATE_CATALOG[key].applies(order) is False, (key, status)
+
+
+def test_delivered_not_offered_for_a_returned_or_failed_parcel() -> None:
+    for status in ("rto", "failure", "cancelled", "undelivered"):
+        order = _order(fulfillments=(_fulfillment(shipment_status=status),))
+        assert V2_TEMPLATE_CATALOG[V2_DELIVERED].applies(order) is False, status
+    # A genuinely delivered parcel (or a not-yet-terminal one) still offers v2_delivered.
+    assert V2_TEMPLATE_CATALOG[V2_DELIVERED].applies(
+        _order(fulfillments=(_fulfillment(shipment_status="delivered"),))
+    ) is True
+
+
+# --- Item 3: deterministic fulfillment choice on a split-shipment order ---
+
+
+def test_choose_fulfillment_picks_newest_matching_url_parcel() -> None:
+    old = _fulfillment(gid="gid://shopify/Fulfillment/1", tracking_number="AWBOLD")
+    new = _fulfillment(gid="gid://shopify/Fulfillment/2", tracking_number="AWBNEW")
+    # Fulfillments arrive created_at ASC (store-ordered); [-1] is the newest.
+    order = _order(fulfillments=(old, new))
+    chosen = choose_fulfillment(V2_DISPATCHED, order)
+    assert chosen is not None and chosen.tracking_number == "AWBNEW"
+    en, _ = build_template_params(V2_DISPATCHED, order)
+    # body params and AWB come from the SAME chosen parcel (here both carry Delhivery).
+    assert en["courier_name"] == "Delhivery"
+
+
+def test_choose_fulfillment_skips_a_parcel_without_an_awb() -> None:
+    delivered_no_awb = _fulfillment(
+        gid="gid://shopify/Fulfillment/1", tracking_number=None, tracking_url=None
+    )
+    in_transit_awb = _fulfillment(gid="gid://shopify/Fulfillment/2", tracking_number="AWBLIVE")
+    order = _order(fulfillments=(delivered_no_awb, in_transit_awb))
+    chosen = choose_fulfillment(V2_IN_CITY, order)
+    assert chosen is not None and chosen.tracking_number == "AWBLIVE"
+
+
+def test_choose_fulfillment_rto_picks_the_rto_parcel() -> None:
+    live = _fulfillment(gid="gid://shopify/Fulfillment/1", tracking_number="AWBLIVE")
+    returned = _fulfillment(
+        gid="gid://shopify/Fulfillment/2", tracking_number="AWBRTO", shipment_status="rto"
+    )
+    order = _order(fulfillments=(live, returned))
+    assert V2_TEMPLATE_CATALOG[V2_RTO].applies(order) is True
+    chosen = choose_fulfillment(V2_RTO, order)
+    assert chosen is not None and chosen.tracking_number == "AWBRTO"
+
+
+def test_choose_fulfillment_none_when_no_parcel_matches() -> None:
+    # Only a terminal (delivered) parcel with an AWB: no non-terminal URL-button parcel to pick.
+    order = _order(fulfillments=(_fulfillment(shipment_status="delivered"),))
+    assert choose_fulfillment(V2_DISPATCHED, order) is None
+    # Confirmation templates never pick a fulfillment.
+    assert choose_fulfillment(V2_COD, order) is None

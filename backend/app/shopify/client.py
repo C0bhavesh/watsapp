@@ -133,6 +133,10 @@ _EDIT_COMMIT = (
     "mutation($id: ID!, $notify: Boolean!, $note: String) { orderEditCommit(id: $id, "
     "notifyCustomer: $notify, staffNote: $note) { order { id } userErrors { message } } }"
 )
+_ORDER_UPDATE_ADDRESS = (
+    "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
+    "order { id } userErrors { message } } }"
+)
 
 
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
@@ -651,6 +655,33 @@ class ShopifyClient:
         errors = (data.get("tagsAdd") or {}).get("userErrors") or []
         if errors:
             raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+
+    async def update_shipping_address(
+        self, auth: AuthorizedOrder, address: ShippingAddress
+    ) -> None:
+        """Overwrite the order's shipping address with ``address`` (the FULL merged address:
+        ``orderUpdate`` replaces the object, so every field is sent). Takes an ``AuthorizedOrder``
+        (ADR-004 mutation gate). Shopify ``userErrors`` surface as ``ShopifyGraphQLError``."""
+        data = await self._graphql(
+            _ORDER_UPDATE_ADDRESS,
+            {
+                "input": {
+                    "id": auth.order.gid,
+                    "shippingAddress": {
+                        "address1": address.address1,
+                        "address2": address.address2,
+                        "city": address.city,
+                        "provinceCode": address.province_code,
+                        "zip": address.zip,
+                        "countryCode": address.country_code,
+                        "firstName": address.first_name,
+                        "lastName": address.last_name,
+                        "phone": address.phone,
+                    },
+                }
+            },
+        )
+        _raise_on_user_errors(data.get("orderUpdate") or {})
 
     async def cancel_order(
         self, auth: AuthorizedOrder, *, reason: str = "CUSTOMER", restock: bool = True

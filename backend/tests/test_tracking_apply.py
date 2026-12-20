@@ -1,0 +1,164 @@
+"""apply_tracking_status: record the status, message once on the first fresh arrival."""
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.admin.controls import AdminControls, save_controls
+from app.core.transit_delay import ist_today
+from app.deps import get_container, reset_container
+from app.jobs.tracking_apply import TrackingTarget, apply_tracking_status, send_status_message
+from tests.tracking_helpers import seed_fulfillment, tracking
+
+NOW = datetime.now(UTC)
+TODAY = ist_today(NOW)
+
+
+@pytest.fixture(autouse=True)
+async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    reset_container()
+    await save_controls(get_container().config, AdminControls(send_mode="live"))
+    yield
+    reset_container()
+
+
+@pytest.fixture
+def sends(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    budgets: list[float] = []
+
+    async def spy(c: object, outbound_id: int | None, timeout: float = 3.0) -> None:
+        budgets.append(timeout)
+
+    monkeypatch.setattr("app.channels.shopify_webhook.send_inline_outbound", spy)
+    return budgets
+
+
+def _target(n: int) -> TrackingTarget:
+    return TrackingTarget(f"gid://shopify/Fulfillment/{n}", f"gid://shopify/Order/{n}", f"AWB{n}")
+
+
+def _payload(key: str) -> dict[str, object]:
+    return json.loads(get_container().ingest.outbound[key].payload_json)  # type: ignore[attr-defined]
+
+
+def _keys() -> list[str]:
+    return list(get_container().ingest.outbound)  # type: ignore[attr-defined]
+
+
+async def test_fresh_in_city_scan_is_stored_and_messaged_once(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(1, city="Surat")
+    snap = tracking("in_transit", scan_on=TODAY, city="Surat Hub", expected="Dec 20, 2026")
+    first = await apply_tracking_status(get_container(), _target(1), snap, now=NOW)
+    assert (first.status, first.notified) == ("in_city", "fulfillment_in_city")
+    payload = _payload(f"fulfillment_in_city:{fgid}")
+    assert payload["template"] == "v2_in_city"
+    assert payload["body_params"] == {  # type: ignore[comparison-overlap]
+        "customer_name": "Suman B",
+        "order_id": "tavas1",
+        "city_name": "Surat",
+        "delivery_date": "Dec 20, 2026",
+    }
+    assert payload["url_suffix"] == "AWB1"
+    assert sends == [4.0]
+    again = await apply_tracking_status(get_container(), _target(1), snap, now=NOW)
+    assert (again.status, again.notified) == ("in_city", None)
+    assert sends == [4.0] and len(_keys()) == 1
+
+
+async def test_a_stale_scan_is_recorded_silently(sends: list[float]) -> None:
+    await seed_fulfillment(2)
+    snap = tracking("in_transit", scan_on=TODAY - timedelta(days=3), city="Surat")
+    result = await apply_tracking_status(get_container(), _target(2), snap, now=NOW)
+    assert (result.status, result.notified) == ("in_city", None)
+    assert _keys() == [] and sends == []
+
+
+async def test_a_missing_scan_date_is_not_fresh(sends: list[float]) -> None:
+    await seed_fulfillment(3)
+    result = await apply_tracking_status(
+        get_container(), _target(3), tracking("out_for_delivery", scan_on=None), now=NOW
+    )
+    assert (result.status, result.notified) == ("out_for_delivery", None)
+    assert _keys() == []
+
+
+async def test_a_live_event_is_fresh_without_a_scan_date(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(4)
+    result = await apply_tracking_status(
+        get_container(), _target(4), tracking("out_for_delivery"), now=NOW, live=True
+    )
+    assert result.notified == "fulfillment_out_for_delivery"
+    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
+
+
+async def test_city_mismatch_sends_no_in_city_message(sends: list[float]) -> None:
+    await seed_fulfillment(5, city="Surat")
+    snap = tracking("in_transit", scan_on=TODAY, city="Mumbai")
+    result = await apply_tracking_status(get_container(), _target(5), snap, now=NOW)
+    assert (result.status, result.notified) == ("in_transit", None)
+    assert _keys() == []
+
+
+async def test_a_lower_status_is_held_and_sends_nothing(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(6, city="Surat")
+    store = get_container().ingest
+    await store.set_fulfillment_shipment_status(fgid, "out_for_delivery")
+    snap = tracking("in_transit", scan_on=TODAY, city="Surat")
+    result = await apply_tracking_status(get_container(), _target(6), snap, now=NOW)
+    assert (result.status, result.notified) == ("out_for_delivery", None)
+    assert _keys() == []
+
+
+async def test_rto_message_carries_the_reason_in_both_languages(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(7)
+    snap = tracking("rto_in_transit", scan_on=TODAY, remark="Customer refused to accept")
+    result = await apply_tracking_status(get_container(), _target(7), snap, now=NOW)
+    assert (result.status, result.notified) == ("rto", "fulfillment_rto")
+    payload = _payload(f"fulfillment_rto:{fgid}")
+    assert payload["template"] == "v2_rto"
+    assert payload["body_params"]["rto_reason"] == "the delivery was refused"  # type: ignore[index]
+    assert payload["body_params_hi"]["rto_reason"] == "डिलीवरी लेने से मना कर दिया गया"  # type: ignore[index]
+    assert "url_suffix" not in payload
+
+
+async def test_delivered_is_recorded_and_never_messaged(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(8)
+    result = await apply_tracking_status(
+        get_container(), _target(8), tracking("delivered", scan_on=TODAY), now=NOW
+    )
+    assert (result.status, result.notified) == ("delivered", None)
+    assert _keys() == []
+
+
+async def test_cancelled_order_gets_no_message(sends: list[float]) -> None:
+    order_gid, _ = await seed_fulfillment(9)
+    store = get_container().ingest
+    from dataclasses import replace
+
+    store.orders[order_gid] = replace(  # type: ignore[attr-defined]
+        store.orders[order_gid],  # type: ignore[attr-defined]
+        cancelled_at="2026-12-17T00:00:00Z",
+    )
+    result = await apply_tracking_status(
+        get_container(), _target(9), tracking("rto", scan_on=TODAY), now=NOW
+    )
+    assert result.notified is None and _keys() == []
+
+
+async def test_unreadable_status_anomaly_writes_nothing(sends: list[float]) -> None:
+    _, fgid = await seed_fulfillment(10)
+    result = await apply_tracking_status(
+        get_container(), _target(10), tracking("failure", scan_on=TODAY), now=NOW
+    )
+    assert result.status is None and result.notified is None
+
+
+async def test_send_status_message_skips_an_existing_row(sends: list[float]) -> None:
+    await seed_fulfillment(11)
+    snap = tracking("rto_in_transit", scan_on=TODAY)
+    c = get_container()
+    assert await send_status_message(c, _target(11), "fulfillment_rto", snap) is True
+    assert await send_status_message(c, _target(11), "fulfillment_rto", snap) is False

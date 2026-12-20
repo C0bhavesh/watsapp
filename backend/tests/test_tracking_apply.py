@@ -148,12 +148,22 @@ async def test_cancelled_order_gets_no_message(sends: list[float]) -> None:
     assert result.notified is None and _keys() == []
 
 
-async def test_unreadable_status_anomaly_writes_nothing(sends: list[float]) -> None:
+async def test_unreadable_status_anomaly_stamps_checked_at_but_no_status(
+    sends: list[float],
+) -> None:
     _, fgid = await seed_fulfillment(10)
     result = await apply_tracking_status(
         get_container(), _target(10), tracking("failure", scan_on=TODAY), now=NOW
     )
     assert result.status is None and result.notified is None
+    # checked_at is stamped so the sweep stops re-fetching this anomaly every hour, but the
+    # shipment_status ladder is left untouched (nothing usable was derived).
+    store = get_container().ingest
+    order = await store.get_mirrored_order("gid://shopify/Order/10")
+    assert order is not None
+    (fulfillment,) = order.fulfillments
+    assert fulfillment.shipment_status is None
+    assert fulfillment.tracking_checked_at == NOW.isoformat()
 
 
 async def test_send_status_message_skips_an_existing_row(sends: list[float]) -> None:

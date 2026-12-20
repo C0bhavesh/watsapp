@@ -883,6 +883,17 @@ class PostgresIngestStore:
             )
         return None if stored is None else str(stored)
 
+    async def touch_tracking_checked(self, fulfillment_gid: str, checked_at: datetime) -> None:
+        # Stamp only tracking_checked_at (no shipment_status or snapshot change). Mirrors the
+        # in-memory impl. A no-op when gid is unknown (0 rows updated).
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE fulfillments SET tracking_checked_at = $2, updated_at = now() "
+                "WHERE gid = $1",
+                fulfillment_gid,
+                checked_at,
+            )
+
     async def recent_mappings(self, limit: int) -> list[MappingView]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(

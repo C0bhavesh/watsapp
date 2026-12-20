@@ -165,13 +165,25 @@ async def test_a_fresh_scan_is_not_delayed(
     assert result["delayed"] == 0 and sends == []
 
 
-async def test_unreadable_tracking_sends_nothing(
+async def test_unreadable_tracking_is_stamped_and_not_refetched_until_the_window(
     monkeypatch: pytest.MonkeyPatch, sends: list[float]
 ) -> None:
-    await seed_fulfillment(2010)
-    _ad2ship(monkeypatch, {"AWB2010": None})
-    result = await run_tracking_sweep(get_container())
+    _, fgid = await seed_fulfillment(2010)
+    fetched = _ad2ship(monkeypatch, {"AWB2010": None})
+    c = get_container()
+    result = await run_tracking_sweep(c)
     assert result["unreadable"] == 1 and sends == []
+    # checked_at was stamped even though nothing was readable, so a second run inside the 50 min
+    # recheck window does NOT re-fetch it (it no longer starves real parcels), and the status is
+    # left untouched.
+    again = await run_tracking_sweep(c)
+    assert again["checked"] == 0 and fetched == ["AWB2010"]
+    state = await c.ingest.get_fulfillment_notify_state(fgid)
+    assert state is not None and state.shipment_status is None
+    # After the recheck window elapses it IS retried.
+    await c.ingest.touch_tracking_checked(fgid, NOW - timedelta(hours=2))
+    third = await run_tracking_sweep(c)
+    assert third["checked"] == 1 and fetched == ["AWB2010", "AWB2010"]
 
 
 async def test_one_failing_row_does_not_stop_the_run(

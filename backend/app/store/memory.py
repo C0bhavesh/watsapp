@@ -425,6 +425,15 @@ class InMemoryIngestStore:
             return new_status
         return None
 
+    async def touch_tracking_checked(self, fulfillment_gid: str, checked_at: datetime) -> None:
+        # Stamp only tracking_checked_at; leave shipment_status and the tracking_* snapshot as-is.
+        for fmap in self.fulfillments.values():
+            existing = fmap.get(fulfillment_gid)
+            if existing is None:
+                continue
+            fmap[fulfillment_gid] = replace(existing, tracking_checked_at=checked_at.isoformat())
+            return
+
     def _with_fulfillments(self, order: Order | None) -> Order | None:
         if order is None:
             return None

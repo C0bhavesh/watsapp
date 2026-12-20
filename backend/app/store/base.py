@@ -551,6 +551,13 @@ class IngestStore(Protocol):
         checked_at: datetime | None = None,
     ) -> str | None: ...
 
+    # Stamp tracking_checked_at (our "ad2ship last polled" marker) WITHOUT touching shipment_status
+    # or the tracking_* snapshot. Used when a poll yields nothing to store (ad2ship unreadable, or a
+    # status anomaly we refuse to write) so the sweep does not re-fetch the row every hour and
+    # starve real parcels -- yet it is retried once the recheck window elapses. No-op when the
+    # fulfillment gid is unknown.
+    async def touch_tracking_checked(self, fulfillment_gid: str, checked_at: datetime) -> None: ...
+
     async def customer_exists(self, gid: str) -> bool: ...
 
     async def get_mirrored_order(self, gid: str) -> Order | None: ...

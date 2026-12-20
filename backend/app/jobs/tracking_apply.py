@@ -176,6 +176,10 @@ async def apply_tracking_status(
     delivery_city = order.customer.city if order and order.customer else None
     status = derive_status(tracking, delivery_city)
     if status is None:
+        # A status anomaly we refuse to store (e.g. a raw terminal badge with no upstream
+        # confirmation): stamp the check so the sweep stops re-polling it hourly, but write no
+        # status. Retried after the recheck window.
+        await c.ingest.touch_tracking_checked(target.fulfillment_gid, now)
         return Applied(None, None)
     stored = await c.ingest.set_fulfillment_shipment_status(
         target.fulfillment_gid,

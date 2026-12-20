@@ -58,6 +58,9 @@ async def _check_one(
 ) -> dict[str, int]:
     tracking = await fetch_tracking(c.http, cand.tracking_number)
     if tracking is None:
+        # Stamp the check so this unreadable row is not re-fetched every hour (it would otherwise
+        # sort NULLS FIRST and starve real parcels); it is retried after the recheck window.
+        await c.ingest.touch_tracking_checked(cand.fulfillment_gid, now)
         return {"unreadable": 1}
     target = TrackingTarget(cand.fulfillment_gid, cand.order_gid, cand.tracking_number)
     applied = await apply_tracking_status(c, target, tracking, now=now)

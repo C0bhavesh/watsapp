@@ -352,3 +352,19 @@ def test_router_prompt_sends_order_specific_payment_questions_to_order_tracking(
     assert "how much" in order_tracking_bullet
     policy_bullet = lowered.split("- policy:")[1].split("- recommendations:")[0]
     assert "general cod" in policy_bullet
+
+
+async def test_classify_intent_address_change() -> None:
+    provider = _FixedProvider(text='{"intent": "address_change"}')
+    result = await classify_intent(provider, "m", "k", "mera address change karna hai")
+    assert result == "address_change"
+
+
+def test_router_prompt_lists_the_address_change_category_before_customer_support() -> None:
+    from app.agents.router import _ROUTER_PROMPT
+
+    assert "- address_change:" in _ROUTER_PROMPT
+    assert "DELIVERY ADDRESS" in _ROUTER_PROMPT
+    assert _ROUTER_PROMPT.index("- address_change:") < _ROUTER_PROMPT.index("- customer_support:")
+    assert "one of the seven categories" in _ROUTER_PROMPT
+    assert "other six" in _ROUTER_PROMPT

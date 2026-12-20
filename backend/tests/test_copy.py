@@ -45,7 +45,7 @@ INTAKE_QUESTION_KEYS = (
 )
 
 # Reply-button titles Meta caps at 20 chars (send_buttons rejects longer).
-BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title")
+BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title", "address_update_title")
 
 # Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written.
 SIZE_KEYS = (
@@ -229,3 +229,49 @@ def test_size_change_copy_has_no_emoji() -> None:
         for language in SUPPORTED_LANGUAGES:
             text = copy_for(key, language)
             assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+# Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
+ADDRESS_KEYS_WITH_ORDER = [
+    "address_confirmed",
+    "address_updated",
+    "address_same",
+    "address_too_late",
+]
+ADDRESS_KEYS = (
+    *ADDRESS_KEYS_WITH_ORDER,
+    "address_readback",
+    "address_update_title",
+    "address_expired",
+    "address_failed",
+    *(f"address_problem_{p}" for p in ("address1", "city", "state", "pincode", "phone")),
+)
+
+
+@pytest.mark.parametrize("key", ADDRESS_KEYS)
+def test_address_key_has_every_language_and_no_emoji(key: str) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for(key, language)
+        assert isinstance(text, str) and text.strip(), (key, language)
+        assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_address_copy_placeholders_fill_in_every_language(language: str) -> None:
+    for key in ADDRESS_KEYS_WITH_ORDER:
+        assert "tavas1" in copy_for(key, language).format(order_name="tavas1")
+    readback = copy_for("address_readback", language).format(
+        order_name="tavas1", address="12 Ring Road\nSurat, Gujarat - 395007"
+    )
+    assert "tavas1" in readback and "12 Ring Road" in readback
+
+
+def test_address_update_button_title_fits_whatsapp() -> None:
+    for language in ("en", "hi", "hinglish", "gu"):
+        assert len(copy_for("address_update_title", language)) <= MAX_BUTTON_TITLE_LEN
+
+
+def test_address_problem_copy_exists_for_every_problem() -> None:
+    for problem in ("address1", "city", "state", "pincode", "phone"):
+        for language in ("en", "hi", "hinglish", "gu"):
+            assert copy_for(f"address_problem_{problem}", language)

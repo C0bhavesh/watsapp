@@ -554,6 +554,121 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         ),
         "gu": "તમારા ઓર્ડરમાં એક કરતાં વધુ આઇટમ છે:\n{items}\nતમે કયા નંબરની આઇટમ બદલવા માંગો છો?",
     },
+    # --- Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
+    "address_confirmed": {
+        "en": "Thank you! Your delivery address for order {order_name} is confirmed.",
+        "hi": "धन्यवाद! ऑर्डर {order_name} का डिलीवरी पता कन्फर्म हो गया है।",
+        "hinglish": "Thank you! Order {order_name} ka delivery address confirm ho gaya hai.",
+        "gu": "આભાર! ઓર્ડર {order_name} નું ડિલિવરી સરનામું કન્ફર્મ થઈ ગયું છે.",
+    },
+    "address_readback": {
+        "en": (
+            "Please check the new delivery address for order {order_name}:\n\n{address}\n\n"
+            "Tap the button below to update it."
+        ),
+        "hi": (
+            "कृपया ऑर्डर {order_name} का नया डिलीवरी पता देखें:\n\n{address}\n\n"
+            "इसे अपडेट करने के लिए नीचे बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Order {order_name} ka naya delivery address check karein:\n\n{address}\n\n"
+            "Update karne ke liye neeche button dabayein."
+        ),
+        "gu": (
+            "કૃપા કરીને ઓર્ડર {order_name} નું નવું ડિલિવરી સરનામું તપાસો:\n\n{address}\n\n"
+            "અપડેટ કરવા માટે નીચેનું બટન દબાવો."
+        ),
+    },
+    "address_update_title": {
+        "en": "Yes, update address",
+        "hi": "हाँ, पता बदलें",
+        "hinglish": "Haan, address badlo",
+        "gu": "હા, સરનામું બદલો",
+    },
+    "address_updated": {
+        "en": "Done! The delivery address for order {order_name} has been updated.",
+        "hi": "हो गया! ऑर्डर {order_name} का डिलीवरी पता अपडेट कर दिया गया है।",
+        "hinglish": "Ho gaya! Order {order_name} ka delivery address update kar diya gaya hai.",
+        "gu": "થઈ ગયું! ઓર્ડર {order_name} નું ડિલિવરી સરનામું અપડેટ કરી દીધું છે.",
+    },
+    "address_same": {
+        "en": (
+            "That is already the delivery address on order {order_name}, "
+            "so nothing needs to change."
+        ),
+        "hi": "यही पता पहले से ऑर्डर {order_name} पर है, इसलिए कुछ बदलने की ज़रूरत नहीं है।",
+        "hinglish": (
+            "Yahi address pehle se order {order_name} par hai, isliye kuch badalna nahi hai."
+        ),
+        "gu": "આ જ સરનામું ઓર્ડર {order_name} પર પહેલેથી છે, તેથી કંઈ બદલવાની જરૂર નથી.",
+    },
+    "address_too_late": {
+        "en": (
+            "Order {order_name} is already with the courier, so the address can no longer be "
+            "changed here. Our team has been told and will help you."
+        ),
+        "hi": (
+            "ऑर्डर {order_name} कूरियर के पास जा चुका है, इसलिए पता यहाँ अब बदला नहीं जा सकता। "
+            "हमारी टीम को बता दिया गया है, वे आपकी मदद करेंगे।"
+        ),
+        "hinglish": (
+            "Order {order_name} courier ke paas ja chuka hai, isliye address ab yahan badla nahi "
+            "ja sakta. Hamari team ko bata diya gaya hai, wo aapki madad karenge."
+        ),
+        "gu": (
+            "ઓર્ડર {order_name} કુરિયર પાસે જઈ ચૂક્યો છે, તેથી સરનામું હવે અહીં બદલી શકાતું નથી. "
+            "અમારી ટીમને જાણ કરી દીધી છે, તેઓ તમને મદદ કરશે."
+        ),
+    },
+    "address_expired": {
+        "en": "That address confirmation has expired. Please send the new address again.",
+        "hi": "यह पता कन्फर्मेशन समाप्त हो चुका है। कृपया नया पता फिर से भेजें।",
+        "hinglish": (
+            "Yeh address confirmation expire ho chuka hai. Kripya naya address phir se bhejein."
+        ),
+        "gu": "આ સરનામાની પુષ્ટિની મુદત પૂરી થઈ ગઈ છે. કૃપા કરીને નવું સરનામું ફરીથી મોકલો.",
+    },
+    "address_failed": {
+        "en": (
+            "Sorry, we could not update the address automatically. Our team will help you shortly."
+        ),
+        "hi": "क्षमा करें, हम पता अपने-आप अपडेट नहीं कर सके। हमारी टीम जल्द ही आपकी मदद करेगी।",
+        "hinglish": (
+            "Sorry, hum address apne-aap update nahi kar sake. "
+            "Hamari team jaldi aapki madad karegi."
+        ),
+        "gu": "માફ કરશો, અમે સરનામું આપોઆપ અપડેટ કરી શક્યા નથી. અમારી ટીમ ટૂંક સમયમાં તમને મદદ કરશે.",
+    },
+    "address_problem_address1": {
+        "en": "Please send the full street address, with the house number and street name.",
+        "hi": "कृपया पूरा पता भेजें, मकान नंबर और सड़क के नाम के साथ।",
+        "hinglish": "Kripya poora address bhejein, house number aur street ke naam ke saath.",
+        "gu": "કૃપા કરીને પૂરું સરનામું મોકલો, મકાન નંબર અને શેરીના નામ સાથે.",
+    },
+    "address_problem_city": {
+        "en": "Please tell us the city for the delivery address.",
+        "hi": "कृपया डिलीवरी पते का शहर बताएँ।",
+        "hinglish": "Kripya delivery address ka city batayein.",
+        "gu": "કૃપા કરીને ડિલિવરી સરનામાનું શહેર જણાવો.",
+    },
+    "address_problem_state": {
+        "en": "Please tell us the state for the delivery address (for example, Gujarat).",
+        "hi": "कृपया डिलीवरी पते का राज्य बताएँ (जैसे गुजरात)।",
+        "hinglish": "Kripya delivery address ka state batayein (jaise Gujarat).",
+        "gu": "કૃપા કરીને ડિલિવરી સરનામાનું રાજ્ય જણાવો (જેમ કે ગુજરાત).",
+    },
+    "address_problem_pincode": {
+        "en": "The pincode looks incomplete. Please send a valid 6-digit pincode.",
+        "hi": "पिनकोड अधूरा लग रहा है। कृपया 6 अंकों का सही पिनकोड भेजें।",
+        "hinglish": "Pincode adhura lag raha hai. Kripya 6 digit ka sahi pincode bhejein.",
+        "gu": "પિનકોડ અધૂરો લાગે છે. કૃપા કરીને 6 અંકનો સાચો પિનકોડ મોકલો.",
+    },
+    "address_problem_phone": {
+        "en": "Please send a valid 10-digit mobile number for the delivery.",
+        "hi": "कृपया डिलीवरी के लिए 10 अंकों का सही मोबाइल नंबर भेजें।",
+        "hinglish": "Kripya delivery ke liye 10 digit ka sahi mobile number bhejein.",
+        "gu": "કૃપા કરીને ડિલિવરી માટે 10 અંકનો સાચો મોબાઇલ નંબર મોકલો.",
+    },
 }
 
 

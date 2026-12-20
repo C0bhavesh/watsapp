@@ -1,6 +1,8 @@
+import html
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
@@ -180,11 +182,39 @@ def out_for_delivery_params(
     return en, hi
 
 
+# A checkout city is customer-controlled: cap it and, if it carries anything beyond letters, digits
+# and whitespace, reduce it to title-cased words so no markup/formatting can reach the template.
+_CITY_MAX = 64
+_CITY_ODD_RE = re.compile(r"[^\w\s]", re.UNICODE)
+# ad2ship renders the expected date as "Dec 20, 2026" (see ad2ship._parse_scan_date). Keep it only
+# when it matches that exact shape and is short; otherwise fall back to "very soon" / "जल्द ही".
+_DELIVERY_DATE_MAX = 32
+_DELIVERY_DATE_FORMAT = "%b %d, %Y"
+
+
+def _clean_city(city: str) -> str:
+    text = " ".join(html.unescape(city or "").split())
+    if _CITY_ODD_RE.search(text):
+        text = " ".join(re.findall(r"\w+", text, re.UNICODE)).title()
+    return text[:_CITY_MAX]
+
+
+def _valid_delivery_date(expected_date: str | None) -> str | None:
+    text = " ".join(html.unescape(expected_date or "").split())
+    if not text or len(text) > _DELIVERY_DATE_MAX:
+        return None
+    try:
+        datetime.strptime(text, _DELIVERY_DATE_FORMAT)
+    except ValueError:
+        return None
+    return text
+
+
 def in_city_params(
     customer_name: str, order_name: str, city: str, expected_date: str | None
 ) -> tuple[dict[str, str], dict[str, str]]:
-    base = {"customer_name": customer_name, "order_id": order_name, "city_name": city}
-    date_text = (expected_date or "").strip()
+    base = {"customer_name": customer_name, "order_id": order_name, "city_name": _clean_city(city)}
+    date_text = _valid_delivery_date(expected_date)
     en = _normalise({**base, "delivery_date": date_text or "very soon"})
     hi = _normalise({**base, "delivery_date": date_text or "जल्द ही"})
     return en, hi

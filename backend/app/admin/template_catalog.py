@@ -1,114 +1,249 @@
-"""Registry of the store's approved WhatsApp templates, for the admin manual-resend dialog.
+"""Registry of the store's v2 WhatsApp templates, for the admin manual-resend dialog.
 
-Adding a template Meta approves in the future is a ONE-ENTRY addition to TEMPLATE_CATALOG below
--- no frontend change and no send_template change is needed, since both are already generic over
-this registry (see docs/superpowers/specs/2026-08-19-admin-emoji-template-picker-design.md).
+The eight v2 templates REPLACE the four v1 ones (owner decision 2026-12-20): the manual picker now
+offers exactly what the automatic sends use (order confirmation + the fulfillment lifecycle), so a
+manual resend is byte-identical in shape to the automatic message.
 
-Mirrors the exact template shapes app/channels/shopify_webhook.py already sends automatically:
-cod_confirmation/prepaid_order use NAMED body params, order_shipped/order_delivered use
-POSITIONAL body params (see send_template's body_params: Mapping[str, str] | Sequence[str]).
+This module is PURE: it derives each template's editable body-param DEFAULTS from an ``Order`` via
+the SAME builders ``app.channels.v2_templates`` uses for automatic sends (so a prefilled value is
+exactly what the automatic path would have sent), and it declares each template's state filter.
+Everything NON-text -- the header image, the tracking/AWB URL-button suffix, the Confirm button
+payload, and the order identity -- is server-built in ``app.admin.router.send_admin_template`` from
+the resolved order, never from this catalog or from admin input.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.channels.shopify_orders import split_variant_options
+from app.channels.shopify_orders import customer_display_name, split_variant_options
+from app.channels.v2_templates import (
+    V2_COD,
+    V2_DELAYED,
+    V2_DELIVERED,
+    V2_DISPATCHED,
+    V2_IN_CITY,
+    V2_OUT_FOR_DELIVERY,
+    V2_PREPAID,
+    V2_RTO,
+    ItemFacts,
+    OrderFacts,
+    awb_for,
+    delayed_params,
+    delivered_params,
+    dispatched_params,
+    in_city_params,
+    new_order_params,
+    out_for_delivery_params,
+    rto_params,
+)
+from app.core.rto_reason import rto_reason
 from app.shopify.models import Order
+
+ParamPair = tuple[dict[str, str], dict[str, str]]
 
 
 @dataclass(frozen=True)
 class TemplateField:
     key: str
     label: str
-    default_from: str  # key into the dict resolve_template_defaults() returns; "" = no default
+    # order_id is the server-pinned order identity (see send_admin_template); it is shown read-only
+    # so the admin cannot desync the visible order text from the Confirm button / URL the server
+    # builds. Every other body param is a plain editable text field.
+    read_only: bool = False
 
 
 @dataclass(frozen=True)
-class TemplateDef:
+class V2TemplateDef:
     label: str
-    language: str
-    param_style: str  # "named" or "positional"
     fields: tuple[TemplateField, ...]
-    has_confirm_cancel_buttons: bool = False
+    has_image_header: bool
+    has_url_button: bool
+    has_confirm_button: bool
+    build_params: Callable[[Order], ParamPair]
+    applies: Callable[[Order], bool]
 
 
-_CONFIRMATION_FIELDS = (
-    TemplateField("customer_name", "Customer name", "customer_name"),
-    TemplateField("order_id", "Order ID", "order_name"),
-    TemplateField("product_name", "Product name", "product_name"),
-    TemplateField("product_color", "Color", "product_color"),
-    TemplateField("product_size", "Size", "product_size"),
-    TemplateField("product_amount", "Amount", "product_amount"),
+def _item_facts(order: Order) -> tuple[ItemFacts, ...]:
+    return tuple(
+        ItemFacts(
+            title=item.title,
+            color=split_variant_options(item.variant_title)[0],
+            size=split_variant_options(item.variant_title)[1],
+            quantity=item.quantity,
+        )
+        for item in order.line_items
+    )
+
+
+def _order_facts(order: Order) -> OrderFacts:
+    return OrderFacts(
+        customer_name=customer_display_name(order),
+        order_name=order.name,
+        is_cod=order.is_cod_by_gateway(),
+        amount=order.total.amount if order.total else "",
+        items=_item_facts(order),
+    )
+
+
+def first_fulfillment_awb(order: Order) -> str | None:
+    """The AWB (URL-button suffix) of the order's first fulfillment, or None. Server-built from the
+    mirrored order -- never from admin input -- so the tracking URL can never be tampered with."""
+    f = order.fulfillments[0] if order.fulfillments else None
+    if f is None:
+        return None
+    return awb_for(f.tracking_number, f.tracking_url)
+
+
+def _confirmation_params(order: Order) -> ParamPair:
+    return new_order_params(_order_facts(order))
+
+
+def _delivered_params(order: Order) -> ParamPair:
+    return delivered_params(_order_facts(order))
+
+
+def _dispatched_params(order: Order) -> ParamPair:
+    f = order.fulfillments[0] if order.fulfillments else None
+    courier = (f.tracking_company if f else None) or ""
+    return dispatched_params(customer_display_name(order), order.name, courier)
+
+
+def _delayed_params(order: Order) -> ParamPair:
+    f = order.fulfillments[0] if order.fulfillments else None
+    courier = (f.tracking_company if f else None) or ""
+    return delayed_params(customer_display_name(order), order.name, courier)
+
+
+def _out_for_delivery_params(order: Order) -> ParamPair:
+    return out_for_delivery_params(
+        customer_display_name(order),
+        order.name,
+        order.is_cod_by_gateway(),
+        order.total.amount if order.total else "",
+    )
+
+
+def _in_city_params(order: Order) -> ParamPair:
+    f = order.fulfillments[0] if order.fulfillments else None
+    city = order.customer.city if order.customer and order.customer.city else ""
+    expected = f.tracking_expected_date if f else None
+    return in_city_params(customer_display_name(order), order.name, city, expected)
+
+
+def _rto_params(order: Order) -> ParamPair:
+    f = order.fulfillments[0] if order.fulfillments else None
+    scan = f.tracking_last_scan if f else None
+    return rto_params(customer_display_name(order), order.name, rto_reason(scan))
+
+
+def _is_rto(order: Order) -> bool:
+    f = order.fulfillments[0] if order.fulfillments else None
+    return f is not None and f.shipment_status == "rto"
+
+
+_ORDER_ID = TemplateField("order_id", "Order ID", read_only=True)
+_CUSTOMER_NAME = TemplateField("customer_name", "Customer name")
+
+_PRODUCT_FIELDS = (
+    _CUSTOMER_NAME,
+    _ORDER_ID,
+    TemplateField("product_name", "Product"),
+    TemplateField("product_color", "Color"),
+    TemplateField("product_size", "Size"),
+    TemplateField("total_quantity", "Total quantity"),
 )
 
-TEMPLATE_CATALOG: dict[str, TemplateDef] = {
-    "cod_confirmation": TemplateDef(
+
+V2_TEMPLATE_CATALOG: dict[str, V2TemplateDef] = {
+    V2_COD: V2TemplateDef(
         label="COD Confirmation",
-        language="en",
-        param_style="named",
-        fields=_CONFIRMATION_FIELDS,
-        has_confirm_cancel_buttons=True,
+        fields=(*_PRODUCT_FIELDS, TemplateField("order_amount", "Amount")),
+        has_image_header=True,
+        has_url_button=False,
+        has_confirm_button=True,
+        build_params=_confirmation_params,
+        # The ONLY template carrying a live Confirm button: gate it on the gateway-only COD check
+        # (same trust boundary as the cancel mutation; an app-writable "cod" tag must not unlock it)
+        # and never for a cancelled order.
+        applies=lambda o: o.is_cod_by_gateway() and not o.is_cancelled(),
     ),
-    "prepaid_order": TemplateDef(
+    V2_PREPAID: V2TemplateDef(
         label="Prepaid Order Confirmation",
-        language="en",
-        param_style="named",
-        fields=_CONFIRMATION_FIELDS,
+        fields=(*_PRODUCT_FIELDS, TemplateField("order_amount", "Amount")),
+        has_image_header=True,
+        has_url_button=False,
+        has_confirm_button=False,
+        build_params=_confirmation_params,
+        # Mutually exclusive with v2_cod (mirrors the automatic cod/prepaid routing): a prepaid
+        # confirmation to a COD order would wrongly imply the order is paid.
+        applies=lambda o: not o.is_cod_by_gateway() and not o.is_cancelled(),
     ),
-    "order_shipped": TemplateDef(
-        label="Shipped Notice",
-        language="en",
-        param_style="positional",
-        fields=(
-            TemplateField("name", "Customer name", "customer_name"),
-            TemplateField("order_name", "Order #", "order_name"),
-            TemplateField("tracking_company", "Courier", "tracking_company"),
-            TemplateField("tracking_link", "Tracking link/number", "tracking_link"),
-        ),
+    V2_DISPATCHED: V2TemplateDef(
+        label="Dispatched",
+        fields=(_CUSTOMER_NAME, _ORDER_ID, TemplateField("courier_name", "Courier")),
+        has_image_header=False,
+        has_url_button=True,
+        has_confirm_button=False,
+        build_params=_dispatched_params,
+        applies=lambda o: not o.is_cancelled() and first_fulfillment_awb(o) is not None,
     ),
-    "order_delivered": TemplateDef(
-        label="Delivered Notice",
-        language="en",
-        param_style="positional",
+    V2_OUT_FOR_DELIVERY: V2TemplateDef(
+        label="Out for Delivery",
+        fields=(_CUSTOMER_NAME, _ORDER_ID, TemplateField("payment_line", "Payment line")),
+        has_image_header=True,
+        has_url_button=True,
+        has_confirm_button=False,
+        build_params=_out_for_delivery_params,
+        applies=lambda o: not o.is_cancelled() and first_fulfillment_awb(o) is not None,
+    ),
+    V2_DELIVERED: V2TemplateDef(
+        label="Delivered",
+        fields=_PRODUCT_FIELDS,
+        has_image_header=True,
+        has_url_button=False,
+        has_confirm_button=False,
+        build_params=_delivered_params,
+        applies=lambda o: not o.is_cancelled() and bool(o.fulfillments),
+    ),
+    V2_DELAYED: V2TemplateDef(
+        label="Delayed in Transit",
+        fields=(_CUSTOMER_NAME, _ORDER_ID, TemplateField("courier_name", "Courier")),
+        has_image_header=False,
+        has_url_button=True,
+        has_confirm_button=False,
+        build_params=_delayed_params,
+        applies=lambda o: not o.is_cancelled() and first_fulfillment_awb(o) is not None,
+    ),
+    V2_IN_CITY: V2TemplateDef(
+        label="In Your City",
         fields=(
-            TemplateField("name", "Customer name", "customer_name"),
-            TemplateField("order_name", "Order #", "order_name"),
+            _CUSTOMER_NAME,
+            _ORDER_ID,
+            TemplateField("city_name", "City"),
+            TemplateField("delivery_date", "Delivery date"),
         ),
+        has_image_header=False,
+        has_url_button=True,
+        has_confirm_button=False,
+        build_params=_in_city_params,
+        applies=lambda o: not o.is_cancelled() and first_fulfillment_awb(o) is not None,
+    ),
+    V2_RTO: V2TemplateDef(
+        label="Return to Origin",
+        fields=(_CUSTOMER_NAME, _ORDER_ID, TemplateField("rto_reason", "Reason")),
+        has_image_header=False,
+        has_url_button=False,
+        has_confirm_button=False,
+        build_params=_rto_params,
+        # Only a parcel the courier has actually marked RTO: a manual RTO message to a live parcel
+        # would mislead the customer.
+        applies=lambda o: not o.is_cancelled() and _is_rto(o),
     ),
 }
 
 
-def resolve_template_defaults(order: Order) -> dict[str, str]:
-    """Derive every TemplateField.default_from key any catalog entry might reference, from ONE
-    order. Always returns every key with a string value ("" when nothing is available) so a
-    caller never needs a presence check -- this mirrors shopify_webhook.py's own EMPTY_PARAM_
-    PLACEHOLDER-style "never leave a template param structurally missing" posture, except here an
-    empty string (not the placeholder) is correct: the admin sees a blank, editable field, not a
-    literal "-" they'd have to notice and clear.
-    """
-    first_item = order.line_items[0] if order.line_items else None
-    product_color, product_size = (
-        split_variant_options(first_item.variant_title) if first_item else (None, None)
-    )
-    first_fulfillment = order.fulfillments[0] if order.fulfillments else None
-    tracking_link = ""
-    tracking_company = ""
-    if first_fulfillment is not None:
-        tracking_company = first_fulfillment.tracking_company or ""
-        tracking_link = first_fulfillment.tracking_url or first_fulfillment.tracking_number or ""
-    customer_name = ""
-    if order.customer is not None:
-        customer_name = " ".join(
-            p for p in (order.customer.first_name, order.customer.last_name) if p
-        ).strip()
-    return {
-        "customer_name": customer_name,
-        "order_name": order.name,
-        "product_name": (first_item.title if first_item else "") or "",
-        "product_color": product_color or "",
-        "product_size": product_size or "",
-        "product_amount": (
-            (first_item.price.amount if first_item and first_item.price else "") or ""
-        ),
-        "tracking_company": tracking_company,
-        "tracking_link": tracking_link,
-    }
+def build_template_params(template_key: str, order: Order) -> ParamPair:
+    """The (english, hindi) body-param pair for ``template_key`` from ``order``, via the same v2
+    builders the automatic sends use. Raises KeyError for an unknown key; the builders may raise
+    ValueError/ArithmeticError for corrupt order data (e.g. an out-of-range amount)."""
+    return V2_TEMPLATE_CATALOG[template_key].build_params(order)

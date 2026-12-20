@@ -1,6 +1,15 @@
-from app.admin.template_catalog import TEMPLATE_CATALOG, resolve_template_defaults
-from app.channels.shopify_orders import split_variant_options
-from app.shopify.models import LineItem, Money, Order
+from app.admin.template_catalog import V2_TEMPLATE_CATALOG, build_template_params
+from app.channels.v2_templates import (
+    V2_COD,
+    V2_DELAYED,
+    V2_DELIVERED,
+    V2_DISPATCHED,
+    V2_IN_CITY,
+    V2_OUT_FOR_DELIVERY,
+    V2_PREPAID,
+    V2_RTO,
+)
+from app.shopify.models import Customer, Fulfillment, LineItem, Money, Order
 
 
 def _order(**overrides: object) -> Order:
@@ -21,89 +30,218 @@ def _order(**overrides: object) -> Order:
         line_items=(
             LineItem(
                 title="Black Premium Cotton Co-Ord Set",
-                quantity=1,
+                quantity=2,
                 variant_title="Black / XL",
                 price=Money(amount="899.00", currency="INR"),
             ),
         ),
-        customer=None,
+        customer=Customer(
+            gid="gid://shopify/Customer/1",
+            first_name="Asha",
+            last_name="Rao",
+            email=None,
+            phone=None,
+            address_line1=None,
+            address_line2=None,
+            city="Pune",
+            state=None,
+            postal_code=None,
+            country=None,
+        ),
         fulfillments=(),
     )
     defaults.update(overrides)
     return Order(**defaults)  # type: ignore[arg-type]
 
 
-def test_catalog_has_all_four_known_templates() -> None:
-    assert set(TEMPLATE_CATALOG) == {
-        "cod_confirmation",
-        "prepaid_order",
-        "order_shipped",
-        "order_delivered",
+def _fulfillment(**overrides: object) -> Fulfillment:
+    defaults: dict[str, object] = dict(
+        gid="gid://shopify/Fulfillment/1",
+        status="success",
+        tracking_company="Delhivery",
+        tracking_number="AWB123",
+        tracking_url="https://track.example/AWB123",
+    )
+    defaults.update(overrides)
+    return Fulfillment(**defaults)  # type: ignore[arg-type]
+
+
+def test_catalog_has_exactly_the_eight_v2_templates() -> None:
+    assert set(V2_TEMPLATE_CATALOG) == {
+        V2_COD,
+        V2_PREPAID,
+        V2_DISPATCHED,
+        V2_OUT_FOR_DELIVERY,
+        V2_DELIVERED,
+        V2_DELAYED,
+        V2_IN_CITY,
+        V2_RTO,
     }
 
 
-def test_cod_confirmation_has_confirm_cancel_buttons() -> None:
-    assert TEMPLATE_CATALOG["cod_confirmation"].has_confirm_cancel_buttons is True
+def test_no_v1_template_keys_remain() -> None:
+    for old in ("cod_confirmation", "prepaid_order", "order_shipped", "order_delivered"):
+        assert old not in V2_TEMPLATE_CATALOG
 
 
-def test_prepaid_order_has_no_buttons() -> None:
-    assert TEMPLATE_CATALOG["prepaid_order"].has_confirm_cancel_buttons is False
+def test_only_v2_cod_carries_the_confirm_button() -> None:
+    assert V2_TEMPLATE_CATALOG[V2_COD].has_confirm_button is True
+    for key, tmpl in V2_TEMPLATE_CATALOG.items():
+        if key != V2_COD:
+            assert tmpl.has_confirm_button is False
 
 
-def test_shipped_and_delivered_have_no_buttons() -> None:
-    assert TEMPLATE_CATALOG["order_shipped"].has_confirm_cancel_buttons is False
-    assert TEMPLATE_CATALOG["order_delivered"].has_confirm_cancel_buttons is False
+def test_image_header_flags_match_the_automatic_sends() -> None:
+    with_image = {V2_COD, V2_PREPAID, V2_OUT_FOR_DELIVERY, V2_DELIVERED}
+    for key, tmpl in V2_TEMPLATE_CATALOG.items():
+        assert tmpl.has_image_header is (key in with_image)
 
 
-def test_split_variant_options_is_public_and_correct() -> None:
-    assert split_variant_options("Black / XL") == ("Black", "XL")
-    assert split_variant_options(None) == (None, None)
+def test_url_button_flags_match_the_automatic_sends() -> None:
+    with_url = {V2_DISPATCHED, V2_OUT_FOR_DELIVERY, V2_DELAYED, V2_IN_CITY}
+    for key, tmpl in V2_TEMPLATE_CATALOG.items():
+        assert tmpl.has_url_button is (key in with_url)
 
 
-def test_resolve_template_defaults_derives_product_fields_from_first_line_item() -> None:
-    defaults = resolve_template_defaults(_order())
-    assert defaults["order_name"] == "tavas4142"
-    assert defaults["product_name"] == "Black Premium Cotton Co-Ord Set"
-    assert defaults["product_color"] == "Black"
-    assert defaults["product_size"] == "XL"
-    assert defaults["product_amount"] == "899.00"
+def test_order_id_field_is_read_only_everywhere() -> None:
+    for tmpl in V2_TEMPLATE_CATALOG.values():
+        order_id = next(f for f in tmpl.fields if f.key == "order_id")
+        assert order_id.read_only is True
+        for field in tmpl.fields:
+            if field.key != "order_id":
+                assert field.read_only is False
 
 
-def test_resolve_template_defaults_tracking_link_prefers_url_over_number() -> None:
-    order = _order(
-        fulfillments=(
-            __import__("app.shopify.models", fromlist=["Fulfillment"]).Fulfillment(
-                gid="gid://shopify/Fulfillment/1",
-                status="success",
-                tracking_company="Delhivery",
-                tracking_number="AB123",
-                tracking_url="https://track.example/AB123",
-            ),
-        ),
+def test_fields_match_the_builder_param_names() -> None:
+    expected = {
+        V2_COD: {
+            "customer_name",
+            "order_id",
+            "product_name",
+            "product_color",
+            "product_size",
+            "total_quantity",
+            "order_amount",
+        },
+        V2_PREPAID: {
+            "customer_name",
+            "order_id",
+            "product_name",
+            "product_color",
+            "product_size",
+            "total_quantity",
+            "order_amount",
+        },
+        V2_DISPATCHED: {"customer_name", "order_id", "courier_name"},
+        V2_DELAYED: {"customer_name", "order_id", "courier_name"},
+        V2_OUT_FOR_DELIVERY: {"customer_name", "order_id", "payment_line"},
+        V2_DELIVERED: {
+            "customer_name",
+            "order_id",
+            "product_name",
+            "product_color",
+            "product_size",
+            "total_quantity",
+        },
+        V2_IN_CITY: {"customer_name", "order_id", "city_name", "delivery_date"},
+        V2_RTO: {"customer_name", "order_id", "rto_reason"},
+    }
+    for key, tmpl in V2_TEMPLATE_CATALOG.items():
+        assert {f.key for f in tmpl.fields} == expected[key]
+
+
+def test_build_v2_cod_params_derive_from_the_order() -> None:
+    en, hi = build_template_params(V2_COD, _order())
+    assert en["customer_name"] == "Asha Rao"
+    assert en["order_id"] == "tavas4142"
+    assert en["product_name"] == "Black Premium Cotton Co-Ord Set"
+    assert en["product_color"] == "Black"
+    assert en["product_size"] == "XL"
+    assert en["total_quantity"] == "2"
+    assert en["order_amount"] == "999"
+
+
+def test_build_in_city_params_localise_the_delivery_date() -> None:
+    order = _order(fulfillments=(_fulfillment(),))
+    en, hi = build_template_params(V2_IN_CITY, order)
+    assert en["city_name"] == "Pune"
+    assert en["delivery_date"] == "very soon"
+    assert hi["delivery_date"] == "जल्द ही"
+
+
+def test_build_dispatched_params_carry_the_courier() -> None:
+    order = _order(fulfillments=(_fulfillment(tracking_company="BlueDart"),))
+    en, _ = build_template_params(V2_DISPATCHED, order)
+    assert en["courier_name"] == "BlueDart"
+
+
+def test_build_rto_params_map_the_last_scan_reason() -> None:
+    # The reason comes from the fulfillment's cached last scan text.
+    order = _order(fulfillments=(_fulfillment(),))
+    en, hi = build_template_params(V2_RTO, order)
+    # No scan text stored -> the generic reason, localised.
+    assert en["rto_reason"] == "the courier could not complete the delivery"
+    assert hi["rto_reason"] == "कूरियर डिलीवरी पूरी नहीं कर सका"
+
+
+def test_applies_v2_cod_only_for_cod_non_cancelled() -> None:
+    assert V2_TEMPLATE_CATALOG[V2_COD].applies(_order()) is True
+    assert (
+        V2_TEMPLATE_CATALOG[V2_COD].applies(
+            _order(payment_gateway_names=("Razorpay",))
+        )
+        is False
     )
-    defaults = resolve_template_defaults(order)
-    assert defaults["tracking_company"] == "Delhivery"
-    assert defaults["tracking_link"] == "https://track.example/AB123"
-
-
-def test_resolve_template_defaults_tracking_link_falls_back_to_number() -> None:
-    order = _order(
-        fulfillments=(
-            __import__("app.shopify.models", fromlist=["Fulfillment"]).Fulfillment(
-                gid="gid://shopify/Fulfillment/1",
-                status="success",
-                tracking_company="Delhivery",
-                tracking_number="AB123",
-                tracking_url=None,
-            ),
-        ),
+    assert (
+        V2_TEMPLATE_CATALOG[V2_COD].applies(_order(cancelled_at="2026-12-01T00:00:00Z"))
+        is False
     )
-    assert resolve_template_defaults(order)["tracking_link"] == "AB123"
 
 
-def test_resolve_template_defaults_blank_when_no_line_items_or_fulfillments() -> None:
-    order = _order(line_items=(), fulfillments=())
-    defaults = resolve_template_defaults(order)
-    assert defaults["product_name"] == ""
-    assert defaults["tracking_company"] == ""
-    assert defaults["tracking_link"] == ""
+def test_applies_v2_prepaid_only_for_non_cod_non_cancelled() -> None:
+    prepaid = _order(payment_gateway_names=("Razorpay",))
+    assert V2_TEMPLATE_CATALOG[V2_PREPAID].applies(prepaid) is True
+    assert V2_TEMPLATE_CATALOG[V2_PREPAID].applies(_order()) is False  # COD order
+    assert (
+        V2_TEMPLATE_CATALOG[V2_PREPAID].applies(
+            _order(payment_gateway_names=("Razorpay",), cancelled_at="2026-12-01T00:00:00Z")
+        )
+        is False
+    )
+
+
+def test_applies_url_button_templates_need_an_awb() -> None:
+    no_awb = _order(fulfillments=(_fulfillment(tracking_number=None, tracking_url=None),))
+    with_awb = _order(fulfillments=(_fulfillment(),))
+    for key in (V2_DISPATCHED, V2_OUT_FOR_DELIVERY, V2_DELAYED, V2_IN_CITY):
+        assert V2_TEMPLATE_CATALOG[key].applies(no_awb) is False
+        assert V2_TEMPLATE_CATALOG[key].applies(with_awb) is True
+
+
+def test_applies_delivered_needs_a_fulfillment_but_no_awb() -> None:
+    assert V2_TEMPLATE_CATALOG[V2_DELIVERED].applies(_order()) is False
+    no_awb = _order(fulfillments=(_fulfillment(tracking_number=None, tracking_url=None),))
+    assert V2_TEMPLATE_CATALOG[V2_DELIVERED].applies(no_awb) is True
+
+
+def test_applies_rto_only_when_shipment_status_is_rto() -> None:
+    not_rto = _order(fulfillments=(_fulfillment(),))
+    rto = _order(fulfillments=(_fulfillment(shipment_status="rto"),))
+    assert V2_TEMPLATE_CATALOG[V2_RTO].applies(not_rto) is False
+    assert V2_TEMPLATE_CATALOG[V2_RTO].applies(rto) is True
+
+
+def test_applies_cancelled_order_offers_no_fulfillment_templates() -> None:
+    cancelled = _order(
+        cancelled_at="2026-12-01T00:00:00Z",
+        fulfillments=(_fulfillment(shipment_status="rto"),),
+    )
+    for key in (
+        V2_DISPATCHED,
+        V2_OUT_FOR_DELIVERY,
+        V2_DELIVERED,
+        V2_DELAYED,
+        V2_IN_CITY,
+        V2_RTO,
+    ):
+        assert V2_TEMPLATE_CATALOG[key].applies(cancelled) is False

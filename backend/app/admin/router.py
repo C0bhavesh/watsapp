@@ -24,9 +24,18 @@ from app.admin.template_cache import (
     get_catalog,
     refresh_catalog,
 )
-from app.admin.template_catalog import TEMPLATE_CATALOG, resolve_template_defaults
+from app.admin.template_catalog import (
+    V2_TEMPLATE_CATALOG,
+    build_template_params,
+    first_fulfillment_awb,
+)
 from app.admin.template_render import render_template_message
-from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
+from app.channels.shopify_webhook import (
+    _V2_BUILD_ERRORS,
+    _customer_language_or_en,
+    order_created_image,
+    v2_fulfillment_payload,
+)
 from app.channels.whatsapp_config import (
     WHATSAPP_PLAIN_FIELDS,
     WHATSAPP_SECRET_FIELDS,
@@ -1460,41 +1469,24 @@ async def send_manual_reply(
     return {"ok": True, "wamid": result.wamid}
 
 
-_CONFIRMATION_TEMPLATES = ("cod_confirmation", "prepaid_order")
-_FULFILLMENT_TEMPLATES = ("order_shipped", "order_delivered")
-
-
-def _template_applies_to_order(template_key: str, order: Order) -> bool:
-    """Filter the offered templates by the order's current state (Finding 10 -- support noise, not
-    a mutation-safety gate; core/order_actions.py re-validates every button tap independently).
-
-    Skip the Confirm/Cancel confirmation templates for an already-cancelled order, and skip the
-    shipped/delivered notices for an order with no fulfillments yet (nothing to report on). Also
-    skip cod_confirmation (the ONLY template carrying live Confirm/Cancel buttons, per
-    template_catalog.has_confirm_cancel_buttons) for a non-COD order: resending it would emit an
-    order:cancel button to a customer whose prepaid order can never be cancelled. That gate uses
-    the gateway-only COD check (is_cod_by_gateway), same trust boundary as the cancel mutation
-    itself -- an app-writable "cod" tag must not unlock a cancel button (security review
-    2026-08-22). Uses only the Order fields already in hand -- no extra Shopify call.
-    """
-    if template_key in _CONFIRMATION_TEMPLATES and order.is_cancelled():
-        return False
-    if template_key == "cod_confirmation" and not order.is_cod_by_gateway():
-        return False
-    if template_key in _FULFILLMENT_TEMPLATES and not order.fulfillments:
-        return False
-    return True
-
-
 @admin_router.get("/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)])
 async def list_templates(thread_id: int) -> dict[str, object]:
-    """List every order for this thread's customer with each catalog template's fields
-    pre-filled from that order's current data -- purely a read, no send happens here."""
+    """List every order for this thread's customer with each applicable v2 template's editable
+    fields pre-filled from that order, in the customer's saved language -- purely a read, no send.
+
+    The eight v2 templates REPLACE the four v1 ones (owner decision 2026-12-20). Each template's
+    state filter (V2TemplateDef.applies) trims it to orders it makes sense for -- support noise,
+    not a mutation-safety gate; core/order_actions.py re-validates every button tap independently.
+    """
     c = get_container()
     user_id = await c.conversations.get_user_id(thread_id)
     if user_id is None:
         raise HTTPException(status_code=404, detail="thread not found")
-    # Mirror read pulls Task-4's new fulfillment columns; pre-migration asyncpg raises
+    # The v2 manual send uses the customer's SAVED language, the same rule the automatic sends use
+    # (owner decision 2026-12-20); prefill the editable fields in that language so the admin sees
+    # exactly what will be sent.
+    lang = await _customer_language_or_en(c, user_id)
+    # Mirror read pulls Task-4's fulfillment columns; pre-migration asyncpg raises
     # UndefinedColumnError. Degrade to "no orders" so the template list renders empty, never 500s.
     try:
         orders = await c.ingest.find_mirrored_orders_by_phone(user_id)
@@ -1503,27 +1495,36 @@ async def list_templates(thread_id: int) -> dict[str, object]:
         orders = []
     order_payloads: list[dict[str, object]] = []
     for order in orders:
-        defaults = resolve_template_defaults(order)
-        templates = [
-            {
-                "key": key,
-                "label": tmpl.label,
-                "has_buttons": tmpl.has_confirm_cancel_buttons,
-                "fields": [
-                    {
-                        "key": f.key,
-                        "label": f.label,
-                        "value": defaults.get(f.default_from, ""),
-                        # order_id is the server-pinned order identity (see send_admin_template):
-                        # the send path force-overwrites it, so it is shown read-only, not editable.
-                        "read_only": f.key == "order_id",
-                    }
-                    for f in tmpl.fields
-                ],
-            }
-            for key, tmpl in TEMPLATE_CATALOG.items()
-            if _template_applies_to_order(key, order)
-        ]
+        templates: list[dict[str, object]] = []
+        for key, tmpl in V2_TEMPLATE_CATALOG.items():
+            if not tmpl.applies(order):
+                continue
+            try:
+                params_en, params_hi = tmpl.build_params(order)
+            except _V2_BUILD_ERRORS as exc:
+                # Corrupt order data (e.g. an out-of-range amount): omit this one template rather
+                # than 500 the whole list. The others still render.
+                logger.warning(
+                    "admin template defaults not built: key=%s type=%s", key, type(exc).__name__
+                )
+                continue
+            values = params_hi if lang == "hi" else params_en
+            templates.append(
+                {
+                    "key": key,
+                    "label": tmpl.label,
+                    "has_buttons": tmpl.has_confirm_button,
+                    "fields": [
+                        {
+                            "key": f.key,
+                            "label": f.label,
+                            "value": values.get(f.key, ""),
+                            "read_only": f.read_only,
+                        }
+                        for f in tmpl.fields
+                    ],
+                }
+            )
         order_payloads.append({"order_name": order.name, "templates": templates})
     return {"orders": order_payloads}
 
@@ -1533,17 +1534,18 @@ async def list_templates(thread_id: int) -> dict[str, object]:
 async def send_admin_template(
     request: Request, thread_id: int, body: TemplateSendRequest, response: Response
 ) -> dict[str, object]:
-    """Resend one of the store's approved templates for a specific order, with admin-editable
-    field values, via the SAME enqueue_outbound + send_inline_outbound pipeline every automatic
-    template send already uses (order confirmation, shipped, delivered) -- so it respects
-    send_decision/send_mode/allowlist_phones exactly like those, UNLIKE send_manual_reply's free
-    text (which deliberately bypasses the kill switch; a template resend does not, since it's the
-    same category of message as every other automatic template send).
+    """Resend one of the store's eight v2 templates for a specific order, with admin-editable text
+    values, via the SAME enqueue_outbound + send_inline_outbound pipeline every automatic template
+    send already uses -- so it respects send_decision/send_mode/allowlist_phones exactly like those,
+    UNLIKE send_manual_reply's free text (which deliberately bypasses the kill switch; a template
+    resend does not, since it's the same category of message as every other automatic send).
 
-    The order's gid (used for cod_confirmation's Confirm/Cancel buttons) is ALWAYS resolved here,
-    server-side, from find_mirrored_orders_by_phone -- `body` never carries a gid at all, only the
-    human-readable order_name, so there is no way for a request to target a button payload at an
-    order it didn't already have visibility into via this same thread.
+    The payload is built through the shared v2 builders (v2_fulfillment_payload -> build_payload)
+    in the customer's SAVED language. Everything NON-text is server-built from the resolved order,
+    not the request body: the header image, the tracking/AWB URL-button suffix, the Confirm button
+    payload (the order's gid), and the order identity. `body` carries only the order_name and the
+    editable text values, so no request can target a button/URL/image at an order it didn't already
+    have visibility into via this same thread.
     """
     c = get_container()
     user_id = await c.conversations.get_user_id(thread_id)
@@ -1551,18 +1553,18 @@ async def send_admin_template(
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=404, detail="thread not found")
 
-    tmpl = TEMPLATE_CATALOG.get(body.template)
+    tmpl = V2_TEMPLATE_CATALOG.get(body.template)
     if tmpl is None:
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=400, detail="unknown template")
 
-    # Mirror read pulls Task-4's new fulfillment columns; pre-migration asyncpg raises
-    # UndefinedColumnError. Unlike the display-only reads above (sites 1-3, degraded to empty), this
-    # read GATES a send (incl. cod_confirmation's live Confirm/Cancel buttons) -- degrading to `[]`
-    # would 404 "order not found" for a merely-unreadable store and write a misleading audit row.
-    # A read gating a mutation propagates as a clean 503 (distinct from 404 not-found), matching
-    # update_exchange's precedent and error_learnings.md 2026-08-21 ("degrade a READ, propagate a
-    # WRITE"). The store sits behind the IngestStore Protocol -- the failure is caught as Exception.
+    # Mirror read pulls Task-4's fulfillment columns; pre-migration asyncpg raises
+    # UndefinedColumnError. Unlike the display-only list read, this read GATES a send (incl.
+    # v2_cod's live Confirm button) -- degrading to `[]` would 404 "order not found" for a
+    # merely-unreadable store and write a misleading audit row. A read gating a mutation propagates
+    # as a clean 503 (distinct from 404 not-found), matching update_exchange's precedent and
+    # error_learnings.md 2026-08-21 ("degrade a READ, propagate a WRITE"). The store sits behind the
+    # IngestStore Protocol -- the failure is caught as Exception.
     try:
         orders = await c.ingest.find_mirrored_orders_by_phone(user_id)
     except Exception as exc:
@@ -1575,41 +1577,56 @@ async def send_admin_template(
         raise HTTPException(status_code=404, detail="order not found for this customer")
 
     # Re-apply the SAME state filter the GET list endpoint uses (security review 2026-08-22): the
-    # list only offers a template when _template_applies_to_order is true, but a direct POST could
-    # request any catalog template. Reject one that does not apply to this order (e.g.
-    # cod_confirmation -- the only template with live Confirm/Cancel buttons -- for a prepaid
-    # order) outright, rather than silently emitting a dead order:cancel button.
-    if not _template_applies_to_order(body.template, order):
+    # list only offers a template when tmpl.applies is true, but a direct POST could request any
+    # catalog template. Reject one that does not apply to this order (e.g. v2_cod -- the only
+    # template with a live Confirm button -- for a prepaid order, or v2_rto for a live parcel)
+    # outright, rather than silently emitting a dead button or a misleading status message.
+    if not tmpl.applies(order):
         _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
         raise HTTPException(status_code=400, detail="template does not apply to this order")
 
-    defaults = resolve_template_defaults(order)
-    resolved: dict[str, str] = {
-        f.key: (body.values.get(f.key) or defaults.get(f.default_from, "") or "")
-        for f in tmpl.fields
-    }
-    # Finding 3: pin the order-identity field to the SERVER-resolved order name, overriding any
-    # admin submission, so the visible order text can never desync from the Confirm/Cancel button
-    # payloads (which are always the server gid). order_id is the field key only on the two
-    # confirmation templates; practically only cod_confirmation has buttons, but prepaid_order's
-    # text would be just as misleading with a mismatched id, so both are pinned.
-    if "order_id" in resolved:
-        resolved["order_id"] = order.name
-    # Finding 1: Meta rejects an empty template body parameter (named or positional), so every
-    # send call site substitutes EMPTY_PARAM_PLACEHOLDER rather than sending "" (see
-    # app.channels.copy). A blank admin override + blank default (e.g. resending order_shipped for a
-    # not-yet-fulfilled order -> blank courier/tracking) would otherwise make Meta reject the send.
-    resolved = {k: (v if v.strip() else EMPTY_PARAM_PLACEHOLDER) for k, v in resolved.items()}
-    body_params: dict[str, str] | list[str]
-    if tmpl.param_style == "named":
-        body_params = resolved
-    else:
-        body_params = [resolved[f.key] for f in tmpl.fields]
-    button_payloads = (
-        [f"order:confirm:{order.gid}", f"order:cancel:{order.gid}"]
-        if tmpl.has_confirm_cancel_buttons
-        else []
+    # The customer's SAVED language drives the send (owner decision 2026-12-20).
+    lang = await _customer_language_or_en(c, user_id)
+    try:
+        params_en, params_hi = build_template_params(body.template, order)
+    except _V2_BUILD_ERRORS as exc:
+        logger.warning("admin v2 payload not built: type=%s", type(exc).__name__)
+        _audit("admin_template_resend", "failure", resource=f"thread:{thread_id}")
+        response.status_code = 502
+        return {"ok": False, "error": "could not build template"}
+
+    # Overlay the admin's edits onto ONLY the language actually being sent; the OTHER language keeps
+    # the order's own derived defaults. An edited text applies to one language -- we never invent a
+    # translation -- so a later Hindi lang-switch resend (which replays body_params_hi) carries the
+    # order's valid Hindi defaults, never the admin's English free text. order_id is read-only, so a
+    # `values["order_id"]` is ignored; any `values` key that is not one of this template's fields is
+    # dropped. order identity is then force-pinned in BOTH languages so the visible order text can
+    # never desync from the server-built Confirm button / URL.
+    target = params_hi if lang == "hi" else params_en
+    editable = {f.key for f in tmpl.fields if not f.read_only}
+    for key, value in body.values.items():
+        if key in editable:
+            target[key] = value
+    params_en["order_id"] = order.name
+    params_hi["order_id"] = order.name
+
+    # build_payload (inside v2_fulfillment_payload) runs every param through _safe: whitespace
+    # (incl. newlines/tabs) is collapsed and a blank becomes EMPTY_PARAM_PLACEHOLDER, so an edited
+    # value can never reach Meta as "" or carry formatting. Image/URL-suffix are server-built here;
+    # the Confirm button payload (v2_cod only) is the order's own gid.
+    awb = first_fulfillment_awb(order) if tmpl.has_url_button else None
+    image_url = await order_created_image(c, order.gid) if tmpl.has_image_header else None
+    payload = await v2_fulfillment_payload(
+        c,
+        template=body.template,
+        phone_e164=user_id,
+        params=(params_en, params_hi),
+        awb=awb,
+        header_image=tmpl.has_image_header,
+        image_url=image_url,
     )
+    if tmpl.has_confirm_button:
+        payload["buttons"] = [f"order:confirm:{order.gid}"]
 
     # Prefix is "admin_resend:" (registered in outbox_drain.py's _DEDUPE_PREFIXES), followed
     # immediately by the order's gid (required: _gid_from_dedupe_key needs the text right after
@@ -1617,23 +1634,16 @@ async def send_admin_template(
     # repeat resend of the SAME template for the SAME order never collides on dedupe_key -- this
     # is a deliberate repeat, not a dedupe-guarded automatic trigger.
     # WARNING (Finding 9): _gid_from_dedupe_key's return value for this "admin_resend:" prefix is
-    # NOT a clean order gid -- it is "gid://shopify/Order/123:cod_confirmation:<uuid>" (trailing
-    # template-key + uuid text). It passes the startswith("gid://") check but must NEVER be used
-    # for anything beyond a truthy/None validity check. The ONLY mapping-status write in the drain
-    # is gated on the DIFFERENT order-confirmation prefix family, so this is safe today; do not add
-    # any new gid-consuming behavior keyed off an admin_resend dedupe_key.
+    # NOT a clean order gid -- it is "gid://shopify/Order/123:v2_cod:<uuid>" (trailing template-key
+    # + uuid text). It passes the startswith("gid://") check but must NEVER be used for anything
+    # beyond a truthy/None validity check. The ONLY mapping-status write in the drain is gated on
+    # the DIFFERENT order-confirmation prefix family, so this is safe today; do not add any new
+    # gid-consuming behavior keyed off an admin_resend dedupe_key.
     draft = OutboundDraft(
         dedupe_key=f"admin_resend:{order.gid}:{body.template}:{uuid.uuid4()}",
         kind="admin_template_resend",
         phone_e164=user_id,
-        payload_json=json.dumps(
-            {
-                "template": body.template,
-                "language": tmpl.language,
-                "body_params": body_params,
-                "buttons": button_payloads,
-            }
-        ),
+        payload_json=json.dumps(payload),
     )
     outbound_id = await c.ingest.enqueue_outbound(draft)
     if outbound_id is None:

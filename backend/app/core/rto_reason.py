@@ -21,12 +21,23 @@ _OTHER: Final = RtoReason(
     "the courier could not complete the delivery", "कूरियर डिलीवरी पूरी नहीं कर सका"
 )
 
+# Word-boundary / customer-context patterns: a bare substring ("reject" in "rejected by hub",
+# "absent" in a manifest note, "unavailable" in "address unavailable") must NOT imply a customer
+# cause. Rules are checked in order; the address rule claims "address unavailable" before the
+# availability rule can.
 _RULES: Final[tuple[tuple[re.Pattern[str], RtoReason], ...]] = (
-    (re.compile(r"refus|reject|not interested"), _REFUSED),
     (
         re.compile(
-            r"incorrect address|wrong address|incomplete address|address (?:not found|incomplete"
-            r"|incorrect|issue)|consignee (?:not found|unknown)|no such (?:address|consignee)"
+            r"\brefus(?:e|ed|al|ing)\b|\bnot interested\b"
+            r"|(?:customer|consignee|recipient)\s+reject"
+        ),
+        _REFUSED,
+    ),
+    (
+        re.compile(
+            r"incorrect address|wrong address|incomplete address"
+            r"|address (?:not found|incomplete|incorrect|issue|unavailable|unclear)"
+            r"|consignee (?:not found|unknown)|no such (?:address|consignee)"
         ),
         _ADDRESS,
     ),
@@ -39,7 +50,9 @@ _RULES: Final[tuple[tuple[re.Pattern[str], RtoReason], ...]] = (
     ),
     (
         re.compile(
-            r"not available|unavailable|door (?:locked|closed)|premises closed|shop closed|absent"
+            r"\bnot available\b|(?:customer|consignee|recipient)\s+unavailable"
+            r"|door (?:locked|closed)|premises closed|shop closed"
+            r"|(?:customer|consignee|recipient|self)\s+absent|nobody (?:available|home)"
         ),
         _NOT_AVAILABLE,
     ),

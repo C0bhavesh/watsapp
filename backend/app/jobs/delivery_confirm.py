@@ -182,14 +182,17 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
             elif tracking is not None and tracking.is_rto():
                 # A returned shipment: record it, NEVER congratulate the customer.
                 # apply_tracking_status writes the same snapshot, derives `rto`, and sends the RTO
-                # message once when the scan is fresh (never the genuine-delivery message).
-                await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "rto")
+                # message once when the scan is fresh (never the genuine-delivery message). Run it
+                # FIRST and only mark the row `rto` after it succeeds: if it raises, the row stays
+                # `pending` and the next run retries it (the outbox dedupe key prevents a double
+                # send), instead of being stranded in a terminal state with no message ever sent.
                 await apply_tracking_status(
                     c,
                     TrackingTarget(row.fulfillment_gid, row.order_gid, awb or ""),
                     tracking,
                     now=now,
                 )
+                await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "rto")
                 rto += 1
             else:
                 # ad2ship unreadable (None) or a non-terminal state -> Shopify fallback.

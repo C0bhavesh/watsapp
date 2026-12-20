@@ -241,6 +241,50 @@ async def test_rto_found_by_ad2ship_also_messages_the_customer_once(
     assert len([k for k in c.ingest.outbound if k == key]) == 1  # type: ignore[attr-defined]
 
 
+async def test_rto_apply_failure_leaves_row_pending_and_retries_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # If apply_tracking_status raises, the confirmation row must stay pending so the next run
+    # retries it (the dedupe key prevents a double send). state=rto only after apply succeeds.
+    c = get_container()
+    _install_sender(monkeypatch)
+    sends: list[float] = []
+
+    async def _spy(container: object, outbound_id: int | None, timeout: float = 3.0) -> None:
+        sends.append(timeout)
+
+    monkeypatch.setattr("app.channels.shopify_webhook.send_inline_outbound", _spy)
+    _install_ad2ship(
+        monkeypatch,
+        tracking("rto_delivered", scan_on=ist_today(datetime.now(UTC)), remark="Customer refused"),
+    )
+    await _seed()
+
+    import app.jobs.delivery_confirm as dc
+
+    real_apply = dc.apply_tracking_status
+    calls = {"n": 0}
+
+    async def flaky_apply(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return await real_apply(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.jobs.delivery_confirm.apply_tracking_status", flaky_apply)
+
+    first = await run_delivery_confirm(c)
+    assert first["rto"] == 0 and first["errors"] == 1
+    assert _confirmation_state(FUL_GID) == "pending"
+    key = f"fulfillment_rto:{FUL_GID}"
+    assert key not in c.ingest.outbound  # type: ignore[attr-defined]
+
+    second = await run_delivery_confirm(c)
+    assert second["rto"] == 1
+    assert _confirmation_state(FUL_GID) == "rto"
+    assert len([k for k in c.ingest.outbound if k == key]) == 1  # type: ignore[attr-defined]
+
+
 async def test_stored_rto_short_circuits_before_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

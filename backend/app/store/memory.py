@@ -16,7 +16,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.shopify.models import (
-    TERMINAL_SHIPMENT_STATES,
+    LADDER_TERMINAL_STATES,
     Customer,
     Fulfillment,
     LineItem,
@@ -398,7 +398,7 @@ class InMemoryIngestStore:
             existing = fmap.get(fulfillment_gid)
             if existing is None:
                 continue
-            keep_existing = existing.shipment_status in TERMINAL_SHIPMENT_STATES or (
+            keep_existing = existing.shipment_status in LADDER_TERMINAL_STATES or (
                 status_rank(existing.shipment_status) > status_rank(shipment_status)
             )
             new_status = existing.shipment_status if keep_existing else shipment_status

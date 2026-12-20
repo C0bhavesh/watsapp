@@ -55,6 +55,47 @@ async def test_terminal_status_is_never_overwritten() -> None:
     assert await store.set_fulfillment_shipment_status(fgid, "delivered") == "rto"
 
 
+_TERMINALS = ("delivered", "rto", "failure", "cancelled", "undelivered")
+
+
+@pytest.mark.parametrize("stored", _TERMINALS)
+@pytest.mark.parametrize("new", _TERMINALS)
+async def test_every_rank4_terminal_is_never_overwritten(stored: str, new: str) -> None:
+    # The ladder guard uses a strict `>` on rank, so two rank-4 states (e.g. a stored `cancelled`
+    # then an incoming `rto`) must be held by the terminal check, not the rank compare. All rank-4
+    # states are terminal in BOTH stores.
+    _, fgid = await seed_fulfillment(3)
+    store = get_container().ingest
+    await store.set_fulfillment_shipment_status(fgid, stored)
+    assert await store.set_fulfillment_shipment_status(fgid, new) == stored
+
+
+def test_ladder_terminal_states_are_exactly_the_rank4_states() -> None:
+    from app.shopify.models import LADDER_TERMINAL_STATES, STATUS_RANK
+
+    assert LADDER_TERMINAL_STATES == frozenset(s for s, r in STATUS_RANK.items() if r == 4)
+    assert LADDER_TERMINAL_STATES == {
+        "delivered",
+        "rto",
+        "failure",
+        "cancelled",
+        "undelivered",
+    }
+
+
+def test_postgres_rank_sql_is_built_from_the_constant() -> None:
+    # The Postgres ladder SQL cannot be run here (no DB); assert the generated strings instead.
+    from app.store.postgres import _rank_sql, _terminal_in_sql
+
+    assert _rank_sql("x") == (
+        "(CASE x WHEN 'in_transit' THEN 1 WHEN 'picked_up' THEN 1 WHEN 'in_city' THEN 2 "
+        "WHEN 'out_for_delivery' THEN 3 WHEN 'attempted_delivery' THEN 3 WHEN 'delivered' THEN 4 "
+        "WHEN 'rto' THEN 4 WHEN 'failure' THEN 4 WHEN 'cancelled' THEN 4 "
+        "WHEN 'undelivered' THEN 4 ELSE 0 END)"
+    )
+    assert _terminal_in_sql() == "('cancelled','delivered','failure','rto','undelivered')"
+
+
 async def test_snapshot_is_written_even_when_status_is_held() -> None:
     _, fgid = await seed_fulfillment(4)
     store = get_container().ingest

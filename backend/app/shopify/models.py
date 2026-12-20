@@ -121,13 +121,13 @@ class Fulfillment:
         return bool(self.tracking_number or self.tracking_url)
 
 
-# The normalized `shipment_status` tokens past which no further movement is expected. The single
-# source of truth shared by every Python reader/writer of `Fulfillment.shipment_status` -- the
-# store's monotonic guard (`store/memory.py`), the delivery sweep (`jobs/delivery_confirm.py`),
-# and the order-tracking agent (`agents/order_tracking.py`) -- so the set can never drift between
-# them. `"failure"` is currently unreachable (no writer produces it) but kept for forward-compat.
-# NOTE: `store/postgres.py` re-states these as a SQL literal (`IN ('delivered','failure','rto')`)
-# because SQL cannot import a Python frozenset -- keep the two in sync by hand if this changes.
+# The normalized `shipment_status` tokens past which no further movement is expected. Shared by the
+# delivery sweep (`jobs/delivery_confirm.py`), the order-tracking agent (`agents/order_tracking.py`)
+# and the tracking sweep's "settled" count. `"failure"` is currently unreachable (no writer produces
+# it) but kept for forward-compat.
+# NOTE: the STORE's forward-only ladder guard (memory.py + postgres.py) uses the WIDER
+# LADDER_TERMINAL_STATES (every rank-4 state) instead -- see below -- so a stored
+# `cancelled`/`undelivered` is also never regressed. Do not conflate the two sets.
 TERMINAL_SHIPMENT_STATES = frozenset({"delivered", "failure", "rto"})
 
 # Forward-only ladder for `shipment_status`. A write whose rank is LOWER than the stored rank is
@@ -150,6 +150,17 @@ STATUS_RANK: dict[str, int] = {
 
 def status_rank(status: str | None) -> int:
     return STATUS_RANK.get(status or "", 0)
+
+
+# The ladder's terminal floor: every rank-4 state. Once one is stored it is NEVER overwritten by a
+# later write (the forward-only guard uses a strict `>` on rank, so two rank-4 states -- e.g. a
+# stored `cancelled` and an incoming `rto` -- are held by THIS set, not the rank compare). Derived
+# from STATUS_RANK so adding a rank-4 token updates the in-memory guard and the Postgres SQL at
+# once. Distinct from TERMINAL_SHIPMENT_STATES (the narrower delivered/failure/rto set other readers
+# use); this one governs only the store's forward-only ladder.
+LADDER_TERMINAL_STATES: frozenset[str] = frozenset(
+    status for status, rank in STATUS_RANK.items() if rank == 4
+)
 
 
 @dataclass(frozen=True)

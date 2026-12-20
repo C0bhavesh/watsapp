@@ -18,6 +18,7 @@ from app.core.intake_models import (
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone
 from app.shopify.models import (
+    LADDER_TERMINAL_STATES,
     STATUS_RANK,
     Customer,
     Fulfillment,
@@ -58,10 +59,26 @@ from app.store.pg_factory import LazyPool
 logger = logging.getLogger(__name__)
 
 
+# STATUS_RANK tokens/ranks are interpolated straight into SQL (never parameterized), so validate at
+# import that every key is a safe bare identifier and every rank an int. STATUS_RANK is a code
+# constant today; this guards against a future edit slipping in an unsafe key or a non-int rank.
+_STATUS_KEY_RE = re.compile(r"^[a-z_]+$")
+for _status, _rank in STATUS_RANK.items():
+    if not _STATUS_KEY_RE.match(_status) or not isinstance(_rank, int) or isinstance(_rank, bool):
+        raise ValueError(f"unsafe STATUS_RANK entry: {_status!r}={_rank!r}")
+
+
 def _rank_sql(expr: str) -> str:
-    # Built only from the constant STATUS_RANK table (never user input).
+    # Built only from the constant STATUS_RANK table (validated above; never user input).
     whens = " ".join(f"WHEN '{status}' THEN {rank}" for status, rank in STATUS_RANK.items())
     return f"(CASE {expr} {whens} ELSE 0 END)"
+
+
+def _terminal_in_sql() -> str:
+    # The rank-4 terminal floor as a SQL IN-list, derived from the SAME constant as the ranks (via
+    # LADDER_TERMINAL_STATES) so the two never drift. Sorted for a stable, testable string.
+    quoted = ",".join(f"'{status}'" for status in sorted(LADDER_TERMINAL_STATES))
+    return f"({quoted})"
 
 
 def _rows_affected(tag: str) -> int:
@@ -861,7 +878,7 @@ class PostgresIngestStore:
             stored = await conn.fetchval(
                 "UPDATE fulfillments SET "
                 "shipment_status = CASE "
-                "WHEN fulfillments.shipment_status IN ('delivered','failure','rto') "
+                f"WHEN fulfillments.shipment_status IN {_terminal_in_sql()} "
                 "THEN fulfillments.shipment_status "
                 f"WHEN {_rank_sql('fulfillments.shipment_status')} > {_rank_sql('$2::text')} "
                 "THEN fulfillments.shipment_status "

@@ -52,6 +52,7 @@ from app.core.health import KIND_TURN_FALLBACK, record_event
 from app.core.phone import E164_FIELD_PATTERN, normalize_phone
 from app.deps import Container, build_provider, get_container
 from app.jobs.outbox_drain import (
+    _AWAITING_ANSWER_STATUSES,
     OUTCOME_SENT,
     OUTCOME_SUPPRESSED,
     _order_awaits_answer,
@@ -615,9 +616,10 @@ class TemplateSendRequest(BaseModel):
 
     order_name: str = Field(max_length=64)
     template: str = Field(max_length=64)
-    values: dict[str, Annotated[str, StringConstraints(max_length=1024)]] = Field(
-        default_factory=dict
-    )
+    values: dict[
+        Annotated[str, StringConstraints(max_length=64)],
+        Annotated[str, StringConstraints(max_length=1024)],
+    ] = Field(default_factory=dict, max_length=16)
 
 
 class ErasureRequest(BaseModel):
@@ -1478,25 +1480,46 @@ async def send_manual_reply(
 
 # Admin-edited text is placed in a WhatsApp template body param: Meta rejects a param carrying a
 # control/format character (NUL, bidi overrides, zero-width), and such characters are also a
-# spoofing/log-injection vector. Strip them, collapse whitespace (so a pasted multi-line value never
-# reaches the param with raw newlines/tabs), and leave the blank->placeholder step to build_payload.
-_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
+# spoofing/log-injection vector. Strip every C* category -- control (Cc), format (Cf), lone
+# surrogate (Cs, e.g. a JSON \ud800 that must never reach the JSON-encoder/Meta) and private-use
+# (Co) -- EXCEPT ZWNJ (U+200C) and ZWJ (U+200D): Hindi/Gujarati conjunct and half-forms, and emoji
+# ZWJ sequences, depend on those two. This still removes bidi overrides/isolates (U+202A-202E,
+# U+2066-2069), zero-width space (U+200B), BOM/ZWNBSP (U+FEFF), the invisible word/math joiners
+# (U+2060-2064), soft hyphen (U+00AD) and NUL. Whitespace is collapsed (so a pasted multi-line value
+# never reaches the param with raw newlines/tabs); the blank->placeholder step is build_payload's.
+_STRIP_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co"})
+_KEEP_FORMAT_CHARS = frozenset({"\u200c", "\u200d"})  # ZWNJ, ZWJ -- Indic conjuncts / emoji
 
 
 def _sanitize_edit(value: str) -> str:
     collapsed = " ".join(value.split())
-    return "".join(ch for ch in collapsed if unicodedata.category(ch) not in _CONTROL_CATEGORIES)
+    return "".join(
+        ch
+        for ch in collapsed
+        if ch in _KEEP_FORMAT_CHARS or unicodedata.category(ch) not in _STRIP_CATEGORIES
+    )
 
 
 async def _cod_still_offerable(c: Container, phone_e164: str, order_gid: str) -> bool:
     """True only while the order is still awaiting an answer (pending/template_sent) -- the same
     gate the Hindi-replay path uses for v2_cod. Fails CLOSED: a lookup error means do NOT offer the
-    Confirm-button template (a stale Confirm button must never go out), degrading safely."""
+    Confirm-button template (a stale Confirm button must never go out), degrading safely. Used by
+    the single-order POST path; the GET list uses _awaits_answer_in against prefetched mappings."""
     try:
         return await _order_awaits_answer(c, phone_e164, order_gid)
     except Exception as exc:
         logger.warning("admin v2_cod awaits-answer check failed: type=%s", type(exc).__name__)
         return False
+
+
+def _awaits_answer_in(mappings: list[MappingView], order_gid: str) -> bool:
+    """awaits-answer check against an ALREADY-FETCHED mapping list, so the GET template list fetches
+    the phone's mappings ONCE per request instead of once per eligible COD order. Mirrors
+    outbox_drain._order_awaits_answer; order not found -> False (fail closed)."""
+    for mapping in mappings:
+        if mapping.order_gid == order_gid:
+            return mapping.status in _AWAITING_ANSWER_STATUSES
+    return False
 
 
 @admin_router.get("/conversations/{thread_id}/templates", dependencies=[Depends(require_admin)])
@@ -1524,6 +1547,15 @@ async def list_templates(request: Request, thread_id: int) -> dict[str, object]:
     except Exception as exc:
         logger.warning("admin mirror lookup degraded (template list): type=%s", type(exc).__name__)
         orders = []
+    # Fetch the phone's recent mappings ONCE for the whole request: v2_cod's awaits-answer gate is
+    # evaluated per eligible COD order, and a per-order lookup would be O(orders) DB round-trips. A
+    # lookup failure yields an empty list, so every v2_cod fails CLOSED (not offered) -- the same
+    # safe degrade _cod_still_offerable gives for the single-order POST path.
+    try:
+        mappings = await c.ingest.find_mappings_by_phone(user_id, limit=50)
+    except Exception as exc:
+        logger.warning("admin mappings lookup degraded (templates): type=%s", type(exc).__name__)
+        mappings = []
     order_payloads: list[dict[str, object]] = []
     for order in orders:
         templates: list[dict[str, object]] = []
@@ -1531,8 +1563,9 @@ async def list_templates(request: Request, thread_id: int) -> dict[str, object]:
             if not tmpl.applies(order):
                 continue
             # v2_cod additionally requires the order to still be awaiting an answer (its Confirm
-            # button is meaningless once confirmed/cancelled) -- an async check on top of applies.
-            if key == V2_COD and not await _cod_still_offerable(c, user_id, order.gid):
+            # button is meaningless once confirmed/cancelled) -- a check on top of applies, against
+            # the once-per-request mapping list.
+            if key == V2_COD and not _awaits_answer_in(mappings, order.gid):
                 continue
             try:
                 params_en, params_hi = tmpl.build_params(order)

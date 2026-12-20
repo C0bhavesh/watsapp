@@ -2972,15 +2972,15 @@ def test_send_template_v2_cod_rejected_for_confirmed_order(
 def test_list_templates_v2_cod_omitted_when_awaits_answer_check_fails(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The awaits-answer gate fails CLOSED: if the lookup raises, v2_cod is simply not offered (a
-    stale Confirm button is worse than one missing template)."""
+    """The awaits-answer gate fails CLOSED: if the once-per-request mapping lookup raises, v2_cod is
+    simply not offered (a stale Confirm button is worse than one missing template)."""
     login(client)
     thread_id = _seed_order_for_thread(phone="+919876500084")
 
-    async def _boom(c, phone, order_gid):
+    async def _boom(phone_e164, limit=20):
         raise RuntimeError("mappings read down")
 
-    monkeypatch.setattr("app.admin.router._order_awaits_answer", _boom)
+    monkeypatch.setattr(get_container().ingest, "find_mappings_by_phone", _boom)
     resp = client.get(f"/admin/conversations/{thread_id}/templates")
     assert resp.status_code == 200
     assert "v2_cod" not in _template_keys(resp)
@@ -3171,6 +3171,160 @@ def test_send_template_url_button_rejected_when_fulfillment_has_no_awb(
     )
     assert resp.status_code == 400
     assert len(fake.calls) == 0
+
+
+def test_send_template_preserves_indic_zwj_and_zwnj(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ZWJ (U+200D) and ZWNJ (U+200C) are category Cf but are NOT stripped: Hindi/Gujarati
+    conjunct and half-forms (and emoji ZWJ sequences) depend on them. A Devanagari string carrying
+    both must reach the body param byte for byte."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(order_name="tavas5092", phone="+919876500092")
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.ZWJ", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    # क + ZWJ + ष (half-form request) and न + ZWNJ + क (joiner suppressed).
+    indic = "क\u200dष न\u200cक"
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5092", "template": "v2_cod", "values": {"customer_name": indic}},
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["body_params"]["customer_name"] == indic
+
+
+def test_send_template_strips_bidi_zero_width_and_bom(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dangerous invisibles are still removed: bidi isolate/override (U+2066, U+202E),
+    zero-width space (U+200B), BOM (U+FEFF), word-joiner (U+2060) and soft hyphen (U+00AD)."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(order_name="tavas5093", phone="+919876500093")
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.BIDI", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    dirty = "A\u2066B\u202eC\u200bD\ufeffE\u2060F\u00adG"
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={"order_name": "tavas5093", "template": "v2_cod", "values": {"customer_name": dirty}},
+    )
+    assert resp.status_code == 200
+    assert fake.calls[0]["body_params"]["customer_name"] == "ABCDEFG"
+
+
+def test_sanitize_edit_strips_lone_surrogate_and_private_use() -> None:
+    """Defence in depth: should a lone surrogate (Cs, e.g. a decoded JSON \\ud800) or a private-use
+    char (Co) ever reach _sanitize_edit, it is stripped so it can never be JSON-encoded to Meta."""
+    from app.admin.router import _sanitize_edit
+
+    assert _sanitize_edit("safe\ud800name") == "safename"
+    assert _sanitize_edit("a\ue000b") == "ab"
+
+
+def test_send_template_lone_surrogate_body_does_not_502(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raw body carrying a lone-surrogate escape (\\ud800) must never 502: pydantic's JSON parser
+    rejects it at the boundary (422), so it never reaches Meta or the JSON-encoder."""
+    from app.admin.controls import AdminControls, save_controls
+    from app.channels.whatsapp_sender import SendResult
+
+    login(client)
+    _seed_whatsapp_config()
+    asyncio.run(save_controls(get_container().config, AdminControls(send_mode="live")))
+    thread_id = _seed_order_for_thread(order_name="tavas5094", phone="+919876500094")
+    fake = _FakeTemplateSender(SendResult(ok=True, status_code=200, wamid="w.SUR", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", fake)
+
+    raw = (
+        '{"order_name": "tavas5094", "template": "v2_cod",'
+        ' "values": {"customer_name": "a\\ud800b"}}'
+    )
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        content=raw.encode("ascii"),
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code != 502
+    assert resp.status_code in (200, 422)
+    if resp.status_code == 200:
+        assert "\ud800" not in fake.calls[0]["body_params"]["customer_name"]
+    else:
+        assert len(fake.calls) == 0  # rejected at parse, never sent
+
+
+def test_send_template_rejects_too_many_values(client: TestClient) -> None:
+    """The values dict is bounded (max 16 entries) so no unbounded map rides the request body."""
+    login(client)
+    _seed_whatsapp_config()
+    thread_id = _seed_order_for_thread(order_name="tavas5096", phone="+919876500096")
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5096",
+            "template": "v2_cod",
+            "values": {f"k{i}": "v" for i in range(17)},
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_send_template_rejects_oversized_value_key(client: TestClient) -> None:
+    """Each values KEY is bounded (max 64 chars); an oversized key is a clean 422."""
+    login(client)
+    _seed_whatsapp_config()
+    thread_id = _seed_order_for_thread(order_name="tavas5097", phone="+919876500097")
+    resp = client.post(
+        f"/admin/conversations/{thread_id}/templates",
+        json={
+            "order_name": "tavas5097",
+            "template": "v2_cod",
+            "values": {"k" * 65: "v"},
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_list_templates_fetches_mappings_once_for_several_cod_orders(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The v2_cod awaits-answer gate is checked per eligible COD order, but the phone's mappings are
+    fetched ONCE per request -- not once per order (which would be O(orders) round-trips)."""
+    login(client)
+    phone = "+919876500098"
+    thread_id = 0
+    for i in range(3):
+        thread_id = _seed_order_for_thread(
+            order_name=f"tavas510{i}",
+            phone=phone,
+            order_gid=f"gid://shopify/Order/5010{i}",
+        )
+
+    calls = {"n": 0}
+    real = get_container().ingest.find_mappings_by_phone
+
+    async def _counting(phone_e164, limit=20):
+        calls["n"] += 1
+        return await real(phone_e164, limit=limit)
+
+    monkeypatch.setattr(get_container().ingest, "find_mappings_by_phone", _counting)
+    resp = client.get(f"/admin/conversations/{thread_id}/templates")
+    assert resp.status_code == 200
+    # Three COD orders each offer v2_cod; the mapping lookup must still be one call total.
+    assert len(resp.json()["orders"]) == 3
+    assert all("v2_cod" in {t["key"] for t in o["templates"]} for o in resp.json()["orders"])
+    assert calls["n"] == 1
 
 
 # --- Cheap thread-activity poll endpoint (2026-08-29 egress work) ---

@@ -26,9 +26,14 @@ from app.channels.shopify_orders import choose_language
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_inbound import InboundButton, InboundInteractive
 from app.channels.whatsapp_sender import WhatsAppSendError, send_buttons, send_text
+from app.core.address_flow import commit_pending_address
 from app.core.address_gate import pincode_gate
-from app.core.address_payloads import decode_correct_payload
-from app.core.address_rules import ADDRESS_CONFIRM_ACTION, ADDRESS_CONFIRMED_TAG
+from app.core.address_payloads import decode_correct_payload, decode_update_payload
+from app.core.address_rules import (
+    ADDRESS_CONFIRM_ACTION,
+    ADDRESS_CONFIRMED_TAG,
+    ADDRESS_UPDATE_ACTION,
+)
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
 from app.core.language_switch import stored_language
@@ -64,6 +69,7 @@ _MUTATION_AUDIT_ACTION: dict[str, str] = {
     "cancel_confirm": "cancel_requested",
     "size_confirm": SIZE_CHANGE_ACTION,
     "address_ok": ADDRESS_CONFIRM_ACTION,
+    "address_update": ADDRESS_UPDATE_ACTION,
 }
 
 
@@ -89,7 +95,7 @@ def _has_any_tag(order_tags: tuple[str, ...], wanted: list[str]) -> bool:
 
 def _parse_payload(payload: str) -> tuple[str, str] | None:
     """(action, gid) or None; action is one of confirm, cancel, cancel_confirm, cancel_abort,
-    size_confirm, size_keep, address_ok.
+    size_confirm, size_keep, address_ok, address_update.
 
     The two size prefixes are matched FIRST (the returned gid is the ORDER gid) so a shorter
     cancel/confirm prefix can never shadow them. Two-token cancel prefixes are matched before the
@@ -106,6 +112,9 @@ def _parse_payload(payload: str) -> tuple[str, str] | None:
     correct_gid = decode_correct_payload(payload)
     if correct_gid is not None:
         return ("address_ok", correct_gid)
+    update = decode_update_payload(payload)
+    if update is not None:
+        return ("address_update", update[1])
     for prefix, action in (
         ("order:cancel:confirm:", "cancel_confirm"),
         ("order:cancel:abort:", "cancel_abort"),
@@ -247,6 +256,8 @@ async def dispatch_button(c: Container, event: Event) -> None:
             await _handle_size_keep(c, cfg, event, auth, lang)
         elif action == "address_ok":
             await _handle_address_ok(c, cfg, event, auth, lang, gid)
+        elif action == "address_update":
+            await _handle_address_update(c, cfg, event, auth, controls, lang)
         else:  # cancel_abort
             await safe_send_text(c, cfg, event.wa_id, copy_for("cancel_kept", lang))
     except ShopifyError as exc:
@@ -266,7 +277,9 @@ async def dispatch_button(c: Container, event: Event) -> None:
                 "error",
                 _shopify_error_detail(exc),
             )
-        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
+        # The address pending row is already spent, so a generic "try again" would mislead.
+        failed_key = "address_failed" if action == "address_update" else "error_fallback"
+        await safe_send_text(c, cfg, event.wa_id, copy_for(failed_key, lang))
     except Exception:
         logger.exception("button dispatch: unexpected error for action=%s", action)
         await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
@@ -331,6 +344,28 @@ async def _handle_address_ok(
         gid, ADDRESS_CONFIRM_ACTION, event.wa_id, event.message_id, "ok", None
     )
     await safe_send_text(c, cfg, event.wa_id, confirmed_text)
+
+
+async def _handle_address_update(
+    c: Container,
+    cfg: WhatsAppConfig,
+    event: Event,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    lang: str,
+) -> None:
+    """The deterministic "Yes, update address" tap. A ShopifyError propagates to the dispatcher."""
+    decoded = decode_update_payload(_payload_of(event))
+    if decoded is None:
+        # Defensive type-narrowing only: we reach here because _parse_payload already decoded it.
+        await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
+        return
+    outcome = await commit_pending_address(
+        c.shopify, c.ingest, auth, decoded[0], event.wa_id, event.message_id, lang
+    )
+    if outcome.handoff:
+        await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
+    await safe_send_text(c, cfg, event.wa_id, outcome.text)
 
 
 async def _handle_cancel_request(

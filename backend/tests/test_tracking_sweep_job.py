@@ -70,13 +70,13 @@ async def test_runs_without_any_switch(monkeypatch: pytest.MonkeyPatch, sends: l
 async def test_in_city_then_out_for_delivery_each_message_once(
     monkeypatch: pytest.MonkeyPatch, sends: list[float]
 ) -> None:
-    _, fgid = await seed_fulfillment(2002, city="Surat")
-    by_awb = {"AWB2002": tracking("in_transit", scan_on=TODAY, city="Surat Hub")}
+    _, fgid = await seed_fulfillment(2002, city="Ahmedabad")
+    by_awb = {"AWB2002": tracking("in_transit", scan_on=TODAY, city="Ahmedabad Hub")}
     _ad2ship(monkeypatch, by_awb)
     c = get_container()
     assert (await run_tracking_sweep(c))["in_city"] == 1
     # Re-check is gated by the 50 minute window: age the stored check, then sweep again.
-    by_awb["AWB2002"] = tracking("out_for_delivery", scan_on=TODAY, city="Surat")
+    by_awb["AWB2002"] = tracking("out_for_delivery", scan_on=TODAY, city="Ahmedabad")
     await c.ingest.set_fulfillment_shipment_status(
         fgid, "in_city", checked_at=NOW - timedelta(hours=2)
     )

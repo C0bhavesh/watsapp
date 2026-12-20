@@ -18,14 +18,22 @@ MESSAGE_KIND_FOR_STATUS: Final = {
 }
 # ad2ship gives the last scan as a DATE, so "under 48 hours" is: scanned today or yesterday (IST).
 _MAX_SCAN_AGE_DAYS: Final = 1
+# Every parcel ships from Surat, Gujarat (owner, 2026-12-20), so a Surat-bound parcel's own-city
+# scan is the origin scan, not an arrival -- never the "In your city" trigger.
+ORIGIN_CITY: Final = "Surat"
 
 
 def derive_status(t: Ad2shipTracking, delivery_city: str | None) -> str | None:
     """The status to store for this snapshot, or None when it must not be written (a raw terminal
     badge without upstream confirmation). `in_transit` becomes `in_city` only when the courier's
-    scan city matches the delivery city; `picked_up` never does (that is the origin scan)."""
+    scan city matches the delivery city AND that city is not the origin (a Surat-bound parcel's
+    own-city scan is the origin scan); `picked_up` never does (that too is the origin scan)."""
     status = normalized_shipment_status(t)
-    if status == "in_transit" and cities_match(t.current_city, delivery_city):
+    if (
+        status == "in_transit"
+        and cities_match(t.current_city, delivery_city)
+        and not cities_match(delivery_city, ORIGIN_CITY)
+    ):
         return "in_city"
     return status
 

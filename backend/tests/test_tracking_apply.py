@@ -49,8 +49,8 @@ def _keys() -> list[str]:
 
 
 async def test_fresh_in_city_scan_is_stored_and_messaged_once(sends: list[float]) -> None:
-    _, fgid = await seed_fulfillment(1, city="Surat")
-    snap = tracking("in_transit", scan_on=TODAY, city="Surat Hub", expected="Dec 20, 2026")
+    _, fgid = await seed_fulfillment(1, city="Ahmedabad")
+    snap = tracking("in_transit", scan_on=TODAY, city="Ahmedabad Hub", expected="Dec 20, 2026")
     first = await apply_tracking_status(get_container(), _target(1), snap, now=NOW)
     assert (first.status, first.notified) == ("in_city", "fulfillment_in_city")
     payload = _payload(f"fulfillment_in_city:{fgid}")
@@ -58,7 +58,7 @@ async def test_fresh_in_city_scan_is_stored_and_messaged_once(sends: list[float]
     assert payload["body_params"] == {  # type: ignore[comparison-overlap]
         "customer_name": "Suman B",
         "order_id": "tavas1",
-        "city_name": "Surat",
+        "city_name": "Ahmedabad",
         "delivery_date": "Dec 20, 2026",
     }
     assert payload["url_suffix"] == "AWB1"
@@ -69,10 +69,20 @@ async def test_fresh_in_city_scan_is_stored_and_messaged_once(sends: list[float]
 
 
 async def test_a_stale_scan_is_recorded_silently(sends: list[float]) -> None:
-    await seed_fulfillment(2)
-    snap = tracking("in_transit", scan_on=TODAY - timedelta(days=3), city="Surat")
+    await seed_fulfillment(2, city="Ahmedabad")
+    snap = tracking("in_transit", scan_on=TODAY - timedelta(days=3), city="Ahmedabad")
     result = await apply_tracking_status(get_container(), _target(2), snap, now=NOW)
     assert (result.status, result.notified) == ("in_city", None)
+    assert _keys() == [] and sends == []
+
+
+async def test_surat_bound_in_transit_scan_writes_no_in_city_row(sends: list[float]) -> None:
+    # Surat is the fixed origin (owner, 2026-12-20): a fresh scan in a Surat-bound parcel's own
+    # city is the origin scan, so the status stays in_transit and no in-city message fires.
+    await seed_fulfillment(12, city="Surat")
+    snap = tracking("in_transit", scan_on=TODAY, city="Surat Hub", expected="Dec 20, 2026")
+    result = await apply_tracking_status(get_container(), _target(12), snap, now=NOW)
+    assert (result.status, result.notified) == ("in_transit", None)
     assert _keys() == [] and sends == []
 
 

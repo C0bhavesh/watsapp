@@ -37,6 +37,7 @@ from app.store.base import (
     V2_RESEND_LOOKBACK_DAYS,
     ConversationSummary,
     DeletionResult,
+    DueAddressPrompt,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -48,6 +49,7 @@ from app.store.base import (
     OutboundEntry,
     OutboundRetryInfo,
     OutboundView,
+    PendingAddress,
     PendingDeliveryConfirmation,
     StoredInboundImage,
     StoredMessage,
@@ -1492,6 +1494,11 @@ class PostgresIngestStore:
                     phone_e164,
                     linked_customer_gids,
                 )
+                # Staged address-change rows carry the customer's full new shipping address (PII).
+                # Not surfaced in DeletionResult (no new field); erased atomically with the rest.
+                await conn.execute(
+                    "DELETE FROM pending_address_changes WHERE phone_e164 = $1", phone_e164
+                )
         return DeletionResult(
             order_mappings=_rows_affected(mappings),
             outbound_messages=_rows_affected(outbound),
@@ -1937,6 +1944,106 @@ class PostgresIngestStore:
                 order_gid,
                 status,
             )
+
+    async def set_address_due(self, order_gid: str, due_at: datetime) -> None:
+        # Earlier-wins (a COD Confirm tap pulls it forward, never back); inert once the prompt was
+        # sent or skipped. Deliberately leaves updated_at alone: the reminder sweep ages off it.
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings"
+                " SET address_due_at = LEAST(COALESCE(address_due_at, $2), $2)"
+                " WHERE order_gid = $1 AND address_sent_at IS NULL"
+                " AND address_skip_reason IS NULL",
+                order_gid,
+                due_at,
+            )
+
+    async def find_due_address_prompts(
+        self, now: datetime, limit: int = 25
+    ) -> list[DueAddressPrompt]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT order_gid, phone_e164 FROM order_mappings"
+                " WHERE address_due_at IS NOT NULL AND address_due_at <= $1"
+                " AND address_sent_at IS NULL AND address_skip_reason IS NULL"
+                " ORDER BY address_due_at LIMIT $2",
+                now,
+                limit,
+            )
+        return [
+            DueAddressPrompt(
+                str(r["order_gid"]), None if r["phone_e164"] is None else str(r["phone_e164"])
+            )
+            for r in rows
+        ]
+
+    async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None:
+        async with self._pool.acquire() as conn:
+            if skip_reason is None:
+                await conn.execute(
+                    "UPDATE order_mappings SET address_sent_at = now() WHERE order_gid = $1",
+                    order_gid,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE order_mappings SET address_skip_reason = $2 WHERE order_gid = $1",
+                    order_gid,
+                    skip_reason,
+                )
+
+    async def create_pending_address(
+        self,
+        order_gid: str,
+        phone_e164: str,
+        address_json: str,
+        now: datetime,
+        expires_at: datetime,
+    ) -> int:
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE pending_address_changes SET state = 'superseded'"
+                    " WHERE order_gid = $1 AND state = 'pending'",
+                    order_gid,
+                )
+                await conn.execute(
+                    "DELETE FROM pending_address_changes WHERE phone_e164 = $1 AND expires_at < $2",
+                    phone_e164,
+                    now,
+                )
+                new_id = await conn.fetchval(
+                    "INSERT INTO pending_address_changes"
+                    " (order_gid, phone_e164, address_json, expires_at)"
+                    " VALUES ($1, $2, $3, $4) RETURNING id",
+                    order_gid,
+                    phone_e164,
+                    address_json,
+                    expires_at,
+                )
+        return int(new_id)
+
+    async def consume_pending_address(
+        self, pending_id: int, order_gid: str, now: datetime
+    ) -> PendingAddress | None:
+        # One atomic UPDATE ... RETURNING: of two concurrent taps exactly one wins.
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE pending_address_changes SET state = 'used'"
+                " WHERE id = $1 AND order_gid = $2 AND state = 'pending' AND expires_at > $3"
+                " RETURNING id, order_gid, phone_e164, address_json, expires_at",
+                pending_id,
+                order_gid,
+                now,
+            )
+        if row is None:
+            return None
+        return PendingAddress(
+            id=int(row["id"]),
+            order_gid=str(row["order_gid"]),
+            phone_e164=str(row["phone_e164"]),
+            address_json=str(row["address_json"]),
+            expires_at=row["expires_at"],
+        )
 
     async def record_order_action(
         self,

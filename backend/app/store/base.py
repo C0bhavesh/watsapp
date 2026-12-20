@@ -152,6 +152,21 @@ class MappingView:
 
 
 @dataclass(frozen=True)
+class DueAddressPrompt:
+    order_gid: str
+    phone_e164: str | None
+
+
+@dataclass(frozen=True)
+class PendingAddress:
+    id: int
+    order_gid: str
+    phone_e164: str
+    address_json: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
 class OutboundView:
     dedupe_key: str
     state: str
@@ -430,6 +445,40 @@ class IngestStore(Protocol):
     async def release_skipped_outbound(self, ids: list[int]) -> None: ...
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None: ...
+
+    # Sets the order's address-prompt due time to the EARLIER of the stored and given time (a COD
+    # Confirm tap pulls it forward, nothing ever pushes it back). Inert once the prompt was sent or
+    # skipped, and for an order with no mapping. Deliberately does NOT touch updated_at: the
+    # reminder sweep ages off that column.
+    async def set_address_due(self, order_gid: str, due_at: datetime) -> None: ...
+
+    # Mappings whose address prompt is due (address_due_at <= now) and neither sent nor skipped,
+    # oldest due first, at most ``limit``.
+    async def find_due_address_prompts(
+        self, now: datetime, limit: int = 25
+    ) -> list[DueAddressPrompt]: ...
+
+    # Terminal either way: ``None`` stamps address_sent_at = now; a string records the
+    # address_skip_reason. After this the order is never due again and cannot be rescheduled.
+    async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None: ...
+
+    # Supersedes this order's earlier still-pending rows and deletes this phone's expired rows,
+    # then inserts the new pending row and returns its id.
+    async def create_pending_address(
+        self,
+        order_gid: str,
+        phone_e164: str,
+        address_json: str,
+        now: datetime,
+        expires_at: datetime,
+    ) -> int: ...
+
+    # Atomically flips a still-'pending', unexpired row for this order to 'used' and returns it;
+    # every other case (used, superseded, expired, wrong order, unknown id) returns None, so of
+    # two concurrent button taps exactly one wins.
+    async def consume_pending_address(
+        self, pending_id: int, order_gid: str, now: datetime
+    ) -> PendingAddress | None: ...
 
     async def record_order_action(
         self,

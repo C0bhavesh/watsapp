@@ -20,8 +20,8 @@ ADDRESS_UPDATE_ACTION: Final = "address_update"
 
 AddressProblem = Literal["address1", "city", "state", "pincode", "phone"]
 
-_PINCODE_RE: Final = re.compile(r"[1-9]\d{5}")
-_INDIAN_MOBILE_RE: Final = re.compile(r"\+91[6-9]\d{9}")
+_PINCODE_RE: Final = re.compile(r"[1-9][0-9]{5}")
+_INDIAN_MOBILE_RE: Final = re.compile(r"\+91[6-9][0-9]{9}")
 _WHITESPACE_RE: Final = re.compile(r"\s+")
 
 # Casefolded state / union-territory name -> Shopify provinceCode for India.

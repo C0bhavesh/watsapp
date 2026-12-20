@@ -71,6 +71,10 @@ def test_valid_address_has_no_problems() -> None:
         (AddressChanges(pincode="39500"), "pincode"),
         (AddressChanges(pincode="0395007"), "pincode"),
         (AddressChanges(pincode="ABCDEF"), "pincode"),
+        (AddressChanges(pincode="039500"), "pincode"),
+        (AddressChanges(pincode="\u0969\u096f\u096b\u0966\u0966\u096d"), "pincode"),
+        (AddressChanges(phone="91966429041"), "phone"),
+        (AddressChanges(phone="+14155552671"), "phone"),
         (AddressChanges(phone="12345"), "phone"),
         (AddressChanges(phone="5664290413"), "phone"),
     ],
@@ -109,3 +113,8 @@ def test_format_address_and_address_line() -> None:
 def test_changes_is_empty() -> None:
     assert AddressChanges().is_empty()
     assert not AddressChanges(city="Surat").is_empty()
+
+
+@pytest.mark.parametrize("phone", ["919664290413", "09664290413"])
+def test_phone_variants_that_normalise_to_a_valid_mobile_are_accepted(phone: str) -> None:
+    assert validate_address(merge_address(CURRENT, AddressChanges(phone=phone))) == ()

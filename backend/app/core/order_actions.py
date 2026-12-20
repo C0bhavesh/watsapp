@@ -48,13 +48,6 @@ logger = logging.getLogger("app.core.order_actions")
 
 Event = InboundButton | InboundInteractive
 
-# Fulfillment states that still ALLOW a cancel (order not yet dispatched). Anything else is treated
-# as dispatched and refuses to cancel — deliberately conservative for the IRREVERSIBLE orderCancel,
-# and consistent with the Phase 4 order_tracking agent's own eligibility promise
-# (fulfillment_status in {None, "UNFULFILLED"} = eligible). A false-refuse routes the customer to
-# support (safe); a false-cancel of an already-shipped order is not.
-_CANCELLABLE_FULFILLMENT: frozenset[str | None] = frozenset({None, "UNFULFILLED"})
-
 # Parsed payload action -> the order_actions `action` label recorded when its mutation FAILS in the
 # outer handler. Only the two actions that actually ATTEMPT a Shopify mutation are audited here; the
 # first cancel tap (asks only) and the abort never mutate, so a failure there records nothing.
@@ -77,9 +70,7 @@ def _shopify_error_detail(exc: ShopifyError) -> str | None:
 
 
 def _is_dispatched(order: Order) -> bool:
-    status = order.fulfillment_status
-    normalized = status.upper() if isinstance(status, str) else status
-    return normalized not in _CANCELLABLE_FULFILLMENT
+    return order.is_dispatched()
 
 
 def _has_any_tag(order_tags: tuple[str, ...], wanted: list[str]) -> bool:

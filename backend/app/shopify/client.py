@@ -29,6 +29,7 @@ from app.shopify.models import (
     Order,
     Product,
     ProductVariantInfo,
+    ShippingAddress,
     normalize_order_name,
 )
 from app.shopify.token_manager import TokenManager
@@ -68,7 +69,8 @@ ORDER_FIELDS = (
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
     "totalPriceSet { shopMoney { amount currencyCode } } "
-    "shippingAddress { phone address1 address2 city province zip country } "
+    "shippingAddress { firstName lastName phone address1 address2 city province provinceCode "
+    "zip country countryCodeV2 } "
     "billingAddress { phone } "
     "customer { id firstName lastName email updatedAt } "
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
@@ -240,6 +242,24 @@ def _fulfillments_from_node(node: dict[str, Any]) -> tuple[Fulfillment, ...]:
     return tuple(result)
 
 
+def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
+    raw = node.get("shippingAddress")
+    if not isinstance(raw, dict):
+        return None
+    return ShippingAddress(
+        first_name=raw.get("firstName"),
+        last_name=raw.get("lastName"),
+        address1=raw.get("address1"),
+        address2=raw.get("address2"),
+        city=raw.get("city"),
+        province=raw.get("province"),
+        province_code=raw.get("provinceCode"),
+        zip=raw.get("zip"),
+        country_code=raw.get("countryCodeV2"),
+        phone=raw.get("phone"),
+    )
+
+
 def _order_from_node(node: dict[str, Any]) -> Order:
     total_node = (node.get("totalPriceSet") or {}).get("shopMoney")
     return Order(
@@ -262,6 +282,7 @@ def _order_from_node(node: dict[str, Any]) -> Order:
         customer=_customer_from_node(node),
         updated_at=node.get("updatedAt"),  # selected by ORDER_FIELDS; see the note there
         created_at=node.get("createdAt"),  # selected by ORDER_FIELDS; see the note there
+        shipping_address=_shipping_address_from_node(node),
         # fulfillments are fetched separately (get_order_fulfillments) and attached by the caller,
         # so a missing read_fulfillments scope can never fail the core order query.
     )

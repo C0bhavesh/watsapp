@@ -1032,6 +1032,15 @@ def _order_summary(
         "tracking_company": tracking_company,
         "tracking_number": tracking_number,
         "tracking_url": tracking_url,
+        "fulfillments": [
+            {
+                "courier": f.tracking_company,
+                "tracking_number": f.tracking_number,
+                "shipment_status": f.shipment_status,
+                "tracking_checked_at": f.tracking_checked_at,
+            }
+            for f in order.fulfillments
+        ],
         "customer_name": customer_name,
         "address_line1": address_line1,
         "address_line2": address_line2,

@@ -453,7 +453,7 @@ function renderOrderDetail(order) {
   fulfillHeading.textContent = "Fulfillment Details";
   container.appendChild(fulfillHeading);
   const fields = [
-    ["Status", order.financial_status || "-"],
+    ["Payment status", order.financial_status || "-"],
     ["Fulfillment", order.fulfillment_status || "not dispatched"],
     ["Cancelled", order.cancelled_at ? "yes" : "no"],
     ["Payment", order.is_cod ? "COD" : "prepaid"],
@@ -462,6 +462,12 @@ function renderOrderDetail(order) {
     ["Courier", order.tracking_company || "-"],
     ["Tracking #", order.tracking_number || "-"],
   ];
+  const parcels = order.fulfillments || [];
+  parcels.forEach((f, i) => {
+    const suffix = parcels.length > 1 ? " (" + (i + 1) + ")" : "";
+    fields.push(["Tracking status" + suffix, TrackingLabel.trackingStatusLabel(f)]);
+    fields.push(["Last checked" + suffix, TrackingLabel.relativeTime(f.tracking_checked_at, Date.now())]);
+  });
   for (const [label, value] of fields) {
     const row = document.createElement("div");
     row.className = "order-field";

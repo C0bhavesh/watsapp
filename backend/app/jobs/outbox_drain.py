@@ -32,6 +32,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import httpx
 
@@ -70,6 +71,7 @@ from app.core.notify_guard import (
 )
 from app.core.send_policy import send_decision
 from app.deps import Container
+from app.jobs.address_prompts import ADDRESS_PROMPT_DELAY, run_address_prompts
 from app.store.base import OutboundClaim
 
 logger = logging.getLogger("app.jobs.outbox_drain")
@@ -101,6 +103,10 @@ _ADMIN_RESEND_DEDUPE_PREFIXES = ("admin_resend:",)
 # fulfillment) and it has no mapping-status side effect. It passes the gates of the row it copies
 # (see _LANG_RESEND_FULFILLMENT_KINDS / _AWAITING_ANSWER_STATUSES in send_one_outbound).
 _LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
+# The "Confirm Delivery Address" prompt queued by jobs.address_prompts (trailing id = ORDER gid). A
+# known prefix so the drain can send it, but outside the order-confirmation family: no mapping
+# status side effect, and no stale check (its eligibility was re-read from Shopify at queue time).
+_ADDRESS_PROMPT_DEDUPE_PREFIXES = ("address_prompt:",)
 # A lang_resend copy of a fulfillment template is gated as that fulfillment kind: always
 # stale-checked (it is a resend by definition).
 _LANG_RESEND_FULFILLMENT_KINDS = {
@@ -119,6 +125,7 @@ _DEDUPE_PREFIXES = (
     + _FULFILLMENT_DEDUPE_PREFIXES
     + _ADMIN_RESEND_DEDUPE_PREFIXES
     + _LANG_RESEND_DEDUPE_PREFIXES
+    + _ADDRESS_PROMPT_DEDUPE_PREFIXES
 )
 # Rows claimed per cron tick. Kept small so a run comfortably fits inside any reasonable
 # per-invocation time budget: send_template's per-call timeout is 20s, and Vercel's platform
@@ -343,6 +350,11 @@ async def _mark_sent(c: Container, row: OutboundClaim, gid: str, wamid: str | No
     # `gid`'s mere presence.
     if row.dedupe_key.startswith(_ORDER_CONFIRMATION_DEDUPE_PREFIXES):
         await c.ingest.set_mapping_status(gid, "template_sent")
+        if row.dedupe_key.startswith("order_created:"):
+            try:
+                await c.ingest.set_address_due(gid, datetime.now(UTC) + ADDRESS_PROMPT_DELAY)
+            except Exception as exc:  # scheduling the address prompt must never undo a sent push
+                logger.warning("address prompt scheduling failed type=%s", type(exc).__name__)
 
 
 _RESEND_TIMEOUT_ALERT = (
@@ -623,6 +635,13 @@ async def run_outbox_drain(
     if cfg is None:
         return {"drained": 0, "error": "whatsapp not configured"}
 
+    address_result: dict[str, int] | None = None
+    try:
+        swept = await run_address_prompts(c)
+        address_result = swept if swept["due"] else None
+    except Exception as exc:  # the address sweep must never stop the drain from sending
+        logger.warning("address prompt sweep failed type=%s", type(exc).__name__)
+
     rows = await c.ingest.claim_queued_outbound(limit=_CLAIM_LIMIT)
     sent = suppressed = failed = undeliverable = 0
     skipped_ids: list[int] = []
@@ -664,6 +683,8 @@ async def run_outbox_drain(
         # Only surfaced when the budget actually curtailed the run, so the steady-state result dict
         # (and every existing exact-match assertion on it) is unchanged.
         result["skipped"] = len(skipped_ids)
+    if address_result is not None:
+        result["address_prompts"] = address_result
     return result
 
 

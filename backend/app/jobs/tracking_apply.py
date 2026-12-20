@@ -40,7 +40,7 @@ from app.core.tracking_status import MESSAGE_KIND_FOR_STATUS, derive_status, is_
 from app.core.transit_delay import ist_today
 from app.deps import Container
 from app.shopify.ad2ship import Ad2shipTracking
-from app.shopify.models import Fulfillment, Order
+from app.shopify.models import Fulfillment, Order, status_rank
 
 logger = logging.getLogger("app.jobs.tracking_apply")
 
@@ -170,7 +170,6 @@ async def apply_tracking_status(
     tracking: Ad2shipTracking,
     *,
     now: datetime,
-    live: bool = False,
 ) -> Applied:
     order = await c.ingest.get_mirrored_order(target.order_gid)
     delivery_city = order.customer.city if order and order.customer else None
@@ -181,6 +180,11 @@ async def apply_tracking_status(
         # status. Retried after the recheck window.
         await c.ingest.touch_tracking_checked(target.fulfillment_gid, now)
         return Applied(None, None)
+    # The status BEFORE this write: the proactive message fires only when THIS call moves the ladder
+    # up (owner decision B), so a parcel first recorded silently from a stale scan is never messaged
+    # late when a later fresh scan repeats the same status.
+    prior = await c.ingest.get_fulfillment_notify_state(target.fulfillment_gid)
+    prior_status = prior.shipment_status if prior is not None else None
     stored = await c.ingest.set_fulfillment_shipment_status(
         target.fulfillment_gid,
         status,
@@ -193,7 +197,11 @@ async def apply_tracking_status(
     kind = MESSAGE_KIND_FOR_STATUS.get(status)
     if stored != status or kind is None:
         return Applied(stored, None)
-    if not (live or is_fresh(tracking.last_scan_on, ist_today(now))):
+    if status_rank(stored) <= status_rank(prior_status):
+        # The status did not move up in this call (a repeated scan, or one the webhook already
+        # recorded and messaged): record it, message nothing.
+        return Applied(stored, None)
+    if not is_fresh(tracking.last_scan_on, ist_today(now)):
         return Applied(stored, None)
     sent = await send_status_message(c, target, kind, tracking, order=order)
     return Applied(stored, kind if sent else None)

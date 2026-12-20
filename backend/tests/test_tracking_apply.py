@@ -85,13 +85,31 @@ async def test_a_missing_scan_date_is_not_fresh(sends: list[float]) -> None:
     assert _keys() == []
 
 
-async def test_a_live_event_is_fresh_without_a_scan_date(sends: list[float]) -> None:
+async def test_a_refreshed_same_status_does_not_message_again(sends: list[float]) -> None:
+    # Owner decision B: a proactive message fires only when the stored status MOVES UP in this call.
     _, fgid = await seed_fulfillment(4)
-    result = await apply_tracking_status(
-        get_container(), _target(4), tracking("out_for_delivery"), now=NOW, live=True
-    )
-    assert result.notified == "fulfillment_out_for_delivery"
-    assert _payload(f"fulfillment_out_for_delivery:{fgid}")["template"] == "v2_out_for_delivery"
+    # A stale out-for-delivery scan is recorded silently (no message).
+    stale = tracking("out_for_delivery", scan_on=TODAY - timedelta(days=3))
+    first = await apply_tracking_status(get_container(), _target(4), stale, now=NOW)
+    assert (first.status, first.notified) == ("out_for_delivery", None)
+    assert _keys() == []
+    # A later FRESH scan at the SAME status must NOT message: the status did not move.
+    fresh = tracking("out_for_delivery", scan_on=TODAY)
+    second = await apply_tracking_status(get_container(), _target(4), fresh, now=NOW)
+    assert (second.status, second.notified) == ("out_for_delivery", None)
+    assert _keys() == []
+
+
+async def test_a_status_already_recorded_elsewhere_is_not_remessaged(sends: list[float]) -> None:
+    # The Shopify webhook records out_for_delivery and enqueues its own message; a subsequent sweep
+    # that sees the same status must not message a second time.
+    _, fgid = await seed_fulfillment(41)
+    store = get_container().ingest
+    await store.set_fulfillment_shipment_status(fgid, "out_for_delivery")
+    fresh = tracking("out_for_delivery", scan_on=TODAY)
+    result = await apply_tracking_status(get_container(), _target(41), fresh, now=NOW)
+    assert (result.status, result.notified) == ("out_for_delivery", None)
+    assert _keys() == []
 
 
 async def test_city_mismatch_sends_no_in_city_message(sends: list[float]) -> None:

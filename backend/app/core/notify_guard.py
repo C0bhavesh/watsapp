@@ -82,5 +82,7 @@ def is_stale_notification(kind: str, state: FulfillmentNotifyState | None) -> bo
     if kind == KIND_IN_CITY:
         return status in _FINISHED or status in _PAST_CITY or confirmation is not None
     if kind == KIND_RTO:
+        # An RTO is terminal and its own status; no later state can make it stale, and a cancelled
+        # order already returned True above. So it is never dropped by the stale guard.
         return False
     return status in _FINISHED or confirmation is not None

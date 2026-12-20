@@ -48,9 +48,10 @@ switch (`PROACTIVE_OFF_SUPPRESS_CODE`, drain check) is deleted. The stale guard 
 four kinds: in-city is stale once the status is at or beyond `out_for_delivery`; every proactive kind is
 stale for a cancelled order.
 
-## 5. Freshness guard (48 hours)
+## 5. Freshness guard (today or yesterday, IST)
 
-A message is sent only if the courier scan that triggered it is under 48 hours old. Otherwise the status
+A message is sent only if the courier scan that triggered it is dated today or yesterday in IST (ad2ship
+gives a date, not a time, so this is "within about 48 hours"). Otherwise the status
 is recorded silently. This stops a first-run flood (parcels already in-city/out for delivery/returned
 for days or weeks) and stops a stale burst after any sweep outage.
 

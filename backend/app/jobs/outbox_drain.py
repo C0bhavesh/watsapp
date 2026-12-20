@@ -41,7 +41,9 @@ from app.channels.v2_templates import (
     V2_DELAYED,
     V2_DELIVERED,
     V2_DISPATCHED,
+    V2_IN_CITY,
     V2_OUT_FOR_DELIVERY,
+    V2_RTO,
 )
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.channels.whatsapp_sender import (
@@ -54,10 +56,10 @@ from app.core.language_switch import LANG_RESEND_KIND
 from app.core.notify_guard import (
     KIND_DELAYED,
     KIND_DELIVERED,
+    KIND_IN_CITY,
     KIND_OUT_FOR_DELIVERY,
+    KIND_RTO,
     KIND_SHIPPED,
-    PROACTIVE_KINDS,
-    PROACTIVE_OFF_SUPPRESS_CODE,
     RESEND_TIMEOUT_CODE,
     STALE_SUPPRESS_CODE,
     is_resend,
@@ -86,6 +88,8 @@ _FULFILLMENT_DEDUPE_PREFIXES = (
     "fulfillment_delivered:",
     "fulfillment_out_for_delivery:",
     "fulfillment_delayed_in_transit:",
+    "fulfillment_in_city:",
+    "fulfillment_rto:",
 )
 # Admin-initiated template resends (Task 2 of the admin emoji/template-picker feature) share the
 # fulfillment family's "opaque validity check only" posture -- an admin resend must never touch
@@ -98,12 +102,14 @@ _ADMIN_RESEND_DEDUPE_PREFIXES = ("admin_resend:",)
 # (see _LANG_RESEND_FULFILLMENT_KINDS / _AWAITING_ANSWER_STATUSES in send_one_outbound).
 _LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
 # A lang_resend copy of a fulfillment template is gated as that fulfillment kind: always
-# stale-checked (it is a resend by definition), and an OFD/delayed copy obeys the proactive switch.
+# stale-checked (it is a resend by definition).
 _LANG_RESEND_FULFILLMENT_KINDS = {
     V2_DISPATCHED: KIND_SHIPPED,
     V2_OUT_FOR_DELIVERY: KIND_OUT_FOR_DELIVERY,
     V2_DELAYED: KIND_DELAYED,
     V2_DELIVERED: KIND_DELIVERED,
+    V2_IN_CITY: KIND_IN_CITY,
+    V2_RTO: KIND_RTO,
 }
 # A lang_resend copy of the COD confirmation only goes out while its Confirm/Cancel buttons can
 # still mean something: the order has not been answered (confirmed / cancel requested / cancelled).
@@ -441,15 +447,6 @@ async def send_one_outbound(
         if original_kind is not None:
             kind = original_kind
             stale_check = True
-    # Proactive shipping kill switch: the webhook only queues proactive rows (send_inline=False)
-    # for the drain, and a Meta 5xx / connect-phase error / stale_check_error can bump one back to
-    # 'queued' -- so the switch must be re-checked HERE too, or a proactive row still goes out after
-    # the owner turned the feature off. Checked before the stale guard so an off switch wins even
-    # for a row the stale guard would have let through. Shipped/delivered rows are unaffected.
-    if kind in PROACTIVE_KINDS and controls.proactive_shipping != "on":
-        logger.info("outbox drain: row %s (%s) suppressed (proactive_shipping off)", row.id, kind)
-        await c.ingest.mark_outbound_suppressed(row.id, PROACTIVE_OFF_SUPPRESS_CODE)
-        return OUTCOME_SUPPRESSED
     if stale_check:
         # A resend, or a proactive message: drop it if the order moved past it meanwhile.
         try:

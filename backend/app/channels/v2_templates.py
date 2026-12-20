@@ -7,9 +7,12 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
+from app.core.address_rules import address_line
 from app.core.language_pref import Lang
 from app.core.rto_reason import RtoReason
+from app.shopify.models import ShippingAddress
 
+V2_ADDRESS = "v2_address"
 V2_PREPAID = "v2_prepaid"
 V2_COD = "v2_cod"
 V2_DISPATCHED = "v2_dispatched"
@@ -228,6 +231,23 @@ def rto_params(
         _normalise({**base, "rto_reason": reason.en}),
         _normalise({**base, "rto_reason": reason.hi}),
     )
+
+
+def address_params(
+    customer_name: str, order_name: str, address: ShippingAddress
+) -> tuple[dict[str, str], dict[str, str]]:
+    params = _normalise(
+        {
+            "customer_name": customer_name,
+            "order_id": order_name,
+            "address_line": address_line(address),
+            "city_name": _clean_city(address.city or ""),
+            "state_name": address.province or "",
+            "pincode": address.zip or "",
+            "phone_number": address.phone or "",
+        }
+    )
+    return params, dict(params)
 
 
 def awb_for(tracking_number: str | None, tracking_url: str | None) -> str | None:

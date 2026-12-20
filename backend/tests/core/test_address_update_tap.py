@@ -128,13 +128,22 @@ async def test_foreign_phone_gets_not_found_and_pending_untouched(
     assert await c.ingest.consume_pending_address(pending_id, GID, datetime.now(UTC)) is not None
 
 
-async def test_shopify_error_audits_and_replies_address_failed(
-    master_key: str, sends: Sends
+async def test_shopify_error_audits_hands_over_and_replies_address_failed(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    handovers: list[str] = []
+
+    async def _hand_over(c: object, cfg: object, controls: object, wa_id: str, lang: str) -> None:
+        handovers.append(wa_id)
+
+    monkeypatch.setattr(order_actions, "hand_over_to_team", _hand_over)
     shopify = UpdateShopify(order=_order(), update_raises=ShopifyGraphQLError(["boom"], ["X"]))
     c = await _container(master_key, shopify)
-    await dispatch_button(c, _button(_payload(await _pending(c))))
+    pending_id = await _pending(c)
+    await dispatch_button(c, _button(_payload(pending_id)))
     assert sends.last_text == copy_for("address_failed", "en")
+    assert len(handovers) == 1
+    assert await c.ingest.consume_pending_address(pending_id, GID, datetime.now(UTC)) is None
     rows = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_UPDATE_ACTION]
     assert len(rows) == 1 and rows[0]["result"] == "error"
 
@@ -150,24 +159,39 @@ async def test_malformed_payload_replies_error_fallback(master_key: str, sends: 
 async def test_handoff_outcome_opens_team_case(
     master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    handovers: list[str] = []
+    events: list[str] = []
 
     async def _hand_over(c: object, cfg: object, controls: object, wa_id: str, lang: str) -> None:
-        handovers.append(wa_id)
+        events.append("handover")
 
     monkeypatch.setattr(order_actions, "hand_over_to_team", _hand_over)
     shopify = UpdateShopify(order=_order(fulfillment_status="FULFILLED"))
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(_payload(await _pending(c))))
     assert shopify.update_calls == []
-    assert len(handovers) == 1
+    assert events == ["handover"]
+    assert sends.last_text == copy_for("address_too_late", "en").format(order_name=ORDER_NAME)
 
 
-async def test_typed_yes_never_mutates(master_key: str, sends: Sends) -> None:
-    # The mutation is reachable only through the button payload: free text is never parsed as one.
+async def test_unparseable_button_payload_never_mutates(master_key: str, sends: Sends) -> None:
+    # Only a well-formed update payload reaches the mutation; Task 13 proves typed free text.
     assert _parse_payload("yes") is None
     shopify = UpdateShopify(order=_order())
     c = await _container(master_key, shopify)
     await _pending(c)
     await dispatch_button(c, _button("yes"))
     assert shopify.update_calls == []
+
+
+async def test_pending_row_of_another_order_is_not_consumed(master_key: str, sends: Sends) -> None:
+    other = "gid://shopify/Order/999"
+    shopify = UpdateShopify(order=_order())
+    c = await _container(master_key, shopify)
+    now = datetime.now(UTC)
+    other_id = await c.ingest.create_pending_address(
+        other, "+919876543210", json.dumps(asdict(NEW)), now, now + timedelta(minutes=30)
+    )
+    await dispatch_button(c, _button(encode_update_payload(other_id, GID)))
+    assert shopify.update_calls == []
+    assert sends.last_text in (copy_for("address_expired", "en"), copy_for("not_found", "en"))
+    assert await c.ingest.consume_pending_address(other_id, other, now) is not None

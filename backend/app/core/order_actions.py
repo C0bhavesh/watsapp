@@ -278,8 +278,12 @@ async def dispatch_button(c: Container, event: Event) -> None:
                 _shopify_error_detail(exc),
             )
         # The address pending row is already spent, so a generic "try again" would mislead.
-        failed_key = "address_failed" if action == "address_update" else "error_fallback"
-        await safe_send_text(c, cfg, event.wa_id, copy_for(failed_key, lang))
+        if action == "address_update":
+            # address_failed promises "our team will help": keep it by opening the case.
+            await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
+            await safe_send_text(c, cfg, event.wa_id, copy_for("address_failed", lang))
+        else:
+            await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
     except Exception:
         logger.exception("button dispatch: unexpected error for action=%s", action)
         await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))

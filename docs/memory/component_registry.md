@@ -259,30 +259,48 @@
   says — it does not specially trigger or unblock the exchange agent's damaged/defective path, which
   still has no photo-evidence concept at all. This remains a real, still-open gap, not newly closed.
 
-## Template catalog + default-value resolver (admin manual-resend, Task 1 of 3, 2026-08-19)
+## Template catalog (admin manual-resend — v2 rewrite 2026-12-20)
 - **File:** app/admin/template_catalog.py
-- **Purpose:** registry of the store's 4 Meta-approved WhatsApp templates + a helper that derives
-  every template field's default value from ONE `Order`, for the admin "resend template" dialog
-  (Task 2/3, both complete — see below).
-- **Public API:** `TemplateField(key, label, default_from)`, `TemplateDef(label, language,
-  param_style, fields, has_confirm_cancel_buttons=False)`, `TEMPLATE_CATALOG: dict[str,
-  TemplateDef]` (keys: `cod_confirmation`, `prepaid_order`, `order_shipped`, `order_delivered`),
-  `resolve_template_defaults(order: Order) -> dict[str, str]` (always returns every key, `""` when
-  unavailable — no presence check needed by callers).
-- **Used in:** `app/admin/router.py::list_templates`/`send_admin_template` (Task 2, 2026-08-19 —
-  `GET`/`POST /admin/conversations/{thread_id}/templates`, see api_registry.md), consumed by the
-  chat page's template dialog (Task 3, `chats.js`, see below).
-- **Notes:** adding a future Meta-approved template is a one-entry addition to `TEMPLATE_CATALOG`,
-  no frontend/send_template change needed (both are generic over the registry per the design doc).
-  Depends on `split_variant_options` (now public, see below) and `Order`/`LineItem`/`Fulfillment`/
-  `Customer` from `app/shopify/models.py`, unchanged. **`TemplateDef` no longer carries
-  `supports_image_header`** (in the original design draft, dropped as dead — nothing in the send
-  path ever read it — before/during the final fix wave, commit `d9543bd`).
+- **Purpose:** registry of the store's 8 v2 WhatsApp templates (REPLACES the 4 v1 ones) + pure
+  helpers that derive each template's editable body-param DEFAULTS from ONE `Order` via the SAME
+  builders the automatic sends use (`app.channels.v2_templates`), for the admin "resend template"
+  dialog. A manual resend is now byte-identical in shape to the automatic send.
+- **Public API:** `TemplateField(key, label, read_only=False)`, `V2TemplateDef(label, fields,
+  has_image_header, has_url_button, has_confirm_button, build_params, applies)`,
+  `V2_TEMPLATE_CATALOG: dict[str, V2TemplateDef]` (keys: the eight `v2_*` constants from
+  `app.channels.v2_templates`), `build_template_params(template_key, order) -> (params_en,
+  params_hi)` (dispatches to the v2 builder; may raise `ValueError`/`ArithmeticError` on corrupt
+  order data), `first_fulfillment_awb(order) -> str | None` (server-built URL-button suffix).
+- **Filters (`V2TemplateDef.applies`):** `v2_cod` → gateway-COD & not cancelled (ONLY template with
+  a live Confirm button); `v2_prepaid` → NON-COD & not cancelled (mutually exclusive with v2_cod);
+  the five fulfillment templates (dispatched/out_for_delivery/delayed/in_city) → not cancelled &
+  the first fulfillment has an AWB; `v2_delivered` → not cancelled & has a fulfillment (no AWB
+  needed); `v2_rto` → not cancelled & first fulfillment `shipment_status == "rto"`. Support noise
+  only, re-applied on the POST — NOT a mutation-safety gate.
+- **Used in:** `app/admin/router.py::list_templates`/`send_admin_template`
+  (`GET`/`POST /admin/conversations/{thread_id}/templates`, see api_registry.md); the chat page's
+  template dialog (`chats.js`) is generic over the response shape and needed NO change.
+- **Notes:** v2_cod emits a SINGLE Confirm button (`order:confirm:{gid}`), matching the automatic
+  v2 send — NOT the v1 confirm+cancel pair. Depends on `split_variant_options`,
+  `customer_display_name`, the `v2_templates` builders, `core.rto_reason.rto_reason`, and
+  `Order`/`Fulfillment`/`Customer` (unchanged). The old `TemplateDef`/`resolve_template_defaults`/
+  `has_confirm_cancel_buttons`/`param_style`/`default_from` API is GONE (no other importer).
 
-## Admin template resend send path (Task 2 of 3, 2026-08-19)
+## Admin template resend send path (v2 rewrite 2026-12-20; originally Task 2 of 3, 2026-08-19)
+> **2026-12-20 update:** the picker now offers the 8 v2 templates (replacing the 4 v1 ones). The
+> payload is built through the shared `v2_fulfillment_payload -> build_payload` path in the
+> customer's SAVED language. Admin edits apply to the sent language ONLY — `body_params_hi` keeps
+> the order's own Hindi defaults, so a later Hindi language-switch resend never carries the admin's
+> English free text. Image header, AWB URL-button suffix, the v2_cod SINGLE Confirm button
+> (`order:confirm:{gid}`, matching the automatic v2 send, not confirm+cancel) and order identity
+> are all server-built from the resolved order, never the request body. `tmpl.applies` (see catalog
+> entry) replaces the old `_template_applies_to_order`; `_V2_BUILD_ERRORS` on a corrupt-order build
+> → `502 "could not build template"` (list) / omit the template (GET). Sanitisation is build_payload's
+> own `_safe` (whitespace collapse + `EMPTY_PARAM_PLACEHOLDER` for blanks) — the router no longer
+> imports `EMPTY_PARAM_PLACEHOLDER`. Everything below is the still-accurate v1-era shape/behaviour.
 - **File:** app/admin/router.py (`list_templates`, `send_admin_template`, `TemplateSendRequest`);
   app/jobs/outbox_drain.py (`_ADMIN_RESEND_DEDUPE_PREFIXES`).
-- **Purpose:** admin-triggered resend of one of the store's 4 approved templates for a specific
+- **Purpose:** admin-triggered resend of one of the store's approved templates for a specific
   order, with admin-editable field values, for the chat page's emoji/template picker.
 - **Public API:** `TemplateSendRequest{order_name: str, template: str, values: dict[str,str]=\{\}}`
   (`order_name`/`template` ≤64 chars, each `values` entry ≤1024 chars — length bounds added in the

@@ -26,21 +26,20 @@ def test_defaults(client: TestClient) -> None:
     assert body["retention_days"] == 0
 
 
-def test_proactive_controls_default_off_and_validate(client: TestClient) -> None:
+def test_delayed_transit_days_default_and_validate(client: TestClient) -> None:
     login(client)
     base = client.get("/admin/controls").json()
-    assert base["proactive_shipping"] == "off"
     assert base["delayed_transit_days"] == 3
-    body = {**base, "proactive_shipping": "on", "delayed_transit_days": 4}
+    body = {**base, "delayed_transit_days": 4}
     assert client.put("/admin/controls", json=body).status_code == 200
-    saved = client.get("/admin/controls").json()
-    assert (saved["proactive_shipping"], saved["delayed_transit_days"]) == ("on", 4)
-    for bad in (
-        {"proactive_shipping": "yes"},
-        {"delayed_transit_days": 1},
-        {"delayed_transit_days": 11},
-    ):
+    assert client.get("/admin/controls").json()["delayed_transit_days"] == 4
+    for bad in ({"delayed_transit_days": 1}, {"delayed_transit_days": 11}):
         assert client.put("/admin/controls", json={**base, **bad}).status_code == 422
+
+
+def test_controls_no_longer_expose_proactive_shipping(client: TestClient) -> None:
+    login(client)
+    assert "proactive_shipping" not in client.get("/admin/controls").json()
 
 
 def test_size_change_defaults_off_and_validates(client: TestClient) -> None:
@@ -100,7 +99,6 @@ def test_put_roundtrip(client: TestClient) -> None:
         "public_base_url": "https://bot.example.com",
         "owner_alert_number": "",
         "llm_backup_model": "",
-        "proactive_shipping": "on",
         "delayed_transit_days": 5,
         "size_change": "on",
         "template_fallback_image_url": "https://cdn.example.com/fallback.jpg",

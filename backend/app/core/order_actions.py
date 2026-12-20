@@ -435,8 +435,8 @@ async def _handle_size_confirm(
         return
     if controls.size_change != "on":
         # The owner turned the feature off between the offer and this tap (re-checked here, like
-        # the drain re-checks proactive_shipping): refuse to mutate, hand to the team, say it could
-        # not be done automatically.
+        # the drain re-checks the size_change switch): refuse to mutate, hand to the team, say it
+        # could not be done automatically.
         await _size_change_case(c, cfg, event, controls, gid, lang, "disabled", None)
         return
     if order.is_cancelled():

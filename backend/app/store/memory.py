@@ -17,15 +17,15 @@ from app.core.intake_models import (
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import validate_e164
 from app.shopify.models import (
-    TERMINAL_SHIPMENT_STATES,
+    LADDER_TERMINAL_STATES,
     Customer,
     Fulfillment,
     LineItem,
     Order,
     normalize_order_name,
+    status_rank,
 )
 from app.store.base import (
-    DELAYED_DEDUPE_PREFIX,
     INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
@@ -394,20 +394,20 @@ class InMemoryIngestStore:
         last_scan: str | None = None,
         expected_date: str | None = None,
         checked_at: datetime | None = None,
-    ) -> None:
-        # Locate the mirrored fulfillment by its gid across all orders (no-op if absent). The
-        # shipment_status write is monotonic -- a terminal stored state is never regressed -- but
-        # the tracking_* snapshot + checked_at are written unconditionally (COALESCE semantics: a
-        # None argument leaves the stored value untouched). Mirrors the Postgres CASE + COALESCE.
+    ) -> str | None:
+        # Locate the mirrored fulfillment by its gid across all orders (None if absent). The
+        # shipment_status write is forward-only -- a terminal stored state or a higher-ranked one
+        # is never regressed -- but the tracking_* snapshot + checked_at are written
+        # unconditionally (COALESCE semantics: a None argument leaves the stored value untouched).
+        # Mirrors the Postgres CASE + COALESCE.
         for order_gid, fmap in self.fulfillments.items():
             existing = fmap.get(fulfillment_gid)
             if existing is None:
                 continue
-            new_status = (
-                existing.shipment_status
-                if existing.shipment_status in TERMINAL_SHIPMENT_STATES
-                else shipment_status
+            keep_existing = existing.shipment_status in LADDER_TERMINAL_STATES or (
+                status_rank(existing.shipment_status) > status_rank(shipment_status)
             )
+            new_status = existing.shipment_status if keep_existing else shipment_status
             fmap[fulfillment_gid] = replace(
                 existing,
                 shipment_status=new_status,
@@ -428,6 +428,16 @@ class InMemoryIngestStore:
                 ),
             )
             self._order_mirror_synced_at[order_gid] = datetime.now(UTC)
+            return new_status
+        return None
+
+    async def touch_tracking_checked(self, fulfillment_gid: str, checked_at: datetime) -> None:
+        # Stamp only tracking_checked_at; leave shipment_status and the tracking_* snapshot as-is.
+        for fmap in self.fulfillments.values():
+            existing = fmap.get(fulfillment_gid)
+            if existing is None:
+                continue
+            fmap[fulfillment_gid] = replace(existing, tracking_checked_at=checked_at.isoformat())
             return
 
     def _with_fulfillments(self, order: Order | None) -> Order | None:
@@ -1164,8 +1174,6 @@ class InMemoryIngestStore:
                 if checked is not None and checked >= checked_before:
                     continue
                 if f.gid in self._pending_confirmations:
-                    continue
-                if f"{DELAYED_DEDUPE_PREFIX}{f.gid}" in self.outbound:
                     continue
                 candidate = TransitCandidate(f.gid, order_gid, f.tracking_number, shipped_at)
                 found.append(((checked or _MIN_TS, shipped_at), candidate))

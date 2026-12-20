@@ -14,7 +14,9 @@ and decides, per shipment, whether the customer was really delivered to:
    to beat blindly sending.
 
 Outcomes: a confirmed genuine delivery sends ``order_delivered`` and marks the row ``sent``; an RTO
-is recorded (``state=rto``, ``shipment_status=rto``) and NEVER messaged; anything inconclusive
+is recorded (``state=rto``, ``shipment_status=rto``) via ``apply_tracking_status`` — which also
+sends the customer the RTO message (``fulfillment_rto``) once when the scan is fresh, and NEVER the
+genuine-delivery message; anything inconclusive
 leaves the row ``pending`` for the next run; a row older than ``_ABANDON_AFTER`` is abandoned. One
 row's unexpected failure never aborts the batch (mirrors ``jobs.reconcile.run_reconcile_cancels``).
 The ``send_mode`` kill switch is enforced downstream inside the inline send, not here.
@@ -40,6 +42,7 @@ from app.core.delivery_outcome import (
     normalized_shipment_status,
 )
 from app.deps import Container
+from app.jobs.tracking_apply import TrackingTarget, apply_tracking_status
 from app.shopify.ad2ship import fetch_tracking
 from app.shopify.models import Order
 from app.store.base import PendingDeliveryConfirmation
@@ -177,17 +180,19 @@ async def run_delivery_confirm(c: Container) -> dict[str, Any]:
                     # Enqueue failed -> notification not durable. Leave pending, retry next run.
                     errors += 1
             elif tracking is not None and tracking.is_rto():
-                # A returned shipment: record it and NEVER congratulate the customer.
-                await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "rto")
-                await c.ingest.set_fulfillment_shipment_status(
-                    row.fulfillment_gid,
-                    "rto",
-                    tracking_city=tracking.current_city,
-                    tracking_hub=tracking.current_hub,
-                    last_scan=tracking.last_scan_remark or tracking.last_scan,
-                    expected_date=tracking.expected_date,
-                    checked_at=now,
+                # A returned shipment: record it, NEVER congratulate the customer.
+                # apply_tracking_status writes the same snapshot, derives `rto`, and sends the RTO
+                # message once when the scan is fresh (never the genuine-delivery message). Run it
+                # FIRST and only mark the row `rto` after it succeeds: if it raises, the row stays
+                # `pending` and the next run retries it (the outbox dedupe key prevents a double
+                # send), instead of being stranded in a terminal state with no message ever sent.
+                await apply_tracking_status(
+                    c,
+                    TrackingTarget(row.fulfillment_gid, row.order_gid, awb or ""),
+                    tracking,
+                    now=now,
                 )
+                await c.ingest.set_delivery_confirmation_state(row.fulfillment_gid, "rto")
                 rto += 1
             else:
                 # ad2ship unreadable (None) or a non-terminal state -> Shopify fallback.

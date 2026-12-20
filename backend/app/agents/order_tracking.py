@@ -72,7 +72,7 @@ class TrackingStore(Protocol):
         last_scan: str | None = None,
         expected_date: str | None = None,
         checked_at: datetime | None = None,
-    ) -> None: ...
+    ) -> str | None: ...
 
 
 _SYSTEM_TEMPLATE = """{personality}

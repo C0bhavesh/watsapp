@@ -1,0 +1,23 @@
+name: cron-tracking-sweep
+
+on:
+  schedule:
+    # Every hour at :20, after the outbox drain (:00/:05 ticks) and send_reminders (:05).
+    - cron: "20 * * * *"
+  workflow_dispatch: # manual trigger for testing
+
+jobs:
+  tracking-sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call tracking_sweep job
+        run: |
+          response=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST \
+            -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+            "https://thetavas-bot.vercel.app/internal/jobs/tracking_sweep")
+          echo "HTTP status: $response"
+          if [ "$response" != "200" ]; then
+            echo "Job returned non-200 status: $response"
+            exit 1
+          fi

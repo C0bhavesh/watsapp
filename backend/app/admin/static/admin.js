@@ -317,7 +317,6 @@ async function loadControls() {
   el("c-base-url").value = c.public_base_url;
   el("c-owner-alert").value = c.owner_alert_number;
   el("c-backup-model").value = c.llm_backup_model;
-  el("c-proactive").value = c.proactive_shipping;
   el("c-delayed-days").value = c.delayed_transit_days;
   el("c-size-change").value = c.size_change;
   el("c-template-fallback-image").value = c.template_fallback_image_url;
@@ -357,7 +356,6 @@ el("c-save").addEventListener("click", async () => {
     public_base_url: el("c-base-url").value.trim(),
     owner_alert_number: el("c-owner-alert").value.trim(),
     llm_backup_model: el("c-backup-model").value.trim(),
-    proactive_shipping: el("c-proactive").value,
     delayed_transit_days: parseInt(el("c-delayed-days").value, 10),
     size_change: el("c-size-change").value,
     template_fallback_image_url: el("c-template-fallback-image").value.trim(),

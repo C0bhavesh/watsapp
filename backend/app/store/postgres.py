@@ -18,6 +18,8 @@ from app.core.intake_models import (
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone, validate_e164
 from app.shopify.models import (
+    LADDER_TERMINAL_STATES,
+    STATUS_RANK,
     Customer,
     Fulfillment,
     LineItem,
@@ -26,7 +28,6 @@ from app.shopify.models import (
     normalize_order_name,
 )
 from app.store.base import (
-    DELAYED_DEDUPE_PREFIX,
     INLINE_TIMEOUT_REQUEUED_CODE,
     NEVER_SENT_EXPIRED_CODE,
     NEVER_SENT_MAX_AGE_MINUTES,
@@ -56,6 +57,28 @@ from app.store.base import (
 from app.store.pg_factory import LazyPool
 
 logger = logging.getLogger(__name__)
+
+
+# STATUS_RANK tokens/ranks are interpolated straight into SQL (never parameterized), so validate at
+# import that every key is a safe bare identifier and every rank an int. STATUS_RANK is a code
+# constant today; this guards against a future edit slipping in an unsafe key or a non-int rank.
+_STATUS_KEY_RE = re.compile(r"^[a-z_]+$")
+for _status, _rank in STATUS_RANK.items():
+    if not _STATUS_KEY_RE.match(_status) or not isinstance(_rank, int) or isinstance(_rank, bool):
+        raise ValueError(f"unsafe STATUS_RANK entry: {_status!r}={_rank!r}")
+
+
+def _rank_sql(expr: str) -> str:
+    # Built only from the constant STATUS_RANK table (validated above; never user input).
+    whens = " ".join(f"WHEN '{status}' THEN {rank}" for status, rank in STATUS_RANK.items())
+    return f"(CASE {expr} {whens} ELSE 0 END)"
+
+
+def _terminal_in_sql() -> str:
+    # The rank-4 terminal floor as a SQL IN-list, derived from the SAME constant as the ranks (via
+    # LADDER_TERMINAL_STATES) so the two never drift. Sorted for a stable, testable string.
+    quoted = ",".join(f"'{status}'" for status in sorted(LADDER_TERMINAL_STATES))
+    return f"({quoted})"
 
 
 def _rows_affected(tag: str) -> int:
@@ -845,24 +868,28 @@ class PostgresIngestStore:
         last_scan: str | None = None,
         expected_date: str | None = None,
         checked_at: datetime | None = None,
-    ) -> None:
-        # Monotonic shipment_status via the CASE guard (a terminal stored state is never regressed);
-        # the tracking_* snapshot + checked_at are written unconditionally via COALESCE (a None
-        # argument keeps the stored value). Mirrors the in-memory impl exactly. This is the ONLY
-        # writer of these columns -- the webhook mirror upsert never touches them.
+    ) -> str | None:
+        # Forward-only shipment_status via the CASE guard (a terminal stored state, or one ranked
+        # higher on STATUS_RANK, is never regressed); the tracking_* snapshot + checked_at are
+        # written unconditionally via COALESCE (a None argument keeps the stored value). Mirrors
+        # the in-memory impl exactly. This is the ONLY writer of these columns -- the webhook
+        # mirror upsert never touches them. RETURNING gives the status actually stored.
         async with self._pool.acquire() as conn:
-            await conn.execute(
+            stored = await conn.fetchval(
                 "UPDATE fulfillments SET "
                 "shipment_status = CASE "
-                "WHEN fulfillments.shipment_status IN ('delivered','failure','rto') "
-                "THEN fulfillments.shipment_status ELSE $2 END, "
+                f"WHEN fulfillments.shipment_status IN {_terminal_in_sql()} "
+                "THEN fulfillments.shipment_status "
+                f"WHEN {_rank_sql('fulfillments.shipment_status')} > {_rank_sql('$2::text')} "
+                "THEN fulfillments.shipment_status "
+                "ELSE $2 END, "
                 "tracking_checked_at = COALESCE($3, fulfillments.tracking_checked_at), "
                 "tracking_city = COALESCE($4, fulfillments.tracking_city), "
                 "tracking_hub = COALESCE($5, fulfillments.tracking_hub), "
                 "tracking_last_scan = COALESCE($6, fulfillments.tracking_last_scan), "
                 "tracking_expected_date = COALESCE($7, fulfillments.tracking_expected_date), "
                 "updated_at = now() "
-                "WHERE gid = $1",
+                "WHERE gid = $1 RETURNING shipment_status",
                 fulfillment_gid,
                 shipment_status,
                 checked_at,
@@ -870,6 +897,18 @@ class PostgresIngestStore:
                 tracking_hub,
                 last_scan,
                 expected_date,
+            )
+        return None if stored is None else str(stored)
+
+    async def touch_tracking_checked(self, fulfillment_gid: str, checked_at: datetime) -> None:
+        # Stamp only tracking_checked_at (no shipment_status or snapshot change). Mirrors the
+        # in-memory impl. A no-op when gid is unknown (0 rows updated).
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE fulfillments SET tracking_checked_at = $2, updated_at = now() "
+                "WHERE gid = $1",
+                fulfillment_gid,
+                checked_at,
             )
 
     async def recent_mappings(self, limit: int) -> list[MappingView]:
@@ -1793,9 +1832,8 @@ class PostgresIngestStore:
         limit: int,
     ) -> list[TransitCandidate]:
         # Small table (a few thousand fulfillments): the created_at range + joins need no new
-        # index. NOT EXISTS on outbound_messages uses its UNIQUE(dedupe_key) index. No upper
-        # created_at bound: out-for-delivery is driven by status change, so a freshly shipped
-        # fulfillment is a candidate too (the delay window applies only in is_delayed_in_transit).
+        # index. No upper created_at bound, and a fulfillment that already has a delayed message
+        # is still a candidate (it can still be delivered/returned).
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT f.gid, f.order_gid, f.tracking_number, f.created_at"
@@ -1807,14 +1845,11 @@ class PostgresIngestStore:
                 "   AND (f.tracking_checked_at IS NULL OR f.tracking_checked_at < $3)"
                 "   AND NOT EXISTS (SELECT 1 FROM pending_delivery_confirmations p"
                 "                   WHERE p.fulfillment_gid = f.gid)"
-                "   AND NOT EXISTS (SELECT 1 FROM outbound_messages m"
-                "                   WHERE m.dedupe_key = $4 || f.gid)"
                 " ORDER BY f.tracking_checked_at ASC NULLS FIRST, f.created_at ASC"
-                " LIMIT $5",
+                " LIMIT $4",
                 shipped_after,
                 list(TRANSIT_SWEEP_EXCLUDED_STATES),
                 checked_before,
-                DELAYED_DEDUPE_PREFIX,
                 limit,
             )
         return [

@@ -123,14 +123,16 @@ async def test_only_eligible_in_transit_fulfillments_are_returned(h: Harness) ->
     no_tracking = await h.seed(5, tracking=None)
     cancelled = await h.seed(5, cancelled=True)
     delivered = await h.seed(5, status="delivered")
-    out_for_delivery = await h.seed(5, status="out_for_delivery")
+    # Out for delivery is still watched (it can still be delivered or returned).
+    out_for_delivery = await h.seed(5.5, status="out_for_delivery")
     recently_checked = await h.seed(5, status="in_transit", checked_hours_ago=1)
     parked = await h.seed(5)
     order_of_parked = h.order_gids[-1]
     await h.store.record_pending_delivery_confirmation(
         fulfillment_gid=parked, order_gid=order_of_parked, phone_e164=PHONE, due_at=NOW
     )
-    messaged = await h.seed(5)
+    # A fulfillment that already has a delayed message is still watched.
+    messaged = await h.seed(5.2)
     key = f"fulfillment_delayed_in_transit:{messaged}"
     h.dedupe_keys.append(key)
     await h.store.enqueue_outbound(
@@ -160,9 +162,9 @@ async def test_only_eligible_in_transit_fulfillments_are_returned(h: Harness) ->
             messaged,
         }
     ]
-    # never-checked first ordered by created_at ASC (eligible 5d, then recent 1d), then the oldest
-    # check (in_transit). The 1-day-old `recent` now appears -- the 3-day age floor is gone.
-    assert mine == [eligible, recent, in_transit]
+    # never-checked first ordered by created_at ASC (out-for-delivery 5.5d, delayed-messaged 5.2d,
+    # eligible 5d, recent 1d), then the oldest check (in_transit).
+    assert mine == [out_for_delivery, messaged, eligible, recent, in_transit]
 
 
 async def test_candidate_carries_tracking_and_ship_time(h: Harness) -> None:

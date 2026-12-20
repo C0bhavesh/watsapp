@@ -1205,7 +1205,13 @@ def test_gid_from_dedupe_key_accepts_admin_resend_prefix() -> None:
 
 
 @pytest.mark.parametrize(
-    "prefix", ["fulfillment_out_for_delivery:", "fulfillment_delayed_in_transit:"]
+    "prefix",
+    [
+        "fulfillment_out_for_delivery:",
+        "fulfillment_delayed_in_transit:",
+        "fulfillment_in_city:",
+        "fulfillment_rto:",
+    ],
 )
 def test_gid_from_dedupe_key_accepts_the_proactive_prefixes(prefix: str) -> None:
     from app.jobs.outbox_drain import _gid_from_dedupe_key
@@ -1215,10 +1221,7 @@ def test_gid_from_dedupe_key_accepts_the_proactive_prefixes(prefix: str) -> None
 
 
 # ---------------------------------------------------------------------------
-# Drain honours the proactive_shipping switch (security finding 2026-12-12).
-# The webhook queues proactive rows (send_inline=False) for the drain, and a Meta 5xx / connect
-# error / stale_check_error can bump a proactive row back to 'queued' -- so the drain itself must
-# re-check the switch, or a proactive row still goes out after the owner turned the feature off.
+# Proactive rows are sent by the drain under the stale guard (no owner switch since 2026-12-18).
 # ---------------------------------------------------------------------------
 from app.shopify.models import Fulfillment, Order  # noqa: E402
 
@@ -1274,44 +1277,13 @@ async def _mirror_in_transit_fulfillment(order_gid: str, fgid: str, status: str)
     await store.set_fulfillment_shipment_status(fgid, status)
 
 
-async def test_proactive_row_suppressed_when_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_proactive_row_sends_with_default_controls(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.admin.controls import load_controls
     from app.channels.whatsapp_config import load_whatsapp_config
     from app.jobs.outbox_drain import send_one_outbound
 
     c = get_container()
-    # send_mode live, but proactive_shipping defaults off.
     await save_controls(c.config, AdminControls(send_mode="live"))
-    order_gid = "gid://shopify/Order/8001"
-    fgid = "gid://shopify/Fulfillment/8001"
-    # Mirror a non-stale out_for_delivery state, so the stale guard would NOT suppress it: without
-    # the switch re-check the row WOULD be sent. The switch-off suppression must win regardless.
-    await _mirror_in_transit_fulfillment(order_gid, fgid, "out_for_delivery")
-    await _seed_proactive_row(fgid)
-    sender = FakeSender([])
-    _install_sender(monkeypatch, sender)
-    controls = await load_controls(c.config)
-    cfg = await load_whatsapp_config(c.config)
-    assert cfg is not None
-    (row,) = await c.ingest.claim_queued_outbound()
-
-    outcome = await send_one_outbound(c, cfg, controls, row)
-
-    assert outcome == "suppressed"
-    assert sender.calls == []
-    views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
-    view = views[f"fulfillment_out_for_delivery:{fgid}"]
-    assert view.state == "suppressed"
-    assert view.last_error_code == "proactive_off"
-
-
-async def test_proactive_row_sends_when_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.admin.controls import load_controls
-    from app.channels.whatsapp_config import load_whatsapp_config
-    from app.jobs.outbox_drain import send_one_outbound
-
-    c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", proactive_shipping="on"))
     order_gid = "gid://shopify/Order/8002"
     fgid = "gid://shopify/Fulfillment/8002"
     await _mirror_in_transit_fulfillment(order_gid, fgid, "out_for_delivery")
@@ -1329,13 +1301,13 @@ async def test_proactive_row_sends_when_switch_on(monkeypatch: pytest.MonkeyPatc
     assert sender.calls[0]["template"] == "order_out_for_delivery"
 
 
-async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_shipped_row_sends_under_default_controls(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.admin.controls import load_controls
     from app.channels.whatsapp_config import load_whatsapp_config
     from app.jobs.outbox_drain import send_one_outbound
 
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live"))  # proactive_shipping off
+    await save_controls(c.config, AdminControls(send_mode="live"))
     fgid = "gid://shopify/Fulfillment/8003"
     await get_container().ingest.enqueue_outbound(
         OutboundDraft(
@@ -1364,12 +1336,74 @@ async def test_shipped_row_unaffected_by_switch_off(monkeypatch: pytest.MonkeyPa
     assert sender.calls[0]["template"] == "order_shipped"
 
 
+@pytest.mark.parametrize(
+    ("kind", "template", "status"),
+    [
+        ("fulfillment_in_city", "v2_in_city", "in_city"),
+        ("fulfillment_rto", "v2_rto", "rto"),
+    ],
+)
+async def test_in_city_and_rto_rows_are_sent(
+    monkeypatch: pytest.MonkeyPatch, kind: str, template: str, status: str
+) -> None:
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    n = 8100 if kind == "fulfillment_rto" else 8101
+    order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
+    await _mirror_in_transit_fulfillment(order_gid, fgid, status)
+    await c.ingest.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=f"{kind}:{fgid}",
+            kind=kind,
+            phone_e164=PHONE,
+            payload_json=json.dumps(
+                {
+                    "template": template,
+                    "language": "en",
+                    "body_params": {"customer_name": "Suman", "order_id": "tavas3733"},
+                }
+            ),
+        )
+    )
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="w", error=None))
+    _install_sender(monkeypatch, sender)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    assert await send_one_outbound(c, cfg, controls, row) == "sent"
+    assert sender.calls[0]["template"] == template
+
+
+@pytest.mark.parametrize(
+    ("template", "status"),
+    [("v2_in_city", "out_for_delivery"), ("v2_in_city", "delivered")],
+)
+async def test_lang_resend_of_an_in_city_update_is_suppressed_once_past_the_city(
+    monkeypatch: pytest.MonkeyPatch, template: str, status: str
+) -> None:
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, status)
+    await _seed_lang_resend(_LANG_FGID, template)
+
+    outcome = await _drain_one(monkeypatch, _ok_sender())
+
+    assert outcome == "suppressed"
+    view = await _view(f"lang_resend:{_LANG_FGID}")
+    assert view.last_error_code == "stale"  # type: ignore[attr-defined]
+
+
 # ---------------------------------------------------------------------------
 # lang_resend: (Task 10) -- the one Hindi resend of a customer's last v2 template after they
 # switch to Hindi. A known prefix with no order_mappings side effect (its trailing gid may be an
 # order OR a fulfillment gid), gated exactly like the row it copies: a v2_cod copy needs the order
-# still pending/template_sent; a fulfillment copy is stale-checked and an OFD/delayed copy obeys
-# the proactive switch.
+# still pending/template_sent; a fulfillment copy is stale-checked.
 # ---------------------------------------------------------------------------
 
 
@@ -1508,7 +1542,7 @@ async def test_lang_resend_of_a_transit_update_is_suppressed_once_delivered(
     monkeypatch: pytest.MonkeyPatch, template: str
 ) -> None:
     c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live", proactive_shipping="on"))
+    await save_controls(c.config, AdminControls(send_mode="live"))
     await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, "delivered")
     await _seed_lang_resend(_LANG_FGID, template)
     sender = _ok_sender()
@@ -1519,23 +1553,6 @@ async def test_lang_resend_of_a_transit_update_is_suppressed_once_delivered(
     assert sender.calls == []
     view = await _view(f"lang_resend:{_LANG_FGID}")
     assert view.last_error_code == "stale"  # type: ignore[attr-defined]
-
-
-@pytest.mark.parametrize("template", ["v2_out_for_delivery", "v2_delayed"])
-async def test_lang_resend_of_a_proactive_update_obeys_the_proactive_switch(
-    monkeypatch: pytest.MonkeyPatch, template: str
-) -> None:
-    c = get_container()
-    await save_controls(c.config, AdminControls(send_mode="live"))
-    await _mirror_in_transit_fulfillment(_LANG_ORDER_GID, _LANG_FGID, "out_for_delivery")
-    await _seed_lang_resend(_LANG_FGID, template)
-    sender = _ok_sender()
-
-    outcome = await _drain_one(monkeypatch, sender)
-
-    assert outcome == "suppressed"
-    view = await _view(f"lang_resend:{_LANG_FGID}")
-    assert view.last_error_code == "proactive_off"  # type: ignore[attr-defined]
 
 
 async def test_lang_resend_stale_check_error_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:

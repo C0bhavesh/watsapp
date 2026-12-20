@@ -4,6 +4,7 @@ An inline send that times out has an UNKNOWN outcome (Meta may have accepted it)
 2026-12-09 decision a shipped/delivered notification is requeued ONCE anyway (a rare duplicate is
 accepted); an order confirmation never is. Before a resend, and before any proactive message, the
 order's current state is checked so a notification the order has moved past is dropped as stale.
+The proactive kinds are out-for-delivery, delayed-in-transit, in-city and RTO.
 """
 
 from dataclasses import dataclass
@@ -13,20 +14,19 @@ KIND_SHIPPED: Final = "fulfillment_shipped"
 KIND_DELIVERED: Final = "fulfillment_delivered"
 KIND_OUT_FOR_DELIVERY: Final = "fulfillment_out_for_delivery"
 KIND_DELAYED: Final = "fulfillment_delayed_in_transit"
+KIND_IN_CITY: Final = "fulfillment_in_city"
+KIND_RTO: Final = "fulfillment_rto"
 REQUEUE_ON_TIMEOUT_KINDS: Final = frozenset({KIND_SHIPPED, KIND_DELIVERED})
-PROACTIVE_KINDS: Final = frozenset({KIND_OUT_FOR_DELIVERY, KIND_DELAYED})
+PROACTIVE_KINDS: Final = frozenset({KIND_OUT_FOR_DELIVERY, KIND_DELAYED, KIND_IN_CITY, KIND_RTO})
 _GUARDED_KINDS: Final = REQUEUE_ON_TIMEOUT_KINDS | PROACTIVE_KINDS
 
 INLINE_TIMEOUT_CODE: Final = "inline_timeout"
 STALE_SUPPRESS_CODE: Final = "stale"
 RESEND_TIMEOUT_CODE: Final = "resend_timeout"
-# last_error_code written when the drain drops a proactive row because the owner switch is off. A
-# free-text marker like STALE_SUPPRESS_CODE / RESEND_TIMEOUT_CODE -- it is shown verbatim in the
-# admin outbox table's last_error_code column and is not part of any enumerated reasons list.
-PROACTIVE_OFF_SUPPRESS_CODE: Final = "proactive_off"
 
 _RETURNED: Final = frozenset({"rto", "failure"})
 _FINISHED: Final = frozenset({"delivered", "rto", "failure"})
+_PAST_CITY: Final = frozenset({"out_for_delivery", "attempted_delivery"})
 
 
 @dataclass(frozen=True)
@@ -79,4 +79,10 @@ def is_stale_notification(kind: str, state: FulfillmentNotifyState | None) -> bo
         return status in _RETURNED or confirmation == "rto"
     if kind == KIND_DELAYED:
         return status in _FINISHED or status == "out_for_delivery" or confirmation is not None
+    if kind == KIND_IN_CITY:
+        return status in _FINISHED or status in _PAST_CITY or confirmation is not None
+    if kind == KIND_RTO:
+        # An RTO is terminal and its own status; no later state can make it stale, and a cancelled
+        # order already returned True above. So it is never dropped by the stale guard.
+        return False
     return status in _FINISHED or confirmation is not None

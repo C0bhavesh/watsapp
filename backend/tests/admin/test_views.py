@@ -1025,6 +1025,69 @@ def test_conversation_thread_includes_order_summary(client: TestClient) -> None:
     assert summary["tracking_company"] is None
 
 
+def test_conversation_thread_order_summary_includes_fulfillments(client: TestClient) -> None:
+    login(client)
+    normalized = "+919876500123"
+    order_gid = "gid://shopify/Order/ordersfulfill1"
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": order_gid,
+            "name": "tavas700",
+            "phone": normalized,
+            "financial_status": "pending",
+            "fulfillment_status": "fulfilled",
+            "cancelled_at": None,
+            "tags": "",
+            "payment_gateway_names": ["Cash on Delivery (COD)"],
+            "total_price": "999.00",
+            "currency": "INR",
+            "updated_at": "2026-08-17T10:00:00+05:30",
+        }
+    )
+    assert order is not None
+    asyncio.run(get_container().ingest.upsert_order_mirror(order))
+
+    from app.shopify.models import Fulfillment
+
+    fulfillment_gid = "gid://shopify/Fulfillment/70001"
+    asyncio.run(
+        get_container().ingest.upsert_fulfillment(
+            order_gid,
+            Fulfillment(
+                gid=fulfillment_gid,
+                status="success",
+                tracking_company="Delhivery",
+                tracking_number="AWB1",
+                tracking_url="https://track.example/AWB1",
+            ),
+        )
+    )
+    asyncio.run(
+        get_container().ingest.set_fulfillment_shipment_status(
+            fulfillment_gid, "in_city", checked_at=datetime.now(UTC)
+        )
+    )
+
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+    resp = client.get(f"/admin/conversations/{thread_id}")
+
+    assert resp.status_code == 200
+    summary = resp.json()["orders"][0]
+    fulfillments = summary["fulfillments"]
+    assert len(fulfillments) == 1
+    first = fulfillments[0]
+    assert set(first.keys()) == {
+        "courier",
+        "tracking_number",
+        "shipment_status",
+        "tracking_checked_at",
+    }
+    assert first["courier"] == "Delhivery"
+    assert first["tracking_number"] == "AWB1"
+    assert first["shipment_status"] == "in_city"
+    assert isinstance(first["tracking_checked_at"], str) and first["tracking_checked_at"]
+
+
 def test_conversation_thread_order_summary_includes_line_items(client: TestClient) -> None:
     login(client)
     normalized = "+919876500001"

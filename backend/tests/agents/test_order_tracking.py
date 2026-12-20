@@ -888,7 +888,7 @@ async def test_no_live_lines_when_http_and_ingest_absent() -> None:
 class _RaisingIngest:
     """An ingest whose persist call always raises -- proves a store hiccup can't lose the answer."""
 
-    async def set_fulfillment_shipment_status(self, *args: object, **kwargs: object) -> None:
+    async def set_fulfillment_shipment_status(self, *args: object, **kwargs: object) -> str | None:
         raise RuntimeError("db down")
 
 

@@ -1,9 +1,10 @@
 name: cron-tracking-sweep
 
 on:
-  # Manual only until the owner gates in docs/FR/_pipeline_status.md pass (allowlist test, template
-  # approval, Vercel function timeout). The hourly schedule (:20) is added back in a follow-up push.
-  workflow_dispatch:
+  schedule:
+    # Every hour at :20, after the outbox drain (:00/:05 ticks) and send_reminders (:05).
+    - cron: "20 * * * *"
+  workflow_dispatch: # manual trigger for testing
 
 jobs:
   tracking-sweep:

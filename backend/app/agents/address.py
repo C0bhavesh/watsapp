@@ -30,6 +30,7 @@ _MAX_LENGTH_BY_FIELD = {"pincode": 12, "phone": 20}
 # Zero-width (non-)joiner: format characters Indic scripts need; every other control / format
 # character (bidi overrides, zero-width space, BOM, NUL) is refused.
 _JOINERS = frozenset("\u200c\u200d")
+_JOINER_FIELDS = frozenset({"address1", "address2", "city", "state"})
 
 _SYSTEM_TEMPLATE = """{personality}
 
@@ -86,39 +87,42 @@ def _clean_field(name: str, value: object) -> str | None | bool:
         return None
     if len(collapsed) > _MAX_LENGTH_BY_FIELD.get(name, _MAX_LENGTH):
         return False
-    if any(unicodedata.category(ch).startswith("C") and ch not in _JOINERS for ch in collapsed):
+    allowed = _JOINERS if name in _JOINER_FIELDS else frozenset()
+    if any(unicodedata.category(ch).startswith("C") and ch not in allowed for ch in collapsed):
         return False
     return collapsed
 
 
 def _validated_address_change(
     data: dict[str, object] | None, orders: list[AuthorizedOrder]
-) -> AddressChangeFacts | None:
-    """Re-derive the address FACTS from the model's claim; any doubt drops them. Logs the reason
-    type only, never the customer's text."""
+) -> tuple[AddressChangeFacts | None, bool]:
+    """Re-derive the address FACTS from the model's claim; any doubt drops them. Returns
+    (facts, replace_reply): replace_reply is True only when the object itself is bad (non-object or
+    an unsafe field value), so the model's wording is swapped for the fixed resend copy. An unknown
+    / missing gid keeps the model's own (clarifying) reply. Logs the reason type only."""
     if data is None:
-        return None
+        return None, False
     raw = data.get("address_change")
     if raw is None:
-        return None
+        return None, False
     if not isinstance(raw, dict):
         logger.warning("address_change rejected: not an object")
-        return None
+        return None, True
     order_gid = raw.get("order_gid")
     if not isinstance(order_gid, str) or not any(o.order.gid == order_gid for o in orders):
         logger.warning("address_change rejected: unknown or non-string order_gid")
-        return None
+        return None, False
     cleaned: dict[str, str | None] = {}
     for name in _FIELDS:
         value = _clean_field(name, raw.get(name))
         if value is False:
             logger.warning("address_change rejected: unsafe value in field %s", name)
-            return None
+            return None, True
         cleaned[name] = value if isinstance(value, str) else None
     # A gid-only object (no field stated yet) is valid: core/address_flow.py runs the cancelled /
     # dispatched checks and otherwise asks the customer for the address.
     changes = AddressChanges(**cleaned)
-    return AddressChangeFacts(order_gid=order_gid, changes=changes)
+    return AddressChangeFacts(order_gid=order_gid, changes=changes), False
 
 
 async def run(context: AgentContext) -> AgentReply:
@@ -149,9 +153,10 @@ async def run(context: AgentContext) -> AgentReply:
     handoff = model_asked_for_handoff(data)
     if reply_text == fallback:
         return AgentReply(text=reply_text, handoff=handoff)
-    facts = _validated_address_change(data, context.orders)
-    if facts is None and data is not None and data.get("address_change") is not None:
-        # The model claimed a change but it failed validation: never pass its own wording on
-        # (it may say "updated"); ask for the address again with fixed copy.
+    facts, replace_reply = _validated_address_change(data, context.orders)
+    if replace_reply:
+        # The object carried an unsafe/invalid value: never pass the model's wording on (it may
+        # say "updated"); ask for the address again with fixed copy. A clarifying reply (unknown
+        # gid, no linked orders) passes through, otherwise the customer would loop forever.
         reply_text = copy_for("address_send_new", context.language)
     return AgentReply(text=reply_text, handoff=handoff, address_change=facts)

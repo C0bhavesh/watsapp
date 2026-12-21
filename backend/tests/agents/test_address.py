@@ -59,6 +59,34 @@ async def test_blank_field_is_dropped_but_others_survive() -> None:
 async def test_unknown_order_gid_gives_no_facts() -> None:
     reply, _ = await _run(_payload({**_change(city="Surat"), "order_gid": "gid://o/999"}))
     assert reply.address_change is None
+    assert reply.text == "Please confirm below."
+
+
+async def test_unknown_gid_keeps_the_model_text_and_returns_no_facts() -> None:
+    reply, _ = await _run(
+        _payload({**_change(city="Surat"), "order_gid": "gid://o/999"}, reply="Which order?")
+    )
+    assert reply.address_change is None
+    assert reply.text == "Which order?"
+
+
+async def test_empty_orders_keep_the_model_text() -> None:
+    provider = _CapturingProvider(_payload(_change(city="Surat"), reply="Send your order number."))
+    reply = await run(_context(provider, "change address", []))
+    assert reply.address_change is None
+    assert reply.text == "Send your order number."
+
+
+async def test_missing_gid_keeps_the_model_text() -> None:
+    reply, _ = await _run(_payload({"city": "Surat"}, reply="Which order?"))
+    assert reply.address_change is None
+    assert reply.text == "Which order?"
+
+
+@pytest.mark.parametrize("field", ["phone", "pincode"])
+async def test_joiners_are_refused_in_phone_and_pincode(field: str) -> None:
+    reply, _ = await _run(_payload(_change(**{field: "12\u200d34"})))
+    assert reply.address_change is None
     assert reply.text == copy_for("address_send_new", "en")
 
 

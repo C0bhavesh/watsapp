@@ -135,7 +135,15 @@ async def test_ok_adds_nothing() -> None:
 async def test_ok_removes_a_stale_mismatch_tag_case_insensitively() -> None:
     shop = FakeShopify()
     await apply_pincode_tags(shop, _auth(tags=("Pincode-Mismatch",)), _result("ok"))
-    assert shop.removed == [["pincode-mismatch"]]
+    assert shop.removed == [["Pincode-Mismatch"]]
+    assert shop.added == []
+
+
+async def test_only_the_stale_tag_is_removed_in_its_original_case() -> None:
+    shop = FakeShopify()
+    auth = _auth(tags=("PINCODE-INVALID", "pincode-mismatch"))
+    await apply_pincode_tags(shop, auth, _result("state_mismatch"))
+    assert shop.removed == [["PINCODE-INVALID"]]
     assert shop.added == []
 
 
@@ -196,11 +204,18 @@ async def test_sync_prepaid_hard_flag_has_no_warning() -> None:
 async def test_sync_soft_flag_has_no_warning() -> None:
     auth = _auth()
     store = await _seeded(auth.order)
+    recorded: list[tuple[object, ...]] = []
+    original = store.record_pincode_check
+
+    async def spy(*args: object) -> None:
+        recorded.append(args)
+        await original(*args)  # type: ignore[arg-type]
+
+    store.record_pincode_check = spy  # type: ignore[method-assign]
     await sync_pincode_state(
         FakeShopify(), store, auth, _addr(city="Nowhere"), NOW, warn_due_at=NOW
     )
-    assert store._pincode[GID].status == "city_mismatch"
-    assert store._pincode[GID].warn_due_at is None
+    assert recorded == [(GID, "city_mismatch", NOW, None)]
 
 
 # --- pincode_gate ---
@@ -268,6 +283,12 @@ async def test_alert_sent_or_failed(
 def test_pincode_alert_text_is_minimal(status: str) -> None:
     text = pincode_alert_text("tavas6220", _result(status), "395007")
     assert "tavas6220" in text and "395007" in text
+    expected = {
+        "invalid": "is not a valid or known pincode",
+        "state_mismatch": "belongs to Gujarat, not the state on the order",
+        "city_mismatch": "not among the places for pincode 395007 (Surat, Gujarat)",
+    }[status]
+    assert expected in text
     assert "\n" not in text
     assert "Ring Road" not in text and "Suman" not in text and "+91" not in text
 

@@ -194,13 +194,12 @@ async def commit_pending_address(
         await shopify.add_tags(auth, [ADDRESS_UPDATED_TAG])
     except ShopifyError as exc:
         logger.warning("address-updated tag failed type=%s", type(exc).__name__)
-    try:
-        await sync_pincode_state(shopify, ingest, auth, address, when)
-    except (
-        ShopifyError
-    ) as exc:  # the address update already succeeded; the tag re-sync is best effort
-        logger.warning("pincode re-sync failed type=%s", type(exc).__name__)
     await ingest.record_order_action(
         order.gid, ADDRESS_UPDATE_ACTION, wa_id, message_id, "ok", None
     )
+    try:
+        await sync_pincode_state(shopify, ingest, auth, address, when)
+    except ShopifyError as exc:
+        # The address update already succeeded and is audited; the tag re-sync is best effort.
+        logger.warning("pincode re-sync failed type=%s", type(exc).__name__)
     return AddressOutcome(copy_for("address_updated", language).format(order_name=order.name))

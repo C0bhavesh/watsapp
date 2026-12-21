@@ -42,7 +42,12 @@ async def apply_pincode_tags(
     wanted = tags_for(result.status)
     have = {t.strip().lower() for t in auth.order.tags}
     to_add = [t for t in wanted if t not in have]
-    to_remove = [t for t in PINCODE_TAGS if t not in wanted and t in have]
+    # Remove the order's own tag strings: Shopify keeps the stored case and may match exactly.
+    to_remove = [
+        t
+        for t in auth.order.tags
+        if t.strip().lower() in PINCODE_TAGS and t.strip().lower() not in wanted
+    ]
     if to_add:
         await shopify.add_tags(auth, to_add)
     if to_remove:

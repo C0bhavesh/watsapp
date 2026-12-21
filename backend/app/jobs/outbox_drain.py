@@ -72,6 +72,7 @@ from app.core.notify_guard import (
 from app.core.send_policy import send_decision
 from app.deps import Container
 from app.jobs.address_prompts import ADDRESS_PROMPT_DELAY, run_address_prompts
+from app.jobs.pincode_check import run_pincode_sweep
 from app.store.base import OutboundClaim
 
 logger = logging.getLogger("app.jobs.outbox_drain")
@@ -642,6 +643,13 @@ async def run_outbox_drain(
     except Exception as exc:  # the address sweep must never stop the drain from sending
         logger.warning("address prompt sweep failed type=%s", type(exc).__name__)
 
+    pincode_result: dict[str, int] | None = None
+    try:
+        checked = await run_pincode_sweep(c)
+        pincode_result = checked if checked["due"] else None
+    except Exception as exc:  # the pincode sweep must never stop the drain from sending
+        logger.warning("pincode sweep failed type=%s", type(exc).__name__)
+
     rows = await c.ingest.claim_queued_outbound(limit=_CLAIM_LIMIT)
     sent = suppressed = failed = undeliverable = 0
     skipped_ids: list[int] = []
@@ -685,6 +693,8 @@ async def run_outbox_drain(
         result["skipped"] = len(skipped_ids)
     if address_result is not None:
         result["address_prompts"] = address_result
+    if pincode_result is not None:
+        result["pincode_checks"] = pincode_result
     return result
 
 

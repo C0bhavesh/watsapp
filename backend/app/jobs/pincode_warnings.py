@@ -6,10 +6,11 @@ drain, so send_mode / allowlist stay enforced in one place. Exactly-once comes f
 (Critical Rule 3): the order must still be an open, undispatched COD order whose address is still
 hard-flagged and whose pincode tag is still on it (a cleared tag means the owner resolved it).
 
-A transient failure (Shopify outage, ownership not confirmed, enqueue error) leaves the row due and
-STOPS the tick, so an outage costs one failed call per run; later rows wait for the next tick.
-A row due longer than ``_GIVE_UP_AFTER`` that keeps failing is abandoned (skip reason ``gave_up``),
-which is final and does not stop the tick, so a poisoned row cannot block the queue forever.
+A failure leaves the row due (counted ``retry``). Only a failure of the first ``get_order`` call
+(a Shopify outage) STOPS the tick, so an outage costs one failed call per run; a failure after a
+good fetch (ownership not confirmed, enqueue error) is specific to that row, so the sweep moves on
+and one stuck row never starves the rows behind it. A row due longer than ``_GIVE_UP_AFTER`` that
+keeps failing is abandoned (skip reason ``gave_up``), which is final and never stops the tick.
 """
 
 import json
@@ -55,11 +56,11 @@ async def _eligible(c: Container, order: Order | None) -> tuple[Order, ShippingA
     return order, address
 
 
-async def _process_row(c: Container, row: DuePincodeWarning) -> str:
-    """Handle one due row; returns "queued" or "skipped". Raises on any transient failure (the
-    caller decides retry vs give up), leaving the row due."""
+async def _process_row(c: Container, row: DuePincodeWarning, fetched: Order | None) -> str:
+    """Handle one due row given its live order; returns "queued" or "skipped". Raises on any
+    transient failure (the caller decides retry vs give up), leaving the row due."""
     gid = row.order_gid
-    target = await _eligible(c, await c.shopify.get_order(gid))
+    target = await _eligible(c, fetched)
     if isinstance(target, str):
         await c.ingest.finish_pincode_warning(gid, target)
         return "skipped"
@@ -90,19 +91,25 @@ async def run_pincode_warnings(c: Container, now: datetime | None = None) -> dic
     attempted = 0
     for row in rows:
         attempted += 1
+        outage = False
         try:
-            counts[await _process_row(c, row)] += 1
+            try:
+                fetched = await c.shopify.get_order(row.order_gid)
+            except Exception:
+                outage = True
+                raise
+            counts[await _process_row(c, row, fetched)] += 1
+            continue
         except Exception as exc:  # one bad row must never crash the drain
             logger.warning("pincode warning row failed type=%s", type(exc).__name__)
-            if row.due_at is not None and moment - row.due_at > _GIVE_UP_AFTER:
-                try:
-                    await c.ingest.finish_pincode_warning(row.order_gid, "gave_up")
-                    counts["skipped"] += 1
-                    continue
-                except Exception as give_up_exc:
-                    logger.warning(
-                        "pincode warning give-up failed type=%s", type(give_up_exc).__name__
-                    )
-            counts["retry"] += 1
-            break  # a transient failure (likely an outage): the rest wait for the next tick
+        if row.due_at is not None and moment - row.due_at > _GIVE_UP_AFTER:
+            try:
+                await c.ingest.finish_pincode_warning(row.order_gid, "gave_up")
+                counts["skipped"] += 1
+                continue
+            except Exception as give_up_exc:
+                logger.warning("pincode warning give-up failed type=%s", type(give_up_exc).__name__)
+        counts["retry"] += 1
+        if outage:
+            break  # Shopify is likely down: the rest wait for the next tick
     return {"due": attempted, **counts}

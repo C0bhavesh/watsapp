@@ -203,7 +203,7 @@ async def test_a_soft_flag_status_is_not_warned_even_with_a_stale_tag() -> None:
     assert c.ingest._pincode[GID].warn_skip_reason == "fixed"  # type: ignore[attr-defined]
 
 
-async def test_shopify_outage_leaves_the_row_due_and_stops_the_tick() -> None:
+async def test_shopify_outage_on_the_fetch_stops_the_tick() -> None:
     c = await _seed(GID, GID2)
     shopify = _use(c, FakeShopify({GID: ShopifyUnavailable("down"), GID2: _order(GID2)}))
     result = await run_pincode_warnings(c, NOW)
@@ -278,6 +278,35 @@ async def test_a_failing_give_up_write_is_retried_not_raised(
     monkeypatch.setattr(c.ingest, "finish_pincode_warning", boom)
     result = await run_pincode_warnings(c, NOW + timedelta(hours=25))
     assert result == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+
+
+async def test_a_failure_after_a_good_fetch_does_not_stop_a_later_good_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = await _seed(GID, GID2)
+    # GID belongs to another phone, so authorisation fails after a successful fetch.
+    await c.ingest.ingest_order_created(
+        "w9",
+        "orders/create",
+        MappingUpsert(GID, "tavas1", 1, "+919800000001", "Suman", None, "en", None, False),
+        None,
+    )
+    _use(c, FakeShopify({GID: _order(), GID2: _order(GID2)}))
+    result = await run_pincode_warnings(c, NOW)
+    assert result == {"due": 2, "queued": 1, "skipped": 0, "retry": 1}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID2}") is not None
+    assert await _due(c) == [GID]
+    # The next tick retries only the stuck row, with no retry loop on the finished one.
+    again = await run_pincode_warnings(c, NOW)
+    assert again == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+
+
+async def test_state_mismatch_order_with_the_mismatch_tag_is_warned() -> None:
+    c = await _seed()
+    wrong_state = replace(GOOD_ADDRESS, province="Maharashtra", province_code="MH")
+    _use(c, FakeShopify({GID: _order(shipping_address=wrong_state, tags=("pincode-mismatch",))}))
+    assert (await run_pincode_warnings(c, NOW))["queued"] == 1
+    assert (await _payload(c))["body_params"]["pincode"] == "395007"  # type: ignore[index]
 
 
 async def test_a_given_up_row_does_not_stop_the_rest_of_the_tick() -> None:

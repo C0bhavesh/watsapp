@@ -153,7 +153,10 @@ async def _flag_hard() -> None:
     c = get_container()
     await _ingest_unchecked()
     await c.ingest.record_pincode_check(
-        GID, "invalid", datetime.now(UTC) - timedelta(hours=3), datetime.now(UTC) - timedelta(1)
+        GID,
+        "invalid",
+        datetime.now(UTC) - timedelta(hours=3),
+        datetime.now(UTC) - timedelta(days=1),
     )
 
 

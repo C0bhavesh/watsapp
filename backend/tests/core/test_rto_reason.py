@@ -1,6 +1,6 @@
 import pytest
 
-from app.core.rto_reason import rto_reason
+from app.core.rto_reason import is_address_failure, rto_reason
 
 
 @pytest.mark.parametrize(
@@ -58,3 +58,23 @@ def test_hindi_reason_pairs_with_english() -> None:
     assert rto_reason("address not found").hi == "पता नहीं मिल पाया"
     assert rto_reason("unreachable").hi == "फ़ोन पर आपसे संपर्क नहीं हो पाया"
     assert rto_reason("something else").hi == "कूरियर डिलीवरी पूरी नहीं कर सका"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Incorrect address, RTO initiated",
+        "Address not found",
+        "consignee unknown",
+        "Address unavailable",
+    ],
+)
+def test_is_address_failure_true_for_the_address_rule(text: str) -> None:
+    assert is_address_failure(text) is True
+
+
+@pytest.mark.parametrize(
+    "text", ["customer refused", "Customer refused, address incorrect", "Door locked", None, ""]
+)
+def test_is_address_failure_false_otherwise(text: str | None) -> None:
+    assert is_address_failure(text) is False

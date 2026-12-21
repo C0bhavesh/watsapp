@@ -16,8 +16,10 @@ from typing import Any
 
 from app.admin.controls import load_controls
 from app.core.notify_guard import KIND_DELAYED
+from app.core.rto_reason import is_address_failure
 from app.core.transit_delay import is_delayed_in_transit, ist_today
 from app.deps import Container
+from app.jobs.address_failure import flag_address_failure
 from app.jobs.tracking_apply import TrackingTarget, apply_tracking_status, send_status_message
 from app.shopify.ad2ship import fetch_tracking
 from app.shopify.models import TERMINAL_SHIPMENT_STATES
@@ -62,6 +64,11 @@ async def _check_one(
         # sort NULLS FIRST and starve real parcels); it is retried after the recheck window.
         await c.ingest.touch_tracking_checked(cand.fulfillment_gid, now)
         return {"unreadable": 1}
+    if is_address_failure(tracking.last_scan_remark or tracking.last_scan):
+        try:
+            await flag_address_failure(c, cand.order_gid, now)
+        except Exception as exc:  # noqa: BLE001 - the address signal never fails the row
+            logger.warning("address failure flag failed type=%s", type(exc).__name__)
     target = TrackingTarget(cand.fulfillment_gid, cand.order_gid, cand.tracking_number)
     applied = await apply_tracking_status(c, target, tracking, now=now)
     counts: dict[str, int] = {}

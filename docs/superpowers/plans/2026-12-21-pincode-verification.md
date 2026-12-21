@@ -178,6 +178,7 @@ def test_accepted_names_include_district_offices_and_aliases() -> None:
 
 def test_is_valid_pincode_is_ascii_only() -> None:
     assert is_valid_pincode("395007") and not is_valid_pincode("०९५००७")
+```
 
 - [ ] **Step 2: Run to verify it fails**
 

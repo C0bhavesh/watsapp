@@ -1,13 +1,19 @@
-"""Plan 4 attachment point for the pincode check.
+"""The pincode check at the two address decision points (a chat change and the "Address is
+Correct" tap). HARD flags only: a soft city mismatch never blocks the customer."""
 
-Plan 3 ships this as a no-op so the address flow already calls it at both decision points (a
-chat address change and the "Address is Correct" tap). Plan 4 replaces the body with the pincode
-directory check; no caller changes.
-"""
+from typing import TYPE_CHECKING
 
 from app.core.address_rules import AddressProblem
-from app.shopify.models import Order, ShippingAddress
+from app.core.pincode_check import is_hard
+from app.core.pincode_sync import check_address
+from app.shopify.models import ShippingAddress
+
+if TYPE_CHECKING:
+    from app.store.base import IngestStore
 
 
-async def pincode_gate(order: Order, address: ShippingAddress) -> tuple[AddressProblem, ...]:
-    return ()
+async def pincode_gate(
+    ingest: "IngestStore", address: ShippingAddress
+) -> tuple[AddressProblem, ...]:
+    result = await check_address(ingest, address)
+    return ("pincode",) if is_hard(result.status) else ()

@@ -14,8 +14,10 @@ from app.core.address_flow import (
 )
 from app.core.address_payloads import decode_update_payload
 from app.core.address_rules import ADDRESS_UPDATE_ACTION, AddressChanges
+from app.core.pincode_check import PincodeRow
 from app.shopify.errors import ShopifyGraphQLError
 from app.shopify.models import AuthorizedOrder, Money, Order, ShippingAddress
+from app.store.base import MappingUpsert
 from app.store.memory import InMemoryIngestStore
 
 WA_ID = "919999999999"
@@ -73,6 +75,7 @@ class FakeShopify:
         self.calls: list[str] = []
         self.updates: list[ShippingAddress] = []
         self.tags: list[list[str]] = []
+        self.removed: list[list[str]] = []
 
     async def get_order(self, gid: str) -> Order | None:
         self.calls.append("get_order")
@@ -92,6 +95,19 @@ class FakeShopify:
             raise self.tags_raise
         self.tags.append(list(tags))
 
+    async def remove_tags(self, auth: AuthorizedOrder, tags: list[str]) -> None:
+        self.calls.append("remove_tags")
+        self.removed.append(list(tags))
+
+
+async def _store() -> InMemoryIngestStore:
+    # The pincode gate is real: the directory must know the test address's pincode.
+    store = InMemoryIngestStore()
+    await store.replace_pincode_directory(
+        [PincodeRow("395007", "Adajan S.O", "Surat", "GJ", "Gujarat")]
+    )
+    return store
+
 
 async def _offer(
     changes: AddressChanges,
@@ -104,7 +120,7 @@ async def _offer(
     preferred: str | None = None,
 ):
     shopify = shopify or FakeShopify(order if order is not None else _order())
-    ingest = ingest or InMemoryIngestStore()
+    ingest = ingest or await _store()
     outcome = await evaluate_address_change(
         shopify,
         ingest,
@@ -183,7 +199,7 @@ async def test_offer_reports_the_first_problem_only() -> None:
 async def test_gate_runs_only_when_the_validator_is_clean(monkeypatch: pytest.MonkeyPatch) -> None:
     gate_calls: list[ShippingAddress] = []
 
-    async def gate(order: Order, address: ShippingAddress):
+    async def gate(ingest: object, address: ShippingAddress):
         gate_calls.append(address)
         return ("pincode",)
 
@@ -270,7 +286,7 @@ async def test_offer_language_prefers_stored_choice() -> None:
 
 
 async def test_commit_updates_tags_audits_and_replies() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     outcome = await _commit(shopify, ingest, pending_id)
@@ -295,7 +311,7 @@ async def test_commit_updates_tags_audits_and_replies() -> None:
 
 
 async def test_commit_normalises_the_phone_to_e164() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest, replace(ADDRESS, phone="98765 43210"))
     shopify = FakeShopify(_order())
     await _commit(shopify, ingest, pending_id)
@@ -303,7 +319,7 @@ async def test_commit_normalises_the_phone_to_e164() -> None:
 
 
 async def test_commit_twice_second_is_expired() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     await _commit(shopify, ingest, pending_id)
@@ -313,7 +329,7 @@ async def test_commit_twice_second_is_expired() -> None:
 
 
 async def test_commit_after_expiry_does_not_update() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     outcome = await _commit(
@@ -324,7 +340,7 @@ async def test_commit_after_expiry_does_not_update() -> None:
 
 
 async def test_commit_dispatched_refuses_with_handoff_and_leaves_pending_unconsumed() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     outcome = await _commit(
@@ -337,7 +353,7 @@ async def test_commit_dispatched_refuses_with_handoff_and_leaves_pending_unconsu
 
 
 async def test_commit_cancelled_refuses_without_handoff_and_leaves_pending() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     outcome = await _commit(
@@ -350,7 +366,7 @@ async def test_commit_cancelled_refuses_without_handoff_and_leaves_pending() -> 
 
 
 async def test_commit_tag_failure_does_not_undo_the_update() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order(), tags_raise=ShopifyGraphQLError(["tag boom"]))
     outcome = await _commit(shopify, ingest, pending_id)
@@ -359,8 +375,43 @@ async def test_commit_tag_failure_does_not_undo_the_update() -> None:
     assert [a["result"] for a in ingest.order_actions] == ["ok"]
 
 
+async def test_commit_fix_clears_the_mismatch_tag_and_records_ok() -> None:
+    ingest = await _store()
+    ingest.mappings[GID] = MappingUpsert(
+        order_gid=GID,
+        order_name="tavas6220",
+        order_number_int=1,
+        phone_e164=PHONE,
+        customer_name=None,
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
+    await ingest.record_pincode_check(GID, "state_mismatch", NOW, NOW)
+    pending_id = await _pending(ingest)
+    shopify = FakeShopify(_order(tags=("pincode-mismatch",)))
+    await _commit(shopify, ingest, pending_id, order=_order(tags=("pincode-mismatch",)))
+    assert shopify.removed == [["pincode-mismatch"]]
+    assert ingest._pincode[GID].status == "ok"
+    assert ingest._pincode[GID].warn_due_at is None
+
+
+async def test_commit_resync_failure_does_not_undo_the_update() -> None:
+    ingest = await _store()
+    pending_id = await _pending(ingest)
+    shopify = FakeShopify(_order(), tags_raise=ShopifyGraphQLError(["tag boom"]))
+    # A city mismatch makes the re-sync add a tag, which fails (best effort).
+    await ingest.replace_pincode_directory(
+        [PincodeRow("395007", "Pal H.O", "Rajkot", "GJ", "Gujarat")]
+    )
+    outcome = await _commit(shopify, ingest, pending_id)
+    assert outcome.text == copy_for("address_updated", "en").format(order_name="tavas6220")
+    assert len(shopify.updates) == 1
+
+
 async def test_commit_update_failure_propagates() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order(), update_raises=ShopifyGraphQLError(["nope"]))
     with pytest.raises(ShopifyGraphQLError):
@@ -370,7 +421,7 @@ async def test_commit_update_failure_propagates() -> None:
 
 @pytest.mark.parametrize("bad_json", ["{not json", json.dumps({"address1": "x"}), "[]"])
 async def test_commit_with_corrupt_pending_json_hands_off(bad_json: str) -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await ingest.create_pending_address(GID, PHONE, bad_json, NOW, NOW + PENDING_TTL)
     shopify = FakeShopify(_order())
     outcome = await _commit(shopify, ingest, pending_id)
@@ -380,7 +431,7 @@ async def test_commit_with_corrupt_pending_json_hands_off(bad_json: str) -> None
 
 
 async def test_commit_revalidates_the_stored_address() -> None:
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest, replace(ADDRESS, zip="12"))
     shopify = FakeShopify(_order())
     outcome = await _commit(shopify, ingest, pending_id)
@@ -389,11 +440,11 @@ async def test_commit_revalidates_the_stored_address() -> None:
 
 
 async def test_commit_gate_problem_blocks_the_update(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def gate(order: Order, address: ShippingAddress):
+    async def gate(ingest: object, address: ShippingAddress):
         return ("pincode",)
 
     monkeypatch.setattr(address_flow, "pincode_gate", gate)
-    ingest = InMemoryIngestStore()
+    ingest = await _store()
     pending_id = await _pending(ingest)
     shopify = FakeShopify(_order())
     outcome = await _commit(shopify, ingest, pending_id)

@@ -11,6 +11,7 @@ pure rule modules are imported.
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Protocol
@@ -30,6 +31,7 @@ from app.core.address_rules import (
 )
 from app.core.order_resolver import resolve_by_gid
 from app.core.phone import normalize_phone
+from app.core.pincode_sync import sync_pincode_state
 from app.shopify.errors import ShopifyError
 from app.shopify.models import AuthorizedOrder, Order, ShippingAddress
 
@@ -64,13 +66,14 @@ class _ShopifyWrite(Protocol):
     async def update_shipping_address(
         self, auth: AuthorizedOrder, address: ShippingAddress
     ) -> None: ...
-    async def add_tags(self, auth: AuthorizedOrder, tags: list[str]) -> None: ...
+    async def add_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None: ...
+    async def remove_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None: ...
 
 
-async def _problems(order: Order, address: ShippingAddress) -> tuple[AddressProblem, ...]:
-    """Validator first; the (Plan 4) pincode gate only runs on an otherwise clean address."""
+async def _problems(ingest: "IngestStore", address: ShippingAddress) -> tuple[AddressProblem, ...]:
+    """Validator first; the pincode gate only runs on an otherwise clean address."""
     problems = validate_address(address)
-    return problems if problems else await pincode_gate(order, address)
+    return problems if problems else await pincode_gate(ingest, address)
 
 
 def _problem_outcome(problem: AddressProblem, language: str) -> AddressOutcome:
@@ -125,7 +128,7 @@ async def evaluate_address_change(
         # checks above already ran, so just ask for the new address with fixed copy.
         return AddressOutcome(copy_for("address_send_new", language))
     merged = merge_address(current, facts.changes, auth.verified_phone)
-    problems = await _problems(order, merged)
+    problems = await _problems(ingest, merged)
     if problems:
         return _problem_outcome(problems[0], language)
     if merged == current:
@@ -179,7 +182,7 @@ async def commit_pending_address(
         logger.warning("pending address unreadable type=%s", type(exc).__name__)
         return AddressOutcome(copy_for("address_failed", language), handoff=True)
 
-    problems = await _problems(order, address)
+    problems = await _problems(ingest, address)
     if problems:
         return _problem_outcome(problems[0], language)
 
@@ -191,6 +194,12 @@ async def commit_pending_address(
         await shopify.add_tags(auth, [ADDRESS_UPDATED_TAG])
     except ShopifyError as exc:
         logger.warning("address-updated tag failed type=%s", type(exc).__name__)
+    try:
+        await sync_pincode_state(shopify, ingest, auth, address, when)
+    except (
+        ShopifyError
+    ) as exc:  # the address update already succeeded; the tag re-sync is best effort
+        logger.warning("pincode re-sync failed type=%s", type(exc).__name__)
     await ingest.record_order_action(
         order.gid, ADDRESS_UPDATE_ACTION, wa_id, message_id, "ok", None
     )

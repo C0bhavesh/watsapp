@@ -17,6 +17,7 @@ from app.core import order_actions
 from app.core.address_payloads import encode_update_payload
 from app.core.address_rules import ADDRESS_UPDATE_ACTION
 from app.core.order_actions import _parse_payload, dispatch_button
+from app.core.pincode_check import PincodeRow
 from app.shopify.errors import ShopifyGraphQLError
 from app.shopify.models import ShippingAddress
 from tests.core.test_button_dispatch import (  # noqa: F401  (sends is a fixture)
@@ -26,10 +27,12 @@ from tests.core.test_button_dispatch import (  # noqa: F401  (sends is a fixture
     FakeShopify,
     Sends,
     _button,
-    _container,
     _interactive,
     _order,
     sends,
+)
+from tests.core.test_button_dispatch import (
+    _container as _base_container,
 )
 
 CURRENT = ShippingAddress(
@@ -86,6 +89,15 @@ def test_parse_update_payload() -> None:
 )
 def test_parse_update_payload_malformed_is_none(bad: str) -> None:
     assert _parse_payload(bad) is None
+
+
+async def _container(master_key: str, shopify: object, **kw: object):  # type: ignore[no-untyped-def]
+    c = await _base_container(master_key, shopify, **kw)  # type: ignore[arg-type]
+    # The pincode gate is real: the directory must know the test address's pincode.
+    await c.ingest.replace_pincode_directory(
+        [PincodeRow("395001", "Adajan S.O", "Surat", "GJ", "Gujarat")]
+    )
+    return c
 
 
 # --- the tap ---

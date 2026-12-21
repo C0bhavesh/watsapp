@@ -15,6 +15,7 @@ from app.channels.copy import copy_for
 from app.core import order_actions
 from app.core.address_rules import ADDRESS_CONFIRM_ACTION, ADDRESS_CONFIRMED_TAG
 from app.core.order_actions import _parse_payload, dispatch_button
+from app.core.pincode_check import PincodeRow
 from app.shopify.errors import ShopifyGraphQLError
 from app.shopify.models import Order, ShippingAddress
 from app.store.base import MappingUpsert
@@ -25,11 +26,23 @@ from tests.core.test_button_dispatch import (  # noqa: F401  (sends is a fixture
     FakeShopify,
     Sends,
     _button,
-    _container,
     _interactive,
     _order,
     sends,
 )
+from tests.core.test_button_dispatch import (
+    _container as _base_container,
+)
+
+
+async def _container(master_key: str, shopify: FakeShopify, **kw: object):  # type: ignore[no-untyped-def]
+    c = await _base_container(master_key, shopify, **kw)  # type: ignore[arg-type]
+    # The pincode gate is real: the directory must know the test address's pincode.
+    await c.ingest.replace_pincode_directory(
+        [PincodeRow("395001", "Adajan S.O", "Surat", "GJ", "Gujarat")]
+    )
+    return c
+
 
 OK_PAYLOAD = f"order:address:ok:{GID}"
 ADDRESS = ShippingAddress(
@@ -168,7 +181,7 @@ async def test_shadow_mode_suppresses_tap(master_key: str, sends: Sends) -> None
 async def test_gate_problem_replies_problem_copy_and_no_tag(
     master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _gate(order: Order, address: ShippingAddress) -> tuple[str, ...]:
+    async def _gate(ingest: object, address: ShippingAddress) -> tuple[str, ...]:
         return ("pincode",)
 
     monkeypatch.setattr(order_actions, "pincode_gate", _gate)

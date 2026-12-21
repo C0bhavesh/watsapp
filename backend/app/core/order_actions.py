@@ -332,7 +332,7 @@ async def _handle_address_ok(
         await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     if order.shipping_address is not None:
-        problems = await pincode_gate(order, order.shipping_address)
+        problems = await pincode_gate(c.ingest, order.shipping_address)
         if problems:
             await safe_send_text(
                 c, cfg, event.wa_id, copy_for(f"address_problem_{problems[0]}", lang)

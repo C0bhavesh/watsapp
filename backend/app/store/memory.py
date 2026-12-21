@@ -36,6 +36,7 @@ from app.store.base import (
     ConversationSummary,
     DeletionResult,
     DueAddressPrompt,
+    DuePincodeWarning,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -54,8 +55,23 @@ from app.store.base import (
     StoredMessage,
     ThreadActivity,
     TransitCandidate,
+    UncheckedPincode,
 )
 from app.store.postgres import MAX_MIRROR_FULFILLMENTS, _e164, _search_name_patterns
+
+
+@dataclass
+class _PincodeState:
+    """Per-order pincode check / alert / warning state (the order_mappings pincode_* columns)."""
+
+    status: str | None = None
+    checked_at: datetime | None = None
+    alerted_at: datetime | None = None
+    warn_due_at: datetime | None = None
+    warn_sent_at: datetime | None = None
+    warn_skip_reason: str | None = None
+    review_at: datetime | None = None
+    address_failed_alerted_at: datetime | None = None
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -248,6 +264,7 @@ class InMemoryIngestStore:
         self._pincode_dir: dict[str, list[PincodeRow]] = {}
         self._pincode_aliases: dict[int, PincodeAlias] = {}
         self._pincode_alias_next_id = 1
+        self._pincode: dict[str, _PincodeState] = {}
         self.order_actions: list[dict[str, str | None]] = []
         self.customers: dict[str, Customer] = {}
         self.orders: dict[str, Order] = {}
@@ -891,6 +908,7 @@ class InMemoryIngestStore:
             self._mapping_updated_at.pop(gid, None)
             self._address_due.pop(gid, None)
             self._address_finished.discard(gid)
+            self._pincode.pop(gid, None)
         for pid in [
             p for p, (row, _) in self._pending_addresses.items() if row.phone_e164 == phone_e164
         ]:
@@ -1284,6 +1302,97 @@ class InMemoryIngestStore:
 
     async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None:
         self._address_finished.add(order_gid)
+
+    async def find_unchecked_pincode(
+        self, created_after: datetime | None, created_before: datetime | None, limit: int = 25
+    ) -> list[UncheckedPincode]:
+        rows = sorted(
+            (
+                (created, gid)
+                for gid, created in self._mapping_created_at.items()
+                if gid in self.mappings
+                and (self._pincode.get(gid) or _PincodeState()).checked_at is None
+                and (created_after is None or created >= created_after)
+                and (created_before is None or created < created_before)
+            ),
+            reverse=True,
+        )
+        return [UncheckedPincode(gid, created) for created, gid in rows[:limit]]
+
+    async def record_pincode_check(
+        self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
+    ) -> None:
+        if order_gid not in self.mappings:
+            return
+        state = self._pincode.setdefault(order_gid, _PincodeState())
+        state.status = status
+        state.checked_at = now
+        if status in ("invalid", "state_mismatch"):
+            state.warn_due_at = state.warn_due_at or warn_due_at
+        else:
+            state.warn_due_at = None
+
+    async def claim_pincode_alert(self, order_gid: str, now: datetime) -> bool:
+        if order_gid not in self.mappings:
+            return False
+        state = self._pincode.setdefault(order_gid, _PincodeState())
+        if state.alerted_at is not None:
+            return False
+        state.alerted_at = now
+        return True
+
+    async def release_pincode_alert(self, order_gid: str) -> None:
+        if (state := self._pincode.get(order_gid)) is not None:
+            state.alerted_at = None
+
+    async def find_due_pincode_warnings(
+        self, now: datetime, limit: int = 25
+    ) -> list[DuePincodeWarning]:
+        due = sorted(
+            (state.warn_due_at, gid)
+            for gid, state in self._pincode.items()
+            if state.warn_due_at is not None
+            and state.warn_due_at <= now
+            and state.warn_sent_at is None
+            and state.warn_skip_reason is None
+            and state.review_at is None
+            and gid in self.mappings
+            and self.mappings[gid].phone_e164 is not None
+        )
+        return [
+            DuePincodeWarning(gid, phone, when)
+            for when, gid in due[:limit]
+            if (phone := self.mappings[gid].phone_e164) is not None
+        ]
+
+    async def finish_pincode_warning(self, order_gid: str, skip_reason: str | None) -> None:
+        state = self._pincode.get(order_gid)
+        if state is None:
+            return
+        if skip_reason is None:
+            state.warn_sent_at = datetime.now(UTC)
+            state.warn_skip_reason = None
+        else:
+            state.warn_sent_at = None
+            state.warn_skip_reason = skip_reason
+
+    async def mark_pincode_review(self, order_gid: str, now: datetime) -> None:
+        state = self._pincode.get(order_gid)
+        if state is not None and state.review_at is None:
+            state.review_at = now
+
+    async def claim_address_failed_alert(self, order_gid: str, now: datetime) -> bool:
+        if order_gid not in self.mappings:
+            return False
+        state = self._pincode.setdefault(order_gid, _PincodeState())
+        if state.address_failed_alerted_at is not None:
+            return False
+        state.address_failed_alerted_at = now
+        return True
+
+    async def release_address_failed_alert(self, order_gid: str) -> None:
+        if (state := self._pincode.get(order_gid)) is not None:
+            state.address_failed_alerted_at = None
 
     async def create_pending_address(
         self,

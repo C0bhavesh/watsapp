@@ -160,6 +160,19 @@ class DueAddressPrompt:
 
 
 @dataclass(frozen=True)
+class UncheckedPincode:
+    order_gid: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class DuePincodeWarning:
+    order_gid: str
+    phone_e164: str
+    due_at: datetime | None
+
+
+@dataclass(frozen=True)
 class PincodeAlias:
     id: int
     scope: str  # "pincode" | "district"
@@ -471,6 +484,44 @@ class IngestStore(Protocol):
     # Terminal either way: ``None`` stamps address_sent_at = now; a string records the
     # address_skip_reason. After this the order is never due again and cannot be rescheduled.
     async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None: ...
+
+    # Orders never pincode-checked (pincode_checked_at IS NULL) with created_at in
+    # [created_after, created_before) (either bound may be None), newest first, at most ``limit``.
+    async def find_unchecked_pincode(
+        self, created_after: datetime | None, created_before: datetime | None, limit: int = 25
+    ) -> list[UncheckedPincode]: ...
+
+    # Stamps pincode_status / pincode_checked_at. For a hard status (invalid, state_mismatch) the
+    # warning due time keeps an existing value else takes ``warn_due_at`` (a re-check never pushes
+    # it back); every other status (ok, city_mismatch, skipped, gave_up) clears it. Deliberately
+    # does NOT touch updated_at: the reminder sweep ages off that column.
+    async def record_pincode_check(
+        self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
+    ) -> None: ...
+
+    # Atomic first-wins claim of the owner alert for this order; False if already claimed (or no
+    # such order). release_* puts it back to unclaimed so a failed send can retry.
+    async def claim_pincode_alert(self, order_gid: str, now: datetime) -> bool: ...
+
+    async def release_pincode_alert(self, order_gid: str) -> None: ...
+
+    # Orders whose pincode warning is due (due time passed), not sent, no skip reason, not in
+    # review, with a phone; oldest due first, at most ``limit``.
+    async def find_due_pincode_warnings(
+        self, now: datetime, limit: int = 25
+    ) -> list[DuePincodeWarning]: ...
+
+    # Terminal either way: ``None`` stamps pincode_warn_sent_at = now; a string records the skip
+    # reason.
+    async def finish_pincode_warning(self, order_gid: str, skip_reason: str | None) -> None: ...
+
+    # Sets pincode_review_at only while it is still unset (takes the order out of the warning flow).
+    async def mark_pincode_review(self, order_gid: str, now: datetime) -> None: ...
+
+    # Same atomic first-wins claim / release for the courier address-failure owner alert.
+    async def claim_address_failed_alert(self, order_gid: str, now: datetime) -> bool: ...
+
+    async def release_address_failed_alert(self, order_gid: str) -> None: ...
 
     # Supersedes this order's earlier still-pending rows and deletes this phone's expired rows,
     # then inserts the new pending row and returns its id.

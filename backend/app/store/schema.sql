@@ -582,3 +582,18 @@ CREATE TABLE IF NOT EXISTS pincode_aliases (
     UNIQUE (scope, key, accepted_name)
 );
 ALTER TABLE pincode_aliases ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_status             text;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_checked_at         timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_alerted_at         timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_warn_due_at        timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_warn_sent_at       timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_warn_skip_reason   text;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS pincode_review_at          timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS address_failed_alerted_at  timestamptz;
+CREATE INDEX IF NOT EXISTS idx_order_mappings_pincode_unchecked
+    ON order_mappings (created_at) WHERE pincode_checked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_order_mappings_pincode_warn_due
+    ON order_mappings (pincode_warn_due_at)
+    WHERE pincode_warn_due_at IS NOT NULL AND pincode_warn_sent_at IS NULL
+      AND pincode_warn_skip_reason IS NULL AND pincode_review_at IS NULL;

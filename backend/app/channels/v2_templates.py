@@ -13,6 +13,7 @@ from app.core.rto_reason import RtoReason
 from app.shopify.models import ShippingAddress
 
 V2_ADDRESS = "v2_address"
+V2_PINCODE_WARNING = "v2_pincode_warning"
 V2_PREPAID = "v2_prepaid"
 V2_COD = "v2_cod"
 V2_DISPATCHED = "v2_dispatched"
@@ -245,6 +246,20 @@ def address_params(
             "state_name": address.province or "",
             "pincode": address.zip or "",
             "phone_number": address.phone or "",
+        }
+    )
+    return params, dict(params)
+
+
+def pincode_warning_params(
+    customer_name: str, order_name: str, address: ShippingAddress
+) -> tuple[dict[str, str], dict[str, str]]:
+    params = _normalise(
+        {
+            "customer_name": customer_name,
+            "order_id": order_name,
+            "pincode": address.zip or "",
+            "city_name": _clean_city(address.city or ""),
         }
     )
     return params, dict(params)

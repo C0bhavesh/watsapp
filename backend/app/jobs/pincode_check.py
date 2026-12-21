@@ -10,7 +10,7 @@ the next tick, and abandoned (status ``gave_up``) once the order is older than `
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, NamedTuple
 
 from app.admin.controls import AdminControls, load_controls
 from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
@@ -28,9 +28,14 @@ _WINDOW: Final = timedelta(hours=48)
 _GIVE_UP_AFTER: Final = timedelta(hours=6)
 
 
-async def _skip(c: Container, gid: str, now: datetime) -> str:
+class CheckOutcome(NamedTuple):
+    status: str
+    order_name: str | None  # set once the order was live-fetched and actually checked, else None
+
+
+async def _skip(c: Container, gid: str, now: datetime) -> CheckOutcome:
     await c.ingest.record_pincode_check(gid, SKIPPED, now, None)
-    return SKIPPED
+    return CheckOutcome(SKIPPED, None)
 
 
 async def _alert_owner(
@@ -43,6 +48,13 @@ async def _alert_owner(
 
 async def check_order(c: Container, gid: str, now: datetime, *, warn: bool, alert: bool) -> str:
     """Check one order; returns the PincodeStatus or SKIPPED. Raises on a transient failure."""
+    return (await check_order_detail(c, gid, now, warn=warn, alert=alert)).status
+
+
+async def check_order_detail(
+    c: Container, gid: str, now: datetime, *, warn: bool, alert: bool
+) -> CheckOutcome:
+    """``check_order`` plus the live order name (for the one-time backfill's owner summary)."""
     order = await c.shopify.get_order(gid)  # a ShopifyError must propagate so the row retries
     if order is None or order.is_cancelled() or order.is_dispatched():
         return await _skip(c, gid, now)
@@ -75,7 +87,7 @@ async def check_order(c: Container, gid: str, now: datetime, *, warn: bool, aler
                 raise RuntimeError("owner alert failed")
     due = now + PINCODE_WARNING_DELAY if warn and order.is_cod() else None
     await c.ingest.record_pincode_check(gid, result.status, now, due)
-    return result.status
+    return CheckOutcome(result.status, order.name)
 
 
 async def run_pincode_sweep(c: Container, now: datetime | None = None) -> dict[str, int]:

@@ -313,3 +313,30 @@ async def test_a_sweep_running_to_its_deadline_still_leaves_time_to_send(
     monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", slow_flag)
     result = await run_outbox_drain(c, time_budget=10.0)
     assert result == {"drained": 1, "sent": 1, "suppressed": 0, "failed": 0, "undeliverable": 0}
+
+
+# --- N2: an empty directory is visible in the drain result ---
+
+
+async def test_rows_waiting_for_an_empty_directory_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    await _flag_hard()  # one unchecked-window row plus one due warning
+    await c.ingest.record_pincode_check(GID, "invalid", datetime.now(UTC), None)
+    await c.ingest.ingest_order_created(
+        "w2",
+        "orders/create",
+        MappingUpsert(
+            "gid://shopify/Order/2", "tavas2", 2, PHONE, "Suman", None, "en", None, False
+        ),
+        None,
+    )
+    await c.ingest.replace_pincode_directory([])
+    c.shopify = FakeShopify()  # type: ignore[assignment]
+    _sender(monkeypatch)
+    result = await run_outbox_drain(c)
+    assert result["pincode_checks"]["unknown"] == 1  # type: ignore[index]
+    assert result["pincode_checks"]["due"] == 0  # type: ignore[index]
+    assert result["pincode_warnings"]["unknown"] == 1  # type: ignore[index]
+    assert result["drained"] == 0

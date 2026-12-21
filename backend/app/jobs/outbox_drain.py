@@ -668,7 +668,9 @@ async def run_outbox_drain(
     pincode_result: dict[str, int] | None = None
     try:
         checked = await run_pincode_sweep(c, deadline=sweep_deadline)
-        pincode_result = checked if checked["due"] else None
+        # Also reported when rows only wait for an empty directory (``unknown``); a loaded
+        # directory with nothing due still leaves the result shape untouched.
+        pincode_result = checked if checked["due"] or checked.get("unknown") else None
     except Exception as exc:  # the pincode sweep must never stop the drain from sending
         logger.warning("pincode sweep failed type=%s", type(exc).__name__)
 
@@ -677,7 +679,7 @@ async def run_outbox_drain(
     warnings_result: dict[str, int] | None = None
     try:
         warned = await run_pincode_warnings(c, deadline=sweep_deadline)
-        warnings_result = warned if warned["due"] else None
+        warnings_result = warned if warned["due"] or warned.get("unknown") else None
     except Exception as exc:  # the warning sweep must never stop the drain from sending
         logger.warning("pincode warning sweep failed type=%s", type(exc).__name__)
 

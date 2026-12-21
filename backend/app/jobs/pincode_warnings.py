@@ -7,11 +7,13 @@ drain, so send_mode / allowlist stay enforced in one place. Exactly-once comes f
 hard-flagged, whose pincode tag is still on it (a cleared tag means the owner resolved it) and
 that is not already under review (``pincode-review`` tag).
 
-A failure leaves the row due (counted ``retry``). A failure of the first ``get_order`` call (a
-Shopify outage) STOPS the tick and never gives any row up, so an outage costs one failed call per
-run; a failure after a good fetch (ownership not confirmed, enqueue error) is specific to that row,
-so the sweep moves on and one stuck row never starves the rows behind it. Only such a row-specific
-failure, on a row due longer than ``_GIVE_UP_AFTER``, is abandoned (skip reason ``gave_up``).
+A failure leaves the row due (counted ``retry``). A transport/auth/token error (``OUTAGE_ERRORS``)
+from the first ``get_order`` call is a Shopify outage: it STOPS the tick and never gives any row
+up, so an outage costs one failed call per run. Every other failure (a GraphQL error or an
+unparseable response for that order, ownership not confirmed, enqueue error) is specific to that
+row, so the sweep moves on and one stuck row never starves the rows behind it. Only such a
+row-specific failure, on a row due longer than ``_GIVE_UP_AFTER``, is abandoned (skip reason
+``gave_up``).
 
 An empty directory (status ``unknown``) is no evidence: nothing is queued or finished, the rows
 stay due (counted ``unknown``) until the directory is loaded.
@@ -31,6 +33,7 @@ from app.core.pincode_payloads import encode_review_payload
 from app.core.pincode_sync import check_address
 from app.deps import Container
 from app.jobs.address_prompts import customer_name_for
+from app.jobs.pincode_check import OUTAGE_ERRORS
 from app.shopify.models import Order, ShippingAddress
 from app.store.base import DuePincodeWarning, OutboundDraft
 
@@ -136,10 +139,14 @@ async def run_pincode_warnings(
         attempted += 1
         try:
             fetched = await c.shopify.get_order(row.order_gid)
-        except Exception as exc:
+        except OUTAGE_ERRORS as exc:
             logger.warning("pincode warning fetch failed type=%s; tick stopped", type(exc).__name__)
             counts["retry"] += 1
-            break  # Shopify is likely down: the rest wait for the next tick, nothing is given up
+            break  # Shopify is down: the rest wait for the next tick, nothing is given up
+        except Exception as exc:  # a broken response for this one order: row-specific
+            logger.warning("pincode warning fetch failed type=%s", type(exc).__name__)
+            counts[await _give_up_or_retry(c, row, moment)] += 1
+            continue
         try:
             outcome = await _process_row(c, row, fetched)
         except Exception as exc:  # specific to this row: never stops the rest of the sweep

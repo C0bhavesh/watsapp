@@ -12,11 +12,13 @@ warning due time) is still recorded. A failed owner alert is therefore NOT retri
 An empty directory (status ``unknown``) is no evidence: nothing is tagged, alerted or recorded,
 so the order is checked once the directory is loaded.
 
-Stop rules per tick: the first ``get_order`` of a row raising is treated as an outage (counted
-``retry``) and stops the tick WITHOUT any give-up; a failed owner alert stops it too (the failure
-would hit every row and burn the time budget). A failure specific to one row (ownership not
-confirmed, a tag or store error) is counted ``retry`` and the sweep moves on; such a row is
-abandoned (status ``gave_up``) only once the order is older than ``_GIVE_UP_AFTER``.
+Stop rules per tick: the first ``get_order`` of a row raising a transport/auth/token error
+(``OUTAGE_ERRORS``) is treated as an outage (counted ``retry``) and stops the tick WITHOUT any
+give-up; a failed owner alert stops it too (the failure would hit every row and burn the time
+budget). Any other failure is specific to one row (a GraphQL error or unparseable response for
+that order, ownership not confirmed, a tag or store error): it is counted ``retry`` and the sweep
+moves on; such a row is abandoned (status ``gave_up``) only once the order is older than
+``_GIVE_UP_AFTER``, so one broken order can never stall every tick.
 """
 
 import asyncio
@@ -31,6 +33,12 @@ from app.core.pincode_alerts import alert_owner_text, pincode_alert_text
 from app.core.pincode_check import UNKNOWN
 from app.core.pincode_sync import apply_pincode_tags, check_address
 from app.deps import Container
+from app.shopify.errors import (
+    ShopifyAuthError,
+    ShopifyThrottled,
+    ShopifyUnavailable,
+    TokenGrantError,
+)
 from app.store.base import UncheckedPincode
 
 logger = logging.getLogger("app.jobs.pincode_check")
@@ -40,6 +48,9 @@ CHECK_WINDOW: Final = timedelta(hours=48)  # the sweep's window; the backfill ta
 SKIPPED: Final = "skipped"
 _BATCH: Final = 25
 _GIVE_UP_AFTER: Final = timedelta(hours=6)
+# Errors from a live fetch that say "Shopify is unreachable for everyone", never "this order is
+# broken": network/HTTP failures, the cost throttle, a rejected token and a failed token grant.
+OUTAGE_ERRORS: Final = (ShopifyUnavailable, ShopifyThrottled, ShopifyAuthError, TokenGrantError)
 
 
 class CheckOutcome(NamedTuple):
@@ -49,7 +60,7 @@ class CheckOutcome(NamedTuple):
 
 
 class OrderFetchError(Exception):
-    """The row's first live ``get_order`` raised: likely an outage, never a reason to give up."""
+    """The row's first live ``get_order`` hit an outage error: never a reason to give up."""
 
 
 def _now_mono() -> float:
@@ -94,10 +105,11 @@ async def check_order_detail(
     c: Container, gid: str, now: datetime, *, warn: bool, alert: bool
 ) -> CheckOutcome:
     """``check_order`` plus the live order name (for the backfill's owner summary) and whether the
-    owner alert failed. Raises ``OrderFetchError`` when the first live fetch fails."""
+    owner alert failed. Raises ``OrderFetchError`` when the first live fetch hits an outage error;
+    any other error from it propagates as a row-specific failure."""
     try:
         first = await c.shopify.get_order(gid)
-    except Exception as exc:
+    except OUTAGE_ERRORS as exc:
         raise OrderFetchError(type(exc).__name__) from exc
     if first is None or first.is_cancelled() or first.is_dispatched():
         return await _skip(c, gid, now)

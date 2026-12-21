@@ -11,7 +11,7 @@ from app.core.pincode_check import PincodeRow
 from app.deps import Container, get_container, reset_container
 from app.jobs.address_prompts import customer_name_for
 from app.jobs.pincode_warnings import run_pincode_warnings
-from app.shopify.errors import ShopifyUnavailable
+from app.shopify.errors import ShopifyAuthError, ShopifyGraphQLError, ShopifyUnavailable
 from app.shopify.models import Customer, Order, ShippingAddress
 from app.store.base import MappingUpsert, OutboundDraft
 
@@ -437,3 +437,33 @@ async def test_a_spent_deadline_attempts_no_row() -> None:
     assert await run_pincode_warnings(c, NOW, deadline=spent) == _counts()
     assert shopify.calls == 0
     assert await _due(c) == [GID]
+
+
+# --- N1: only transport/auth/token errors from get_order count as an outage ---
+
+
+@pytest.mark.parametrize("error", [ShopifyGraphQLError(["bad id"]), ValueError("unparseable")])
+async def test_a_row_specific_fetch_error_does_not_block_later_warnings_and_is_given_up(
+    error: Exception,
+) -> None:
+    c = await _seed(GID, GID2)
+    shopify = _use(c, FakeShopify({GID: error, GID2: _order(GID2)}))
+    assert await run_pincode_warnings(c, NOW) == _counts(due=2, queued=1, retry=1)
+    assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID2}") is not None
+    assert await run_pincode_warnings(c, NOW) == _counts(due=1, retry=1)
+    late = NOW + timedelta(hours=25)
+    assert await run_pincode_warnings(c, late) == _counts(due=1, skipped=1)
+    assert c.ingest._pincode[GID].warn_skip_reason == "gave_up"  # type: ignore[attr-defined]
+    assert await run_pincode_warnings(c, late) == EMPTY
+    assert shopify.calls >= 4
+
+
+@pytest.mark.parametrize("error", [ShopifyUnavailable("down"), ShopifyAuthError("token")])
+async def test_a_transport_fetch_error_stops_the_tick_and_never_gives_up(error: Exception) -> None:
+    c = await _seed(GID, GID2)
+    shopify = _use(c, FakeShopify({GID: error, GID2: _order(GID2)}))
+    late = NOW + timedelta(hours=25)
+    for _ in range(2):
+        assert await run_pincode_warnings(c, late) == _counts(due=1, retry=1)
+    assert shopify.calls == 2
+    assert await _due(c, late) == [GID, GID2]

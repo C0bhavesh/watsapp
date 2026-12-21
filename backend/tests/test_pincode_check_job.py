@@ -17,7 +17,12 @@ from app.jobs.pincode_check import (
     check_order_detail,
     run_pincode_sweep,
 )
-from app.shopify.errors import ShopifyUnavailable
+from app.shopify.errors import (
+    ShopifyGraphQLError,
+    ShopifyThrottled,
+    ShopifyUnavailable,
+    TokenGrantError,
+)
 from app.shopify.models import AuthorizedOrder, Order, ShippingAddress
 from app.store.base import MappingUpsert
 
@@ -250,7 +255,7 @@ async def test_shopify_outage_retries_and_never_gives_up(alerts: Alerts) -> None
 
 
 async def test_a_transient_failure_stops_the_rest_of_the_tick(alerts: Alerts) -> None:
-    shopify = FakeShopify({GID: ValueError("bad"), GID2: _order(GID2)})
+    shopify = FakeShopify({GID: ShopifyThrottled("throttled"), GID2: _order(GID2)})
     c = await _seed(GID, GID2, shopify=shopify)
     c.ingest._mapping_created_at[GID] = NOW  # type: ignore[attr-defined]
     c.ingest._mapping_created_at[GID2] = NOW - timedelta(minutes=5)  # type: ignore[attr-defined]
@@ -580,3 +585,38 @@ async def test_an_authorised_snapshot_without_an_address_is_skipped(alerts: Aler
 
 def test_check_window_is_public_and_48_hours() -> None:
     assert CHECK_WINDOW == timedelta(hours=48)
+
+
+# --- N1: only transport/auth/token errors from get_order count as an outage ---
+
+
+@pytest.mark.parametrize("error", [ShopifyGraphQLError(["bad id"]), ValueError("unparseable")])
+async def test_a_row_specific_fetch_error_does_not_stop_the_next_row_and_is_given_up(
+    alerts: Alerts, error: Exception
+) -> None:
+    shopify = FakeShopify({GID: error, GID2: _order(GID2)})
+    c = await _seed(GID, GID2, shopify=shopify)
+    _two_rows(c)
+    assert await run_pincode_sweep(c, NOW) == _counts(due=2, ok=1, retry=1)
+    assert _state(c, GID2).status == "ok"
+    assert await run_pincode_sweep(c, NOW) == _counts(due=1, retry=1)
+    c.ingest._mapping_created_at[GID] = NOW - timedelta(hours=7)  # type: ignore[attr-defined]
+    assert await run_pincode_sweep(c, NOW) == _counts(due=1, skipped=1)
+    assert _state(c).status == "gave_up"
+    assert await run_pincode_sweep(c, NOW) == _counts()
+
+
+@pytest.mark.parametrize(
+    "error", [ShopifyUnavailable("down"), ShopifyThrottled("slow"), TokenGrantError("grant")]
+)
+async def test_a_transport_fetch_error_stops_the_tick_and_never_gives_up(
+    alerts: Alerts, error: Exception
+) -> None:
+    shopify = FakeShopify({GID: error, GID2: _order(GID2)})
+    c = await _seed(GID, GID2, shopify=shopify)
+    _two_rows(c)
+    c.ingest._mapping_created_at[GID] = NOW - timedelta(hours=7)  # type: ignore[attr-defined]
+    c.ingest._mapping_created_at[GID2] = NOW - timedelta(hours=8)  # type: ignore[attr-defined]
+    for _ in range(2):
+        assert await run_pincode_sweep(c, NOW) == _counts(due=1, retry=1)
+    assert GID not in c.ingest._pincode and GID2 not in c.ingest._pincode  # type: ignore[attr-defined]

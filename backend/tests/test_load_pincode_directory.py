@@ -148,3 +148,76 @@ def test_quoted_field_with_comma_is_parsed() -> None:
 
     assert skipped == 0
     assert rows[0].office_name == "Adajan, Surat S.O"
+
+
+# --- F1b: refuse to replace the table with a broken or tiny CSV ---
+
+
+def test_the_row_floor_is_one_hundred_thousand() -> None:
+    from scripts import load_pincode_directory
+
+    assert load_pincode_directory.MIN_DIRECTORY_ROWS == 100_000
+    assert load_pincode_directory.MAX_FIELD_LEN == 100
+
+
+@pytest.mark.parametrize("missing", ["pincode", "officename", "district", "statename"])
+def test_missing_required_header_is_refused(missing: str) -> None:
+    from scripts.load_pincode_directory import DirectoryRejected
+
+    header = ",".join(h for h in HEADER.split(",") if h != missing)
+    with pytest.raises(DirectoryRejected, match=f"missing required column.*{missing}"):
+        parse_directory_csv(header + "\nx\n")
+
+
+def test_an_over_long_field_skips_the_row_and_counts_it() -> None:
+    long_office = "A" * 101
+    rows, skipped, _ = parse_directory_csv(
+        _csv(
+            _line(long_office, "395007", "SURAT", "GUJARAT"),
+            _line("Adajan S.O", "395007", "S" * 101, "GUJARAT"),
+            _line("Pal S.O", "395009", "SURAT", "GUJARAT"),
+            _line("B" * 100, "395010", "SURAT", "GUJARAT"),  # exactly 100 is fine
+        )
+    )
+    assert [r.pincode for r in rows] == ["395009", "395010"]
+    assert skipped == 2
+
+
+async def test_a_load_below_the_floor_is_refused_and_the_table_is_untouched() -> None:
+    from app.store.memory import InMemoryIngestStore
+    from scripts.load_pincode_directory import DirectoryRejected, load_directory
+
+    store = InMemoryIngestStore()
+    await store.replace_pincode_directory([PincodeRow("110001", "CP", "Delhi", "DL", "Delhi")])
+    with pytest.raises(DirectoryRejected, match="refusing to replace"):
+        await load_directory(store, _csv(_line("Adajan S.O", "395007", "SURAT", "GUJARAT")))
+    assert len(await store.pincode_rows("110001")) == 1
+    assert await store.pincode_rows("395007") == []
+
+
+async def test_a_load_with_missing_headers_never_touches_the_table() -> None:
+    from app.store.memory import InMemoryIngestStore
+    from scripts.load_pincode_directory import DirectoryRejected, load_directory
+
+    store = InMemoryIngestStore()
+    await store.replace_pincode_directory([PincodeRow("110001", "CP", "Delhi", "DL", "Delhi")])
+    with pytest.raises(DirectoryRejected):
+        await load_directory(store, "pin,office\n395007,Adajan\n")
+    assert len(await store.pincode_rows("110001")) == 1
+
+
+async def test_a_load_at_the_floor_replaces_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.store.memory import InMemoryIngestStore
+    from scripts import load_pincode_directory
+    from scripts.load_pincode_directory import load_directory
+
+    monkeypatch.setattr(load_pincode_directory, "MIN_DIRECTORY_ROWS", 2)
+    store = InMemoryIngestStore()
+    text = _csv(
+        _line("Adajan S.O", "395007", "SURAT", "GUJARAT"),
+        _line("Pal S.O", "395009", "SURAT", "GUJARAT"),
+        _line("Bad", "012345", "SURAT", "GUJARAT"),
+    )
+    message = await load_directory(store, text)
+    assert message == "loaded 2 rows, skipped 1"
+    assert len(await store.pincode_rows("395009")) == 1

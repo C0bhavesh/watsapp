@@ -55,6 +55,9 @@ async def test_replace_directory_counts_filters_and_replaces(pool: LazyPool) -> 
         assert await store.replace_pincode_directory([_row("395009", "Vesu")]) == 1
         assert await store.pincode_rows("395007") == []
         assert len(await store.pincode_rows("395009")) == 1
+        assert await store.pincode_directory_loaded() is True
+        await store.replace_pincode_directory([])
+        assert await store.pincode_directory_loaded() is False
     finally:
         await store.replace_pincode_directory(snapshot)
 

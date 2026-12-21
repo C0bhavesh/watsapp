@@ -60,3 +60,12 @@ async def test_list_aliases_newest_first_and_limited() -> None:
         await store.add_pincode_alias("pincode", "395007", name)
     listed = await store.list_pincode_aliases(limit=2)
     assert [a.accepted_name for a in listed] == ["C", "B"]
+
+
+async def test_directory_loaded_is_false_when_empty_and_true_after_a_load() -> None:
+    store = InMemoryIngestStore()
+    assert await store.pincode_directory_loaded() is False
+    await store.replace_pincode_directory([_row()])
+    assert await store.pincode_directory_loaded() is True
+    await store.replace_pincode_directory([])
+    assert await store.pincode_directory_loaded() is False

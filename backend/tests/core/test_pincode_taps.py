@@ -10,10 +10,17 @@ confirm.
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
+
 from app.channels.copy import copy_for
 from app.core.address_rules import ADDRESS_CONFIRM_ACTION, ADDRESS_CONFIRMED_TAG
 from app.core.order_actions import _parse_payload, dispatch_button
-from app.core.pincode_check import PINCODE_MISMATCH_TAG, PINCODE_REVIEW_ACTION, PINCODE_REVIEW_TAG
+from app.core.pincode_check import (
+    PINCODE_INVALID_TAG,
+    PINCODE_MISMATCH_TAG,
+    PINCODE_REVIEW_ACTION,
+    PINCODE_REVIEW_TAG,
+)
 from app.core.pincode_payloads import encode_review_payload
 from app.shopify.errors import ShopifyGraphQLError
 from app.shopify.models import Order, ShippingAddress
@@ -83,7 +90,7 @@ async def test_review_tap_tags_stamps_audits_and_replies(master_key: str, sends:
 
 
 async def test_review_retap_adds_nothing_more(master_key: str, sends: Sends) -> None:
-    shopify = FakeShopify(order=_addressed(STATE_MISMATCH_ADDRESS))
+    shopify = FakeShopify(order=_addressed(STATE_MISMATCH_ADDRESS, tags=(PINCODE_MISMATCH_TAG,)))
     c = await _container(master_key, shopify)
     _seed_mapping(c)
     await dispatch_button(c, _button(REVIEW_PAYLOAD, mid="r1"))
@@ -145,7 +152,7 @@ async def test_review_add_tags_failure_audits_error_and_replies_fallback(
     master_key: str, sends: Sends
 ) -> None:
     shopify = FakeShopify(
-        order=_addressed(STATE_MISMATCH_ADDRESS),
+        order=_addressed(STATE_MISMATCH_ADDRESS, tags=(PINCODE_MISMATCH_TAG,)),
         add_tags_raises=ShopifyGraphQLError(["boom"], ["X"]),
     )
     c = await _container(master_key, shopify)
@@ -217,3 +224,120 @@ async def test_passing_address_confirms_as_before(master_key: str, sends: Sends)
     await dispatch_button(c, _button(OK_PAYLOAD))
     assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
     assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
+
+
+async def test_empty_directory_never_blocks_address_is_correct(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(order=_addressed(INVALID_ADDRESS))
+    c = await _container(master_key, shopify)
+    await c.ingest.replace_pincode_directory([])
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    assert sends.buttons == []
+    assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
+
+
+async def test_a_store_error_in_the_pincode_check_fails_open_on_address_is_correct(
+    master_key: str, sends: Sends, caplog: pytest.LogCaptureFixture
+) -> None:
+    shopify = FakeShopify(order=_addressed(STATE_MISMATCH_ADDRESS))
+    c = await _container(master_key, shopify)
+
+    async def boom(pincode: str) -> list[object]:
+        raise RuntimeError("relation pincode_directory does not exist")
+
+    c.ingest.pincode_rows = boom  # type: ignore[method-assign]
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
+    assert "RuntimeError" in caplog.text
+    assert "does not exist" not in caplog.text
+
+
+# --- F5: the idempotent re-tap still stamps the review (takes the order out of the warning flow)
+
+
+async def test_review_retap_on_a_tagged_order_still_stamps_the_review(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(
+        order=_addressed(STATE_MISMATCH_ADDRESS, tags=(PINCODE_MISMATCH_TAG, PINCODE_REVIEW_TAG))
+    )
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    await c.ingest.record_pincode_check(GID, "state_mismatch", datetime.now(UTC), None)
+    await dispatch_button(c, _button(REVIEW_PAYLOAD))
+    assert shopify.add_tags_calls == []
+    assert _review_rows(c) == []
+    assert c.ingest._pincode[GID].review_at is not None  # type: ignore[attr-defined]
+    assert sends.last_text == _done_text()
+
+
+# --- F9: the review tap only mutates a live, undispatched, hard-flagged order
+
+
+@pytest.mark.parametrize(
+    "order_kw",
+    [
+        {"tags": ()},
+        {"tags": ("vip",)},
+        {"tags": (PINCODE_INVALID_TAG,), "fulfillment_status": "FULFILLED"},
+    ],
+)
+async def test_review_tap_without_a_standing_hard_flag_replies_done_without_mutating(
+    master_key: str, sends: Sends, order_kw: dict[str, object]
+) -> None:
+    shopify = FakeShopify(order=_addressed(STATE_MISMATCH_ADDRESS, **order_kw))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    await c.ingest.record_pincode_check(GID, "state_mismatch", datetime.now(UTC), None)
+    await dispatch_button(c, _button(REVIEW_PAYLOAD))
+    assert shopify.add_tags_calls == []
+    assert _review_rows(c) == []
+    assert c.ingest._pincode[GID].review_at is None  # type: ignore[attr-defined]
+    assert sends.last_text == _done_text()
+
+
+async def test_review_tap_on_an_invalid_tagged_order_mutates(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_addressed(INVALID_ADDRESS, tags=(PINCODE_INVALID_TAG,)))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    await c.ingest.record_pincode_check(GID, "invalid", datetime.now(UTC), None)
+    await dispatch_button(c, _button(REVIEW_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [PINCODE_REVIEW_TAG])]
+    assert c.ingest._pincode[GID].review_at is not None  # type: ignore[attr-defined]
+
+
+# --- F7: the hard-flag prompt never prints "None"
+
+
+async def test_missing_zip_uses_the_generic_prompt(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_addressed(replace(ADDRESS, zip=None)))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == []
+    _to, body, buttons = sends.buttons[0]
+    assert body == copy_for("pincode_tap_prompt_generic", "en")
+    assert "None" not in body
+    assert buttons == [(REVIEW_PAYLOAD, copy_for("pincode_review_title", "en"))]
+
+
+async def test_missing_city_on_a_state_mismatch_uses_the_generic_prompt(
+    master_key: str, sends: Sends
+) -> None:
+    shopify = FakeShopify(order=_addressed(replace(STATE_MISMATCH_ADDRESS, city=None)))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == []
+    _to, body, _buttons = sends.buttons[0]
+    assert body == copy_for("pincode_tap_prompt_generic", "en")
+    assert "None" not in body
+
+
+async def test_blank_zip_uses_the_generic_prompt(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_addressed(replace(ADDRESS, zip="  ")))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    _to, body, _buttons = sends.buttons[0]
+    assert body == copy_for("pincode_tap_prompt_generic", "en")

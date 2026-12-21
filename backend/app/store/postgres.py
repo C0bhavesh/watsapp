@@ -2179,6 +2179,13 @@ class PostgresIngestStore:
             for r in rows
         ]
 
+    async def pincode_directory_loaded(self) -> bool:
+        # One cheap probe per call (no in-process cache: serverless instances are short-lived and
+        # a stale "loaded" answer after a wipe would flag every order).
+        async with self._pool.acquire() as conn:
+            found = await conn.fetchval("SELECT 1 FROM pincode_directory LIMIT 1")
+        return found is not None
+
     async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(

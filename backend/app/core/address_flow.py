@@ -199,7 +199,8 @@ async def commit_pending_address(
     )
     try:
         await sync_pincode_state(shopify, ingest, auth, address, when)
-    except ShopifyError as exc:
-        # The address update already succeeded and is audited; the tag re-sync is best effort.
+    except Exception as exc:
+        # The address update already succeeded and is audited; the tag re-sync is best effort,
+        # so neither a Shopify nor a store error may reach the customer after it.
         logger.warning("pincode re-sync failed type=%s", type(exc).__name__)
     return AddressOutcome(copy_for("address_updated", language).format(order_name=order.name))

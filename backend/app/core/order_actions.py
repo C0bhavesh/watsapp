@@ -41,7 +41,13 @@ from app.core.language_switch import stored_language
 from app.core.memory import open_conversation
 from app.core.order_resolver import resolve_by_gid
 from app.core.phone import normalize_phone
-from app.core.pincode_check import PINCODE_REVIEW_ACTION, PINCODE_REVIEW_TAG, is_hard
+from app.core.pincode_check import (
+    PINCODE_REVIEW_ACTION,
+    PINCODE_REVIEW_TAG,
+    PINCODE_TAGS,
+    PincodeResult,
+    is_hard,
+)
 from app.core.pincode_payloads import decode_review_payload, encode_review_payload
 from app.core.pincode_sync import check_address
 from app.core.send_policy import send_decision
@@ -59,7 +65,7 @@ from app.core.size_change import (
 from app.core.size_change_flow import prior_size_edit
 from app.deps import Container
 from app.shopify.errors import ShopifyError, ShopifyGraphQLError, SizeEditError
-from app.shopify.models import AuthorizedOrder, Order
+from app.shopify.models import AuthorizedOrder, Order, ShippingAddress
 
 logger = logging.getLogger("app.core.order_actions")
 
@@ -341,29 +347,18 @@ async def _handle_address_ok(
     if order.is_cancelled():
         await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
-    if order.shipping_address is not None:
-        result = await check_address(c.ingest, order.shipping_address)
-        if is_hard(result.status):
-            # A hard flag is never confirmed by this tap: offer the review button instead.
-            if result.expected_place:
-                prompt = copy_for("pincode_tap_prompt", lang).format(
-                    pincode=order.shipping_address.zip,
-                    place=result.expected_place,
-                    state=result.expected_state,
-                    city=order.shipping_address.city,
-                )
-            else:
-                prompt = copy_for("pincode_tap_prompt_invalid", lang).format(
-                    pincode=order.shipping_address.zip
-                )
-            await safe_send_buttons(
-                c,
-                cfg,
-                event.wa_id,
-                prompt,
-                [(encode_review_payload(gid), copy_for("pincode_review_title", lang))],
-            )
-            return
+    address = order.shipping_address
+    result = await _pincode_check_fail_open(c, address) if address is not None else None
+    if address is not None and result is not None and is_hard(result.status):
+        # A hard flag is never confirmed by this tap: offer the review button instead.
+        await safe_send_buttons(
+            c,
+            cfg,
+            event.wa_id,
+            _pincode_prompt(result, address, lang),
+            [(encode_review_payload(gid), copy_for("pincode_review_title", lang))],
+        )
+        return
     confirmed_text = copy_for("address_confirmed", lang).format(order_name=order.name)
     if _has_any_tag(order.tags, [ADDRESS_CONFIRMED_TAG]):
         # Idempotent re-tap: the live order already carries the tag -> no second mutation.
@@ -376,6 +371,32 @@ async def _handle_address_ok(
     await safe_send_text(c, cfg, event.wa_id, confirmed_text)
 
 
+async def _pincode_check_fail_open(c: Container, address: ShippingAddress) -> PincodeResult | None:
+    """The directory check for the "Address is Correct" tap, or None on a store error (for example
+    the migration not applied): fail OPEN, logged by exception type only; the sweep flags later."""
+    try:
+        return await check_address(c.ingest, address)
+    except Exception as exc:
+        logger.warning("address-ok pincode check failed type=%s", type(exc).__name__)
+        return None
+
+
+def _pincode_prompt(result: PincodeResult, address: ShippingAddress, lang: str) -> str:
+    """The hard-flag prompt. Any missing part (zip, city, expected place/state) falls back to the
+    generic wording, so the customer never reads "None" or a sentence with a hole in it."""
+    pincode = (address.zip or "").strip()
+    city = (address.city or "").strip()
+    if not pincode:
+        return copy_for("pincode_tap_prompt_generic", lang)
+    if result.status == "invalid":
+        return copy_for("pincode_tap_prompt_invalid", lang).format(pincode=pincode)
+    if result.expected_place and result.expected_state and city:
+        return copy_for("pincode_tap_prompt", lang).format(
+            pincode=pincode, place=result.expected_place, state=result.expected_state, city=city
+        )
+    return copy_for("pincode_tap_prompt_generic", lang)
+
+
 async def _handle_pincode_review(
     c: Container,
     cfg: WhatsAppConfig,
@@ -386,13 +407,22 @@ async def _handle_pincode_review(
 ) -> None:
     """The "Address is correct" review tap: tag the order for the team. ``gid`` is only trusted
     because resolve_by_gid already ownership-checked it. A ShopifyError propagates to the
-    dispatcher."""
+    dispatcher.
+
+    Mutates only while the live order still carries a pincode flag tag and is not dispatched;
+    otherwise the same "noted" reply goes out with no tag and no stamp (harmless and
+    non-enumerating). A re-tap on an already reviewed order re-stamps the review (idempotent) so
+    an earlier failed stamp cannot leave the order in the warning flow."""
     order = auth.order
     if order.is_cancelled():
         await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     done_text = copy_for("pincode_review_done", lang).format(order_name=order.name)
+    if _is_dispatched(order) or not _has_any_tag(order.tags, list(PINCODE_TAGS)):
+        await safe_send_text(c, cfg, event.wa_id, done_text)
+        return
     if _has_any_tag(order.tags, [PINCODE_REVIEW_TAG]):
+        await c.ingest.mark_pincode_review(gid, datetime.now(UTC))
         await safe_send_text(c, cfg, event.wa_id, done_text)
         return
     await c.shopify.add_tags(auth, [PINCODE_REVIEW_TAG])

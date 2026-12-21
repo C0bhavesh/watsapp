@@ -1,5 +1,6 @@
 """Owner WhatsApp alerts for flagged orders. Text carries order name, reason and pincode only."""
 
+import re
 from typing import Final, Literal
 
 from app.admin.controls import AdminControls
@@ -18,9 +19,21 @@ _REASON: Final = {
 }
 
 
+_UNSAFE_RE: Final = re.compile(r"[^0-9A-Za-z]")
+_MAX_PINCODE_SHOWN: Final = 10
+
+
+def _safe_pincode(raw: str) -> str:
+    """The customer-typed zip reduced to ASCII letters/digits, at most 10: an invalid zip can hold
+    anything (a URL, a newline, a phone number) and must not ride into the owner's chat."""
+    return _UNSAFE_RE.sub("", raw)[:_MAX_PINCODE_SHOWN]
+
+
 def pincode_alert_text(order_name: str, result: PincodeResult, pincode: str) -> str:
     reason = _REASON[result.status].format(
-        pincode=pincode, state=result.expected_state or "?", place=result.expected_place or "?"
+        pincode=_safe_pincode(pincode),
+        state=result.expected_state or "?",
+        place=result.expected_place or "?",
     )
     return (
         f"Thetavas bot: order {order_name} flagged, {reason}. Tag added; please check the address."

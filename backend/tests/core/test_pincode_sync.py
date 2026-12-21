@@ -296,3 +296,52 @@ def test_pincode_alert_text_is_minimal(status: str) -> None:
 def test_address_failed_alert_text_is_minimal() -> None:
     text = address_failed_alert_text("tavas6220")
     assert "tavas6220" in text and "\n" not in text
+
+
+# --- empty / unloaded directory (no evidence: never flag) ---
+
+
+@pytest.mark.parametrize("zip_code", ["395007", "999999", "12"])
+async def test_check_address_on_an_empty_directory_is_unknown(zip_code: str) -> None:
+    result = await check_address(InMemoryIngestStore(), _addr(zip=zip_code))
+    assert result == PincodeResult("unknown", None, None)
+
+
+async def test_unknown_leaves_existing_pincode_tags_alone() -> None:
+    shop = FakeShopify()
+    auth = _auth(tags=("pincode-invalid", "pincode-mismatch"))
+    await apply_pincode_tags(shop, auth, PincodeResult("unknown", None, None))
+    assert shop.added == [] and shop.removed == []
+
+
+async def test_sync_on_an_empty_directory_neither_tags_nor_records() -> None:
+    auth = _auth(tags=("pincode-invalid",))
+    store = InMemoryIngestStore()
+    shop = FakeShopify()
+    result = await sync_pincode_state(shop, store, auth, _addr(zip="999999"), NOW, warn_due_at=NOW)
+    assert result.status == "unknown"
+    assert shop.added == [] and shop.removed == []
+    assert GID not in store._pincode
+
+
+async def test_pincode_gate_on_an_empty_directory_passes() -> None:
+    assert await pincode_gate(InMemoryIngestStore(), _addr(zip="999999")) == ()
+
+
+async def test_pincode_gate_fails_open_on_a_store_error(caplog: pytest.LogCaptureFixture) -> None:
+    store = await _store()
+
+    async def boom(pincode: str) -> list[PincodeRow]:
+        raise RuntimeError("relation pincode_directory does not exist +919999999999")
+
+    store.pincode_rows = boom  # type: ignore[method-assign]
+    assert await pincode_gate(store, _addr(zip="999999")) == ()
+    assert "RuntimeError" in caplog.text
+    assert "+919999999999" not in caplog.text and "does not exist" not in caplog.text
+
+
+def test_pincode_alert_text_sanitises_a_hostile_invalid_zip() -> None:
+    raw = "http://evil.example/x\n+91 98765 43210"
+    text = pincode_alert_text("tavas6220", PincodeResult("invalid", None, None), raw)
+    assert "pincode httpevilex is not a valid or known pincode" in text
+    assert "\n" not in text and "://" not in text and "98765" not in text and "+91" not in text

@@ -1433,6 +1433,9 @@ class InMemoryIngestStore:
     async def pincode_rows(self, pincode: str) -> list[PincodeRow]:
         return list(self._pincode_dir.get(pincode, []))
 
+    async def pincode_directory_loaded(self) -> bool:
+        return bool(self._pincode_dir)
+
     async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]:
         wanted = set(districts)
         return [

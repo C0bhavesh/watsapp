@@ -721,6 +721,25 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "અથવા તમારું સરનામું સાચું હોય તો નીચેનું બટન દબાવો."
         ),
     },
+    # Used when the zip, city or expected place/state is missing, so no "None" is ever printed.
+    "pincode_tap_prompt_generic": {
+        "en": (
+            "We could not verify the pincode in your address. Please send the correct full "
+            "address, or tap the button below if your address is correct."
+        ),
+        "hi": (
+            "हम आपके पते का पिनकोड जाँच नहीं पाए। कृपया सही पूरा पता भेजें, "
+            "या अगर आपका पता सही है तो नीचे बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Hum aapke address ka pincode check nahi kar paaye. Kripya sahi poora address "
+            "bhejein, ya agar aapka address sahi hai to neeche button dabayein."
+        ),
+        "gu": (
+            "અમે તમારા સરનામાનો પિનકોડ ચકાસી શક્યા નથી. કૃપા કરીને સાચું પૂરું સરનામું મોકલો, "
+            "અથવા તમારું સરનામું સાચું હોય તો નીચેનું બટન દબાવો."
+        ),
+    },
     "pincode_review_title": {
         "en": "Address is correct",
         "hi": "पता सही है",

@@ -3,6 +3,10 @@
 HARD flags (invalid pincode, wrong state) can reach the customer; the SOFT flag (typed city not
 among the pincode's place names) only tags the order and alerts the owner, because postal area
 names differ from the city people type. No I/O: directory rows and admin aliases are passed in.
+
+``unknown`` is never produced here: ``pincode_sync.check_address`` returns it when the directory
+holds no rows at all (not loaded, or emptied), because an unknown pincode is then no evidence. It
+never tags, alerts, warns or blocks, and it is never recorded as a completed check.
 """
 
 import re
@@ -21,7 +25,8 @@ ADDRESS_FAILED_TAG: Final = "address-failed"
 PINCODE_REVIEW_ACTION: Final = "pincode_review"
 PINCODE_TAGS: Final = (PINCODE_INVALID_TAG, PINCODE_MISMATCH_TAG)
 
-PincodeStatus = Literal["ok", "invalid", "state_mismatch", "city_mismatch"]
+PincodeStatus = Literal["ok", "invalid", "state_mismatch", "city_mismatch", "unknown"]
+UNKNOWN: Final = "unknown"
 _HARD: Final = frozenset({"invalid", "state_mismatch"})
 
 _PINCODE_RE: Final = re.compile(r"[1-9][0-9]{5}")  # ASCII digits only, like address_rules

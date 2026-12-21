@@ -410,6 +410,24 @@ async def test_commit_resync_failure_does_not_undo_the_update() -> None:
     assert len(shopify.updates) == 1
 
 
+async def test_commit_resync_store_error_does_not_undo_the_update(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ingest = await _store()
+    pending_id = await _pending(ingest)
+
+    async def boom(*args: object) -> None:
+        raise RuntimeError("column pincode_status does not exist")
+
+    ingest.record_pincode_check = boom  # type: ignore[method-assign]
+    shopify = FakeShopify(_order())
+    outcome = await _commit(shopify, ingest, pending_id)
+    assert outcome.text == copy_for("address_updated", "en").format(order_name="tavas6220")
+    assert len(shopify.updates) == 1
+    assert [a["result"] for a in ingest.order_actions] == ["ok"]
+    assert "RuntimeError" in caplog.text and "does not exist" not in caplog.text
+
+
 async def test_commit_update_failure_propagates() -> None:
     ingest = await _store()
     pending_id = await _pending(ingest)

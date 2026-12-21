@@ -544,6 +544,10 @@ class IngestStore(Protocol):
     # The directory's post-office rows for one 6-digit pincode; [] when the pincode is unknown.
     async def pincode_rows(self, pincode: str) -> list[PincodeRow]: ...
 
+    # True when the directory holds at least one row. False means "never loaded" (or emptied):
+    # an unknown pincode is then NO evidence, so callers must not flag on it.
+    async def pincode_directory_loaded(self) -> bool: ...
+
     # Owner-approved accepted names for a pincode: pincode-scoped aliases for ``pincode`` plus
     # district-scoped aliases for any of ``districts`` (already name_key() forms).
     async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]: ...

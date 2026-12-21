@@ -366,6 +366,51 @@ el("c-save").addEventListener("click", async () => {
   } catch (e) { setStatus("c-status", e.message, "err"); }
 });
 
+// ---- pincode aliases ------------------------------------------------------------
+async function loadAliases() {
+  try {
+    const data = await api("GET", "/admin/pincode-aliases");
+    const tbody = el("alias-table").querySelector("tbody");
+    tbody.replaceChildren();
+    for (const a of data.aliases) {
+      const tr = document.createElement("tr");
+      for (const c of ["scope", "key", "accepted_name"]) {
+        const td = document.createElement("td");
+        td.textContent = String(a[c]);
+        tr.appendChild(td);
+      }
+      const act = document.createElement("td");
+      const del = document.createElement("button");
+      del.className = "small";
+      del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        try {
+          await api("DELETE", "/admin/pincode-aliases/" + encodeURIComponent(a.id));
+          setStatus("alias-status", "Deleted", "ok");
+          await loadAliases();
+        } catch (e) { setStatus("alias-status", e.message, "err"); }
+      });
+      act.appendChild(del);
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+  } catch (e) { setStatus("alias-status", e.message, "err"); }
+}
+el("alias-add").addEventListener("click", async () => {
+  setStatus("alias-status", "Saving...");
+  try {
+    await api("POST", "/admin/pincode-aliases", {
+      scope: el("alias-scope").value,
+      key: el("alias-key").value,
+      accepted_name: el("alias-name").value,
+    });
+    el("alias-key").value = "";
+    el("alias-name").value = "";
+    setStatus("alias-status", "Saved", "ok");
+    await loadAliases();
+  } catch (e) { setStatus("alias-status", e.message, "err"); }
+});
+
 // ---- views -----------------------------------------------------------------
 function fillTable(tableId, rows, cols) {
   const tbody = el(tableId).querySelector("tbody");
@@ -397,7 +442,7 @@ async function loadAll() {
   try {
     await Promise.all([
       loadShopify(), loadWhatsApp(), loadProviders(), loadKnowledge(), loadControls(),
-      loadViews(),
+      loadAliases(), loadViews(),
     ]);
   } catch (e) { /* individual sections surface their own errors */ }
 }

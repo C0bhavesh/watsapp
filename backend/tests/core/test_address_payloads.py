@@ -1,13 +1,11 @@
 import pytest
 
-from app.core.address_gate import pincode_gate
 from app.core.address_payloads import (
     decode_correct_payload,
     decode_update_payload,
     encode_correct_payload,
     encode_update_payload,
 )
-from app.shopify.models import ShippingAddress
 
 GID = "gid://shopify/Order/123"
 
@@ -77,8 +75,3 @@ def test_overlong_payload_is_rejected() -> None:
         encode_update_payload(1, "gid://shopify/Order/" + "9" * 300)
     with pytest.raises(ValueError):
         encode_correct_payload("gid://shopify/Order/" + "9" * 300)
-
-
-async def test_pincode_gate_is_a_no_op_until_plan_4() -> None:
-    address = ShippingAddress(None, None, "a", None, "c", "p", "GJ", "395007", "IN", None)
-    assert await pincode_gate(object(), address) == ()  # type: ignore[arg-type]

@@ -32,6 +32,16 @@ CRON_SECRET = "topsecret-1234567"  # >= 16 chars (jobs router entropy floor)
 
 
 @pytest.fixture(autouse=True)
+def _no_pincode_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests assert the pre-pincode drain result; the sweep has its own wiring tests."""
+
+    async def idle(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
+        return {"due": 0}
+
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", idle)
+
+
+@pytest.fixture(autouse=True)
 async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("APP_MASTER_KEY", master_key)
     monkeypatch.setenv("CRON_SECRET", CRON_SECRET)

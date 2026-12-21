@@ -1,6 +1,7 @@
 """tracking_sweep: hourly ad2ship poll that drives in-city, out-for-delivery, delayed and RTO."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -231,3 +232,63 @@ async def test_send_mode_off_keeps_the_row_queued(
     await run_tracking_sweep(get_container())
     meta = get_container().ingest._outbound_meta  # type: ignore[attr-defined]
     assert meta[f"fulfillment_out_for_delivery:{fgid}"].state == "queued"
+
+
+def _spy_flag(monkeypatch: pytest.MonkeyPatch, *, raises: bool = False) -> list[str]:
+    flagged: list[str] = []
+
+    async def fake_flag(c: object, order_gid: str, now: datetime) -> bool:
+        flagged.append(order_gid)
+        if raises:
+            raise RuntimeError("flag blew up")
+        return True
+
+    monkeypatch.setattr("app.jobs.tracking_sweep.flag_address_failure", fake_flag)
+    return flagged
+
+
+async def test_an_address_failure_scan_flags_the_order_exactly_once(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    ogid, _ = await seed_fulfillment(2011)
+    await seed_fulfillment(2012)
+    _ad2ship(
+        monkeypatch,
+        {
+            "AWB2011": tracking("in_transit", scan_on=TODAY, remark="Incorrect address"),
+            "AWB2012": tracking("in_transit", scan_on=TODAY, remark="Customer refused"),
+        },
+    )
+    flagged = _spy_flag(monkeypatch)
+    result = await run_tracking_sweep(get_container())
+    assert flagged == [ogid] and result["errors"] == 0 and result["checked"] == 2
+
+
+async def test_the_address_rule_also_reads_the_last_scan_when_there_is_no_remark(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float]
+) -> None:
+    ogid, _ = await seed_fulfillment(2013)
+    _ad2ship(
+        monkeypatch,
+        {"AWB2013": replace(tracking("in_transit", scan_on=TODAY), last_scan="Address not found")},
+    )
+    flagged = _spy_flag(monkeypatch)
+    await run_tracking_sweep(get_container())
+    assert flagged == [ogid]
+
+
+async def test_a_raising_address_flag_does_not_fail_the_row(
+    monkeypatch: pytest.MonkeyPatch, sends: list[float], caplog: pytest.LogCaptureFixture
+) -> None:
+    _, fgid = await seed_fulfillment(2014)
+    _ad2ship(
+        monkeypatch,
+        {"AWB2014": tracking("rto_in_transit", scan_on=TODAY, remark="Address not found")},
+    )
+    flagged = _spy_flag(monkeypatch, raises=True)
+    with caplog.at_level("WARNING"):
+        result = await run_tracking_sweep(get_container())
+    assert len(flagged) == 1
+    assert result["errors"] == 0 and result["rto"] == 1 and result["settled"] == 1
+    assert _payload(f"fulfillment_rto:{fgid}")["template"]
+    assert "RuntimeError" in caplog.text and "flag blew up" not in caplog.text

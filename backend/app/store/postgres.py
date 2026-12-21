@@ -17,6 +17,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone, validate_e164
+from app.core.pincode_check import PincodeRow
 from app.shopify.models import (
     LADDER_TERMINAL_STATES,
     STATUS_RANK,
@@ -38,6 +39,7 @@ from app.store.base import (
     ConversationSummary,
     DeletionResult,
     DueAddressPrompt,
+    DuePincodeWarning,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -51,10 +53,12 @@ from app.store.base import (
     OutboundView,
     PendingAddress,
     PendingDeliveryConfirmation,
+    PincodeAlias,
     StoredInboundImage,
     StoredMessage,
     ThreadActivity,
     TransitCandidate,
+    UncheckedPincode,
 )
 from app.store.pg_factory import LazyPool
 
@@ -1997,6 +2001,110 @@ class PostgresIngestStore:
                     skip_reason,
                 )
 
+    async def find_unchecked_pincode(
+        self, created_after: datetime | None, created_before: datetime | None, limit: int = 25
+    ) -> list[UncheckedPincode]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT order_gid, created_at FROM order_mappings"
+                " WHERE pincode_checked_at IS NULL"
+                " AND ($1::timestamptz IS NULL OR created_at >= $1)"
+                " AND ($2::timestamptz IS NULL OR created_at < $2)"
+                " ORDER BY created_at DESC LIMIT $3",
+                created_after,
+                created_before,
+                limit,
+            )
+        return [UncheckedPincode(str(r["order_gid"]), r["created_at"]) for r in rows]
+
+    async def record_pincode_check(
+        self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
+    ) -> None:
+        # Deliberately leaves updated_at alone: the reminder sweep ages off it. A hard status
+        # keeps an existing due time (a re-check never pushes it back); any other clears it.
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings SET pincode_status = $2, pincode_checked_at = $3,"
+                " pincode_warn_due_at = CASE WHEN $2 IN ('invalid', 'state_mismatch')"
+                " THEN COALESCE(pincode_warn_due_at, $4) ELSE NULL END"
+                " WHERE order_gid = $1",
+                order_gid,
+                status,
+                now,
+                warn_due_at,
+            )
+
+    async def claim_pincode_alert(self, order_gid: str, now: datetime) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE order_mappings SET pincode_alerted_at = $2"
+                " WHERE order_gid = $1 AND pincode_alerted_at IS NULL RETURNING 1",
+                order_gid,
+                now,
+            )
+        return row is not None
+
+    async def release_pincode_alert(self, order_gid: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings SET pincode_alerted_at = NULL WHERE order_gid = $1",
+                order_gid,
+            )
+
+    async def find_due_pincode_warnings(
+        self, now: datetime, limit: int = 25
+    ) -> list[DuePincodeWarning]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT order_gid, phone_e164, pincode_warn_due_at FROM order_mappings"
+                " WHERE pincode_warn_due_at <= $1 AND pincode_warn_sent_at IS NULL"
+                " AND pincode_warn_skip_reason IS NULL AND pincode_review_at IS NULL"
+                " AND phone_e164 IS NOT NULL"
+                " ORDER BY pincode_warn_due_at LIMIT $2",
+                now,
+                limit,
+            )
+        return [
+            DuePincodeWarning(str(r["order_gid"]), str(r["phone_e164"]), r["pincode_warn_due_at"])
+            for r in rows
+        ]
+
+    async def finish_pincode_warning(self, order_gid: str, skip_reason: str | None) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings SET"
+                " pincode_warn_sent_at = CASE WHEN $2::text IS NULL THEN now() END,"
+                " pincode_warn_skip_reason = $2 WHERE order_gid = $1",
+                order_gid,
+                skip_reason,
+            )
+
+    async def mark_pincode_review(self, order_gid: str, now: datetime) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings SET pincode_review_at = $2"
+                " WHERE order_gid = $1 AND pincode_review_at IS NULL",
+                order_gid,
+                now,
+            )
+
+    async def claim_address_failed_alert(self, order_gid: str, now: datetime) -> bool:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE order_mappings SET address_failed_alerted_at = $2"
+                " WHERE order_gid = $1 AND address_failed_alerted_at IS NULL RETURNING 1",
+                order_gid,
+                now,
+            )
+        return row is not None
+
+    async def release_address_failed_alert(self, order_gid: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE order_mappings SET address_failed_alerted_at = NULL WHERE order_gid = $1",
+                order_gid,
+            )
+
     async def create_pending_address(
         self,
         order_gid: str,
@@ -2052,6 +2160,88 @@ class PostgresIngestStore:
             address_json=str(row["address_json"]),
             expires_at=row["expires_at"],
         )
+
+    async def pincode_rows(self, pincode: str) -> list[PincodeRow]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT pincode, office_name, district, state_code, state_name"
+                " FROM pincode_directory WHERE pincode = $1",
+                pincode,
+            )
+        return [
+            PincodeRow(
+                pincode=str(r["pincode"]),
+                office_name=str(r["office_name"]),
+                district=str(r["district"]),
+                state_code=str(r["state_code"]),
+                state_name=str(r["state_name"]),
+            )
+            for r in rows
+        ]
+
+    async def pincode_directory_loaded(self) -> bool:
+        # One cheap probe per call (no in-process cache: serverless instances are short-lived and
+        # a stale "loaded" answer after a wipe would flag every order).
+        async with self._pool.acquire() as conn:
+            found = await conn.fetchval("SELECT 1 FROM pincode_directory LIMIT 1")
+        return found is not None
+
+    async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT accepted_name FROM pincode_aliases"
+                " WHERE (scope = 'pincode' AND key = $1)"
+                " OR (scope = 'district' AND key = ANY($2::text[]))",
+                pincode,
+                list(districts),
+            )
+        return [str(r["accepted_name"]) for r in rows]
+
+    async def add_pincode_alias(self, scope: str, key: str, accepted_name: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO pincode_aliases (scope, key, accepted_name) VALUES ($1, $2, $3)"
+                " ON CONFLICT (scope, key, accepted_name) DO NOTHING",
+                scope,
+                key,
+                accepted_name,
+            )
+
+    async def list_pincode_aliases(self, limit: int = 500) -> list[PincodeAlias]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, scope, key, accepted_name FROM pincode_aliases"
+                " ORDER BY id DESC LIMIT $1",
+                limit,
+            )
+        return [
+            PincodeAlias(
+                id=int(r["id"]),
+                scope=str(r["scope"]),
+                key=str(r["key"]),
+                accepted_name=str(r["accepted_name"]),
+            )
+            for r in rows
+        ]
+
+    async def delete_pincode_alias(self, alias_id: int) -> bool:
+        async with self._pool.acquire() as conn:
+            deleted = await conn.fetchval(
+                "DELETE FROM pincode_aliases WHERE id = $1 RETURNING 1", alias_id
+            )
+        return deleted is not None
+
+    async def replace_pincode_directory(self, rows: Sequence[PincodeRow]) -> int:
+        records = [(r.pincode, r.office_name, r.district, r.state_code, r.state_name) for r in rows]
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM pincode_directory")
+                await conn.copy_records_to_table(
+                    "pincode_directory",
+                    records=records,
+                    columns=["pincode", "office_name", "district", "state_code", "state_name"],
+                )
+        return len(rows)
 
     async def record_order_action(
         self,

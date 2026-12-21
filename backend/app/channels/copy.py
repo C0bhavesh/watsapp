@@ -681,6 +681,85 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         "hinglish": "Kripya delivery ke liye 10 digit ka sahi mobile number bhejein.",
         "gu": "કૃપા કરીને ડિલિવરી માટે 10 અંકનો સાચો મોબાઇલ નંબર મોકલો.",
     },
+    # --- Pincode verification (Plan 4, 2026-12-21): fixed copy, never LLM-written.
+    "pincode_tap_prompt": {
+        "en": (
+            "Pincode {pincode} belongs to {place}, {state}, but your address says {city}. "
+            "Please send the correct full address, or tap the button below if your address "
+            "is correct."
+        ),
+        "hi": (
+            "पिनकोड {pincode} {place}, {state} का है, लेकिन आपके पते में {city} लिखा है। "
+            "कृपया सही पूरा पता भेजें, या अगर आपका पता सही है तो नीचे बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Pincode {pincode} {place}, {state} ka hai, lekin aapke address mein {city} likha hai. "
+            "Kripya sahi poora address bhejein, ya agar aapka address sahi hai to neeche "
+            "button dabayein."
+        ),
+        "gu": (
+            "પિનકોડ {pincode} {place}, {state} નો છે, પરંતુ તમારા સરનામામાં {city} લખેલું છે. "
+            "કૃપા કરીને સાચું પૂરું સરનામું મોકલો, અથવા તમારું સરનામું સાચું હોય તો નીચેનું "
+            "બટન દબાવો."
+        ),
+    },
+    "pincode_tap_prompt_invalid": {
+        "en": (
+            "Pincode {pincode} does not look valid. Please send the correct full address, "
+            "or tap the button below if your address is correct."
+        ),
+        "hi": (
+            "पिनकोड {pincode} सही नहीं लग रहा है। कृपया सही पूरा पता भेजें, "
+            "या अगर आपका पता सही है तो नीचे बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Pincode {pincode} sahi nahi lag raha hai. Kripya sahi poora address bhejein, "
+            "ya agar aapka address sahi hai to neeche button dabayein."
+        ),
+        "gu": (
+            "પિનકોડ {pincode} સાચો લાગતો નથી. કૃપા કરીને સાચું પૂરું સરનામું મોકલો, "
+            "અથવા તમારું સરનામું સાચું હોય તો નીચેનું બટન દબાવો."
+        ),
+    },
+    # Used when the zip, city or expected place/state is missing, so no "None" is ever printed.
+    "pincode_tap_prompt_generic": {
+        "en": (
+            "We could not verify the pincode in your address. Please send the correct full "
+            "address, or tap the button below if your address is correct."
+        ),
+        "hi": (
+            "हम आपके पते का पिनकोड जाँच नहीं पाए। कृपया सही पूरा पता भेजें, "
+            "या अगर आपका पता सही है तो नीचे बटन दबाएँ।"
+        ),
+        "hinglish": (
+            "Hum aapke address ka pincode check nahi kar paaye. Kripya sahi poora address "
+            "bhejein, ya agar aapka address sahi hai to neeche button dabayein."
+        ),
+        "gu": (
+            "અમે તમારા સરનામાનો પિનકોડ ચકાસી શક્યા નથી. કૃપા કરીને સાચું પૂરું સરનામું મોકલો, "
+            "અથવા તમારું સરનામું સાચું હોય તો નીચેનું બટન દબાવો."
+        ),
+    },
+    "pincode_review_title": {
+        "en": "Address is correct",
+        "hi": "पता सही है",
+        "hinglish": "Address sahi hai",
+        "gu": "સરનામું સાચું છે",
+    },
+    "pincode_review_done": {
+        "en": (
+            "Thank you. We have noted that the address for order {order_name} is correct, "
+            "and our team will check it."
+        ),
+        "hi": (
+            "धन्यवाद। हमने नोट कर लिया है कि ऑर्डर {order_name} का पता सही है, और हमारी टीम इसे जाँच लेगी।"
+        ),
+        "hinglish": (
+            "Thank you. Humne note kar liya hai ki order {order_name} ka address sahi hai, "
+            "aur hamari team ise check karegi."
+        ),
+        "gu": ("આભાર. અમે નોંધ્યું છે કે ઓર્ડર {order_name} નું સરનામું સાચું છે, અને અમારી ટીમ તેને તપાસશે."),
+    },
 }
 
 

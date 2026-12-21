@@ -153,6 +153,26 @@
       </div>
     </div>
 
+    <div class="card" id="alias-card">
+      <h2>Pincode aliases</h2>
+      <div class="scroll"><table id="alias-table">
+        <thead><tr><th>Scope</th><th>Key</th><th>Accepted name</th><th></th></tr></thead>
+        <tbody></tbody></table></div>
+      <div class="grid2" style="margin-top:.8rem">
+        <div class="field"><label for="alias-scope">Scope</label>
+          <select id="alias-scope">
+            <option value="pincode">Pincode</option>
+            <option value="district">District</option>
+          </select></div>
+        <div class="field"><label for="alias-key">Pincode or district</label>
+          <input type="text" id="alias-key" maxlength="200" /></div>
+        <div class="field"><label for="alias-name">Accepted name</label>
+          <input type="text" id="alias-name" maxlength="400" /></div>
+      </div>
+      <button id="alias-add">Add alias</button>
+      <div class="status" id="alias-status"></div>
+    </div>
+
     <div class="card" id="controls-card">
       <h2>Operational controls</h2>
       <div class="grid2">

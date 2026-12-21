@@ -13,6 +13,7 @@ from app.agents.intake_facts import RawIntakeFacts
 from app.channels.whatsapp_sender import SendResult
 from app.core import conversation as conv
 from app.core import turn_batching as tb
+from app.core.pincode_check import PincodeRow
 from app.deps import get_container, reset_container
 from app.shopify.models import AuthorizedOrder
 from tests.core.harness import Harness
@@ -32,6 +33,10 @@ async def h(master_key: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[H
     await c.config.set_plain("whatsapp:api_version", "v23.0")
     await save_controls(c.config, AdminControls(send_mode="live"))
     await c.config.set_plain("llm:active_provider", "vertex")
+    # The pincode gate is real: seed the directory rows the address tests' Surat addresses match.
+    await c.ingest.replace_pincode_directory(
+        [PincodeRow(z, "Adajan S.O", "Surat", "GJ", "Gujarat") for z in ("395001", "395007")]
+    )
     harness = Harness(c=c)
     fake_time = harness.time
     monkeypatch.setattr(tb, "_sleep", fake_time.sleep)

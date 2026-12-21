@@ -35,6 +35,8 @@ INDIA_STATE_CODES: Final[dict[str, str]] = {
     "chhattisgarh": "CG",
     "dadra and nagar haveli": "DN",
     "daman and diu": "DD",
+    "dadra and nagar haveli and daman and diu": "DN",
+    "the dadra and nagar haveli and daman and diu": "DN",
     "delhi": "DL",
     "new delhi": "DL",
     "goa": "GA",

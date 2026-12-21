@@ -74,6 +74,7 @@ class FakeShopify:
         self.cancel_gate = cancel_gate
         self.get_calls: list[str] = []
         self.add_tags_calls: list[tuple[str, list[str]]] = []
+        self.remove_tags_calls: list[tuple[str, list[str]]] = []
         self.cancel_calls: list[str] = []
 
     async def get_order(self, gid: str) -> Order | None:
@@ -93,6 +94,10 @@ class FakeShopify:
         if self._order is not None and self._order.gid == gid:
             new_tags = self._order.tags + tuple(t for t in tag_list if t not in self._order.tags)
             self._order = replace(self._order, tags=new_tags)
+
+    async def remove_tags(self, auth: object, tags: object) -> None:
+        gid = auth.order.gid  # type: ignore[attr-defined]
+        self.remove_tags_calls.append((gid, list(tags)))  # type: ignore[call-overload]
 
     async def cancel_order(
         self, auth: object, *, reason: str = "CUSTOMER", restock: bool = True

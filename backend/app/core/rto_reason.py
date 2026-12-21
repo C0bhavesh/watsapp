@@ -65,3 +65,8 @@ def rto_reason(last_scan_text: str | None) -> RtoReason:
         if pattern.search(text):
             return reason
     return _OTHER
+
+
+def is_address_failure(text: str | None) -> bool:
+    """True when the scan text resolves to the address reason (same rules, same order)."""
+    return rto_reason(text) is _ADDRESS

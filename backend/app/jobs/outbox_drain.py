@@ -72,6 +72,8 @@ from app.core.notify_guard import (
 from app.core.send_policy import send_decision
 from app.deps import Container
 from app.jobs.address_prompts import ADDRESS_PROMPT_DELAY, run_address_prompts
+from app.jobs.pincode_check import run_pincode_sweep
+from app.jobs.pincode_warnings import run_pincode_warnings
 from app.store.base import OutboundClaim
 
 logger = logging.getLogger("app.jobs.outbox_drain")
@@ -107,6 +109,9 @@ _LANG_RESEND_DEDUPE_PREFIXES = ("lang_resend:",)
 # known prefix so the drain can send it, but outside the order-confirmation family: no mapping
 # status side effect, and no stale check (its eligibility was re-read from Shopify at queue time).
 _ADDRESS_PROMPT_DEDUPE_PREFIXES = ("address_prompt:",)
+# The pincode warning queued by jobs.pincode_warnings (trailing id = ORDER gid): same posture as
+# the address prompt (no mapping status effect, no stale check; eligibility re-read at queue time).
+_PINCODE_WARNING_DEDUPE_PREFIXES = ("pincode_warning:",)
 # A lang_resend copy of a fulfillment template is gated as that fulfillment kind: always
 # stale-checked (it is a resend by definition).
 _LANG_RESEND_FULFILLMENT_KINDS = {
@@ -126,6 +131,7 @@ _DEDUPE_PREFIXES = (
     + _ADMIN_RESEND_DEDUPE_PREFIXES
     + _LANG_RESEND_DEDUPE_PREFIXES
     + _ADDRESS_PROMPT_DEDUPE_PREFIXES
+    + _PINCODE_WARNING_DEDUPE_PREFIXES
 )
 # Rows claimed per cron tick. Kept small so a run comfortably fits inside any reasonable
 # per-invocation time budget: send_template's per-call timeout is 20s, and Vercel's platform
@@ -144,6 +150,11 @@ _CLAIM_LIMIT = 5
 # must set the Vercel function maxDuration >= 70s and the pg_cron net.http_post timeout_milliseconds
 # to 70000 (owner deploy config), comfortably above that ~61s worst case.
 _DRAIN_TIME_BUDGET_SECONDS = 45.0
+
+# Share of that budget the pincode sweeps (flag + warning, together) may use before the sends. Both
+# sweeps stop starting rows once it is spent, so however slow Shopify is, at least the rest of the
+# budget is left for the queued sends; unfinished sweep rows wait for the next tick.
+_SWEEP_BUDGET_SHARE = 0.5
 
 # Per-call (httpx) send timeout on the SCHEDULED cron-drain path. Unlike the historical "no <5s ack
 # constraint -> use send_template's 20s default" rationale, a scheduled invocation DOES have a
@@ -607,6 +618,10 @@ async def send_one_outbound(
     return OUTCOME_FAILED if state == "failed" else OUTCOME_RETRY
 
 
+def _now_mono() -> float:
+    return asyncio.get_running_loop().time()
+
+
 async def run_outbox_drain(
     c: Container,
     *,
@@ -623,7 +638,9 @@ async def run_outbox_drain(
     ``undeliverable`` -- neither is ``queued``, so ``claim_queued_outbound`` never returns it. The
     send-error classification is the ONE in ``send_one_outbound`` (reused, not duplicated).
 
-    ``time_budget`` gates starting each row and ``send_timeout`` bounds each Meta call; the
+    ``time_budget`` is measured from the start of the run (before the sweeps): the two pincode
+    sweeps stop starting rows once ``_SWEEP_BUDGET_SHARE`` of it is spent, and the send loop gates
+    starting each row on the whole budget. ``send_timeout`` bounds each Meta call; the
     resulting ~61s worst-case run (see the two module constants) fits inside the function's
     maxDuration only once the owner sets maxDuration >= 70s. Both are overridable for tests; the
     cron entry uses the defaults.
@@ -635,6 +652,12 @@ async def run_outbox_drain(
     if cfg is None:
         return {"drained": 0, "error": "whatsapp not configured"}
 
+    # Computed BEFORE the sweeps so the whole run (sweeps + sends) is measured from its start; the
+    # pincode sweeps get their own earlier deadline so they can never starve the sends.
+    started = _now_mono()
+    deadline = started + time_budget
+    sweep_deadline = started + time_budget * _SWEEP_BUDGET_SHARE
+
     address_result: dict[str, int] | None = None
     try:
         swept = await run_address_prompts(c)
@@ -642,17 +665,34 @@ async def run_outbox_drain(
     except Exception as exc:  # the address sweep must never stop the drain from sending
         logger.warning("address prompt sweep failed type=%s", type(exc).__name__)
 
+    pincode_result: dict[str, int] | None = None
+    try:
+        checked = await run_pincode_sweep(c, deadline=sweep_deadline)
+        # Also reported when rows only wait for an empty directory (``unknown``); a loaded
+        # directory with nothing due still leaves the result shape untouched.
+        pincode_result = checked if checked["due"] or checked.get("unknown") else None
+    except Exception as exc:  # the pincode sweep must never stop the drain from sending
+        logger.warning("pincode sweep failed type=%s", type(exc).__name__)
+
+    # After the flag sweep, so a warning queued here goes out in this same drain and a freshly
+    # flagged order (its warning is due 2h10m later) is never warned in the tick that flagged it.
+    warnings_result: dict[str, int] | None = None
+    try:
+        warned = await run_pincode_warnings(c, deadline=sweep_deadline)
+        warnings_result = warned if warned["due"] or warned.get("unknown") else None
+    except Exception as exc:  # the warning sweep must never stop the drain from sending
+        logger.warning("pincode warning sweep failed type=%s", type(exc).__name__)
+
     rows = await c.ingest.claim_queued_outbound(limit=_CLAIM_LIMIT)
     sent = suppressed = failed = undeliverable = 0
     skipped_ids: list[int] = []
-    deadline = asyncio.get_running_loop().time() + time_budget
     for row in rows:
         # Per-run time budget backstop: once the wall-clock budget is spent, stop sending. Each
         # remaining claimed row was NEVER sent (its outcome is KNOWN), so it is RELEASED back to
         # 'queued' at end-of-run (see release_skipped_outbound below) for the next tick to re-claim
         # -- a deferral, never a drop and never a double-send. The bounded send_timeout keeps a
         # single hung Meta connection from blowing the budget between these checks.
-        if asyncio.get_running_loop().time() >= deadline:
+        if _now_mono() >= deadline:
             skipped_ids.append(row.id)
             continue
         outcome = await send_one_outbound(c, cfg, controls, row, timeout=send_timeout)
@@ -685,6 +725,10 @@ async def run_outbox_drain(
         result["skipped"] = len(skipped_ids)
     if address_result is not None:
         result["address_prompts"] = address_result
+    if pincode_result is not None:
+        result["pincode_checks"] = pincode_result
+    if warnings_result is not None:
+        result["pincode_warnings"] = warnings_result
     return result
 
 

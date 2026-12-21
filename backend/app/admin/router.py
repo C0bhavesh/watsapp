@@ -9,10 +9,10 @@ import unicodedata
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, StringConstraints, ValidationError
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Path, Query, Request, Response
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -50,6 +50,7 @@ from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
 from app.core.phone import E164_FIELD_PATTERN, normalize_phone
+from app.core.pincode_check import is_valid_pincode, name_key
 from app.deps import Container, build_provider, get_container
 from app.jobs.outbox_drain import (
     _AWAITING_ANSWER_STATUSES,
@@ -320,6 +321,65 @@ async def put_knowledge(kind: str, payload: dict[str, object]) -> dict[str, bool
     await repo.set_knowledge_override(kind, content)
     await repo.bump_config_int("knowledge_version")
     _audit("knowledge_set", "success", resource=f"knowledge:{kind}")
+    return {"ok": True}
+
+
+_PINCODE_ALIAS_LIST_LIMIT = 500
+_BIGINT_MAX = 2**63 - 1
+
+
+class PincodeAliasRequest(BaseModel):
+    """An admin-curated 'this place name is acceptable for this pincode/district' alias.
+
+    District keys are stored as ``name_key(key)`` so they compare like the check's own names.
+    """
+
+    scope: Literal["pincode", "district"]
+    key: str = Field(max_length=200)
+    accepted_name: str = Field(max_length=400)
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "PincodeAliasRequest":
+        name = self.accepted_name.strip()
+        if not 1 <= len(name) <= 80:
+            raise ValueError("accepted_name must be 1-80 characters")
+        if any(unicodedata.category(ch).startswith("C") for ch in name):
+            raise ValueError("accepted_name must not contain control or format characters")
+        if not name_key(name):
+            raise ValueError("accepted_name must contain letters")
+        key = self.key.strip()
+        if self.scope == "pincode":
+            if not is_valid_pincode(key):
+                raise ValueError("key must be a valid 6-digit pincode")
+        else:
+            key = name_key(key)
+            if not key:
+                raise ValueError("key must contain letters")
+        self.accepted_name = name
+        self.key = key
+        return self
+
+
+@admin_router.get("/pincode-aliases", dependencies=[Depends(require_admin)])
+async def list_pincode_aliases() -> dict[str, list[dict[str, object]]]:
+    rows = await get_container().ingest.list_pincode_aliases(_PINCODE_ALIAS_LIST_LIMIT)
+    return {"aliases": [asdict(a) for a in rows]}
+
+
+@admin_router.post("/pincode-aliases", dependencies=[Depends(require_admin)])
+async def add_pincode_alias(req: PincodeAliasRequest) -> dict[str, bool]:
+    await get_container().ingest.add_pincode_alias(req.scope, req.key, req.accepted_name)
+    _audit("pincode_alias_add", "success", resource="pincode_alias")
+    return {"ok": True}
+
+
+@admin_router.delete("/pincode-aliases/{alias_id}", dependencies=[Depends(require_admin)])
+async def delete_pincode_alias(
+    alias_id: Annotated[int, Path(ge=1, le=_BIGINT_MAX)],
+) -> dict[str, bool]:
+    if not await get_container().ingest.delete_pincode_alias(alias_id):
+        raise HTTPException(status_code=404, detail="alias not found")
+    _audit("pincode_alias_delete", "success", resource="pincode_alias")
     return {"ok": True}
 
 

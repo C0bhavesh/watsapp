@@ -32,7 +32,7 @@ _BATCH: Final = 25
 _GIVE_UP_AFTER: Final = timedelta(hours=24)
 
 
-def _customer_name(order: Order, address: ShippingAddress) -> str:
+def customer_name_for(order: Order, address: ShippingAddress) -> str:
     if order.customer and order.customer.first_name:
         return order.customer.first_name
     return address.first_name or ""
@@ -63,7 +63,7 @@ async def _process_row(c: Container, row: DueAddressPrompt) -> str:
         return "skipped"
     order, address, phone = target
     lang = await stored_language(c.ingest, phone) or "en"
-    en, hi = address_params(_customer_name(order, address), order.name, address)
+    en, hi = address_params(customer_name_for(order, address), order.name, address)
     payload = build_payload(
         V2_ADDRESS, lang, en, hi, buttons=[encode_correct_payload(row.order_gid)]
     )

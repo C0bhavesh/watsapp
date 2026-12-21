@@ -45,7 +45,12 @@ INTAKE_QUESTION_KEYS = (
 )
 
 # Reply-button titles Meta caps at 20 chars (send_buttons rejects longer).
-BUTTON_TITLE_KEYS = ("cancel_yes_title", "cancel_no_title", "address_update_title")
+BUTTON_TITLE_KEYS = (
+    "cancel_yes_title",
+    "cancel_no_title",
+    "address_update_title",
+    "pincode_review_title",
+)
 
 # Pre-dispatch size change (2026-12-10): fixed copy, never LLM-written.
 SIZE_KEYS = (
@@ -283,3 +288,30 @@ def test_state_problem_example_is_in_latin_script_for_every_language() -> None:
     # the validator then rejected.
     for language in ("en", "hi", "hinglish", "gu"):
         assert "Gujarat" in copy_for("address_problem_state", language)
+
+
+# Pincode verification (Plan 4, 2026-12-21): fixed copy, never LLM-written.
+PINCODE_KEYS = (
+    "pincode_tap_prompt",
+    "pincode_tap_prompt_invalid",
+    "pincode_review_title",
+    "pincode_review_done",
+)
+
+
+@pytest.mark.parametrize("key", PINCODE_KEYS)
+def test_pincode_key_has_every_language_and_no_emoji(key: str) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        text = copy_for(key, language)
+        assert isinstance(text, str) and text.strip(), (key, language)
+        assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_pincode_copy_placeholders_fill_in_every_language(language: str) -> None:
+    tap = copy_for("pincode_tap_prompt", language).format(
+        pincode="395007", place="Surat", state="Gujarat", city="Pune"
+    )
+    assert all(word in tap for word in ("395007", "Surat", "Gujarat", "Pune"))
+    assert "395007" in copy_for("pincode_tap_prompt_invalid", language).format(pincode="395007")
+    assert "tavas1" in copy_for("pincode_review_done", language).format(order_name="tavas1")

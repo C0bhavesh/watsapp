@@ -13,6 +13,7 @@ from app.core.intake_models import (
     MediaKind,
 )
 from app.core.notify_guard import FulfillmentNotifyState
+from app.core.pincode_check import PincodeRow
 from app.shopify.models import Customer, Fulfillment, Order
 
 # A queued/processing outbound row older than this (by created_at) is NEVER sent: a claim run
@@ -156,6 +157,14 @@ class DueAddressPrompt:
     order_gid: str
     phone_e164: str | None
     due_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class PincodeAlias:
+    id: int
+    scope: str  # "pincode" | "district"
+    key: str  # 6-digit pincode, or a name_key() of the district
+    accepted_name: str
 
 
 @dataclass(frozen=True)
@@ -480,6 +489,25 @@ class IngestStore(Protocol):
     async def consume_pending_address(
         self, pending_id: int, order_gid: str, phone_e164: str, now: datetime
     ) -> PendingAddress | None: ...
+
+    # The directory's post-office rows for one 6-digit pincode; [] when the pincode is unknown.
+    async def pincode_rows(self, pincode: str) -> list[PincodeRow]: ...
+
+    # Owner-approved accepted names for a pincode: pincode-scoped aliases for ``pincode`` plus
+    # district-scoped aliases for any of ``districts`` (already name_key() forms).
+    async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]: ...
+
+    # Idempotent: adding an existing (scope, key, accepted_name) triple is a no-op.
+    async def add_pincode_alias(self, scope: str, key: str, accepted_name: str) -> None: ...
+
+    # Newest first, at most ``limit``.
+    async def list_pincode_aliases(self, limit: int = 500) -> list[PincodeAlias]: ...
+
+    # True when a row was deleted, False for an unknown id (so a repeat delete reports False).
+    async def delete_pincode_alias(self, alias_id: int) -> bool: ...
+
+    # Atomic swap of the whole directory; returns the number of rows now stored.
+    async def replace_pincode_directory(self, rows: Sequence[PincodeRow]) -> int: ...
 
     async def record_order_action(
         self,

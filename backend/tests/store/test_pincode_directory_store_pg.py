@@ -1,0 +1,67 @@
+"""Gated real-Postgres proof of the pincode directory/alias store. Skips cleanly without
+TEST_DATABASE_URL (never point it at production). Needs the add_pincode_verification migration
+(schema.sql) applied to the test database. Uses a pincode no real row holds and restores nothing:
+the directory swap is exercised on whatever is there, so run against a disposable test database."""
+
+import os
+import uuid
+from collections.abc import AsyncIterator
+
+import pytest
+
+from app.core.pincode_check import PincodeRow
+from app.store.pg_factory import LazyPool
+from app.store.postgres import PostgresIngestStore
+
+DSN = os.environ.get("TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
+
+
+@pytest.fixture
+async def pool() -> AsyncIterator[LazyPool]:
+    p = LazyPool(DSN)
+    yield p
+    await p.close()
+
+
+@pytest.fixture
+async def key(pool: LazyPool) -> AsyncIterator[str]:
+    k = f"t{uuid.uuid4().hex[:10]}"
+    try:
+        yield k
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM pincode_aliases WHERE key = $1", k)
+
+
+def _row(pincode: str, office: str = "Adajan") -> PincodeRow:
+    return PincodeRow(pincode, office, "Surat", "GJ", "Gujarat")
+
+
+async def test_replace_directory_counts_filters_and_replaces(pool: LazyPool) -> None:
+    store = PostgresIngestStore(pool)
+    assert await store.replace_pincode_directory([_row("395007"), _row("395007", "Pal")]) == 2
+    assert {r.office_name for r in await store.pincode_rows("395007")} == {"Adajan", "Pal"}
+    assert await store.pincode_rows("999999") == []
+    assert await store.replace_pincode_directory([_row("395009", "Vesu")]) == 1
+    assert await store.pincode_rows("395007") == []
+    assert len(await store.pincode_rows("395009")) == 1
+
+
+async def test_alias_idempotent_scoped_and_deletable(pool: LazyPool, key: str) -> None:
+    store = PostgresIngestStore(pool)
+    await store.add_pincode_alias("pincode", key, "Sunrise")
+    await store.add_pincode_alias("pincode", key, "Sunrise")
+    await store.add_pincode_alias("district", key + "d", "Suryapur")
+    await store.add_pincode_alias("pincode", key + "x", "Other")
+    try:
+        mine = [a for a in await store.list_pincode_aliases() if a.key.startswith(key)]
+        assert len(mine) == 3
+        names = await store.pincode_alias_names(key, [key + "d"])
+        assert sorted(names) == ["Sunrise", "Suryapur"]
+        ids = [a.id for a in mine]
+        assert await store.delete_pincode_alias(ids[0]) is True
+        assert await store.delete_pincode_alias(ids[0]) is False
+    finally:
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM pincode_aliases WHERE key LIKE $1", key + "%")

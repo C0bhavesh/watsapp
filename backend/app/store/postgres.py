@@ -17,6 +17,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone, validate_e164
+from app.core.pincode_check import PincodeRow
 from app.shopify.models import (
     LADDER_TERMINAL_STATES,
     STATUS_RANK,
@@ -51,6 +52,7 @@ from app.store.base import (
     OutboundView,
     PendingAddress,
     PendingDeliveryConfirmation,
+    PincodeAlias,
     StoredInboundImage,
     StoredMessage,
     ThreadActivity,
@@ -2052,6 +2054,81 @@ class PostgresIngestStore:
             address_json=str(row["address_json"]),
             expires_at=row["expires_at"],
         )
+
+    async def pincode_rows(self, pincode: str) -> list[PincodeRow]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT pincode, office_name, district, state_code, state_name"
+                " FROM pincode_directory WHERE pincode = $1",
+                pincode,
+            )
+        return [
+            PincodeRow(
+                pincode=str(r["pincode"]),
+                office_name=str(r["office_name"]),
+                district=str(r["district"]),
+                state_code=str(r["state_code"]),
+                state_name=str(r["state_name"]),
+            )
+            for r in rows
+        ]
+
+    async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT accepted_name FROM pincode_aliases"
+                " WHERE (scope = 'pincode' AND key = $1)"
+                " OR (scope = 'district' AND key = ANY($2::text[]))",
+                pincode,
+                list(districts),
+            )
+        return [str(r["accepted_name"]) for r in rows]
+
+    async def add_pincode_alias(self, scope: str, key: str, accepted_name: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO pincode_aliases (scope, key, accepted_name) VALUES ($1, $2, $3)"
+                " ON CONFLICT (scope, key, accepted_name) DO NOTHING",
+                scope,
+                key,
+                accepted_name,
+            )
+
+    async def list_pincode_aliases(self, limit: int = 500) -> list[PincodeAlias]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, scope, key, accepted_name FROM pincode_aliases"
+                " ORDER BY id DESC LIMIT $1",
+                limit,
+            )
+        return [
+            PincodeAlias(
+                id=int(r["id"]),
+                scope=str(r["scope"]),
+                key=str(r["key"]),
+                accepted_name=str(r["accepted_name"]),
+            )
+            for r in rows
+        ]
+
+    async def delete_pincode_alias(self, alias_id: int) -> bool:
+        async with self._pool.acquire() as conn:
+            deleted = await conn.fetchval(
+                "DELETE FROM pincode_aliases WHERE id = $1 RETURNING 1", alias_id
+            )
+        return deleted is not None
+
+    async def replace_pincode_directory(self, rows: Sequence[PincodeRow]) -> int:
+        records = [(r.pincode, r.office_name, r.district, r.state_code, r.state_name) for r in rows]
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM pincode_directory")
+                await conn.copy_records_to_table(
+                    "pincode_directory",
+                    records=records,
+                    columns=["pincode", "office_name", "district", "state_code", "state_name"],
+                )
+        return len(rows)
 
     async def record_order_action(
         self,

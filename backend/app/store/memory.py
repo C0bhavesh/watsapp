@@ -16,6 +16,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import validate_e164
+from app.core.pincode_check import PincodeRow
 from app.shopify.models import (
     LADDER_TERMINAL_STATES,
     Customer,
@@ -48,6 +49,7 @@ from app.store.base import (
     OutboundView,
     PendingAddress,
     PendingDeliveryConfirmation,
+    PincodeAlias,
     StoredInboundImage,
     StoredMessage,
     ThreadActivity,
@@ -242,6 +244,10 @@ class InMemoryIngestStore:
         self._address_finished: set[str] = set()  # sent or skipped: terminal
         self._pending_addresses: dict[int, tuple[PendingAddress, str]] = {}
         self._pending_next_id = 1
+        # Pincode directory (pincode -> post-office rows) and alias table (id -> alias).
+        self._pincode_dir: dict[str, list[PincodeRow]] = {}
+        self._pincode_aliases: dict[int, PincodeAlias] = {}
+        self._pincode_alias_next_id = 1
         self.order_actions: list[dict[str, str | None]] = []
         self.customers: dict[str, Customer] = {}
         self.orders: dict[str, Order] = {}
@@ -1314,6 +1320,39 @@ class InMemoryIngestStore:
             return None
         self._pending_addresses[pending_id] = (row, "used")
         return row
+
+    async def pincode_rows(self, pincode: str) -> list[PincodeRow]:
+        return list(self._pincode_dir.get(pincode, []))
+
+    async def pincode_alias_names(self, pincode: str, districts: Sequence[str]) -> list[str]:
+        wanted = set(districts)
+        return [
+            a.accepted_name
+            for a in self._pincode_aliases.values()
+            if (a.scope == "pincode" and a.key == pincode)
+            or (a.scope == "district" and a.key in wanted)
+        ]
+
+    async def add_pincode_alias(self, scope: str, key: str, accepted_name: str) -> None:
+        for a in self._pincode_aliases.values():
+            if (a.scope, a.key, a.accepted_name) == (scope, key, accepted_name):
+                return
+        alias_id = self._pincode_alias_next_id
+        self._pincode_alias_next_id += 1
+        self._pincode_aliases[alias_id] = PincodeAlias(alias_id, scope, key, accepted_name)
+
+    async def list_pincode_aliases(self, limit: int = 500) -> list[PincodeAlias]:
+        return sorted(self._pincode_aliases.values(), key=lambda a: a.id, reverse=True)[:limit]
+
+    async def delete_pincode_alias(self, alias_id: int) -> bool:
+        return self._pincode_aliases.pop(alias_id, None) is not None
+
+    async def replace_pincode_directory(self, rows: Sequence[PincodeRow]) -> int:
+        rebuilt: dict[str, list[PincodeRow]] = {}
+        for r in rows:
+            rebuilt.setdefault(r.pincode, []).append(r)
+        self._pincode_dir = rebuilt
+        return len(rows)
 
     async def record_order_action(
         self,

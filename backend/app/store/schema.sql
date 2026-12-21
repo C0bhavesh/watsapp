@@ -560,3 +560,25 @@ CREATE TABLE IF NOT EXISTS pending_address_changes (
 CREATE INDEX IF NOT EXISTS idx_pending_address_order ON pending_address_changes (order_gid, state);
 CREATE INDEX IF NOT EXISTS idx_pending_address_phone ON pending_address_changes (phone_e164);
 ALTER TABLE pending_address_changes ENABLE ROW LEVEL SECURITY;
+
+-- Pincode verification (Plan 4, 2026-12-21). OWNER-RUN manual migration (add_pincode_verification);
+-- nothing in the app executes schema.sql. Apply BEFORE the code that uses it deploys.
+CREATE TABLE IF NOT EXISTS pincode_directory (
+    pincode     text NOT NULL,
+    office_name text NOT NULL,
+    district    text NOT NULL,
+    state_code  text NOT NULL,
+    state_name  text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pincode_directory_pincode ON pincode_directory (pincode);
+ALTER TABLE pincode_directory ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS pincode_aliases (
+    id            bigserial PRIMARY KEY,
+    scope         text NOT NULL CHECK (scope IN ('pincode', 'district')),
+    key           text NOT NULL,
+    accepted_name text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (scope, key, accepted_name)
+);
+ALTER TABLE pincode_aliases ENABLE ROW LEVEL SECURITY;

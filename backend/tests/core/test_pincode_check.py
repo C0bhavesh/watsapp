@@ -108,3 +108,17 @@ def test_accepted_names_include_district_offices_and_aliases() -> None:
 
 def test_is_valid_pincode_is_ascii_only() -> None:
     assert is_valid_pincode("395007") and not is_valid_pincode("०९५००७")
+
+
+DNHDD = [PincodeRow("396210", "Silvassa S.O", "Silvassa", "DN", "Dadra And Nagar Haveli")]
+
+
+@pytest.mark.parametrize("code", ["DN", "DD", "DH"])
+def test_merged_union_territory_codes_are_one_state(code: str) -> None:
+    result = check_pincode(_addr(city="Silvassa", province_code=code), DNHDD, [])
+    assert result.status == "ok"
+
+
+def test_other_state_against_merged_union_territory_is_still_state_mismatch() -> None:
+    result = check_pincode(_addr(city="Silvassa", province_code="MH"), DNHDD, [])
+    assert result.status == "state_mismatch"

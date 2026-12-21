@@ -26,6 +26,8 @@ _HARD: Final = frozenset({"invalid", "state_mismatch"})
 
 _PINCODE_RE: Final = re.compile(r"[1-9][0-9]{5}")  # ASCII digits only, like address_rules
 _OFFICE_SUFFIX_RE: Final = re.compile(r"\b[hsb]\.?\s?o\b\.?", re.IGNORECASE)
+# Shopify may send DN, DD or DH for the merged Dadra and Nagar Haveli and Daman and Diu territory.
+_STATE_CODE_CANONICAL: Final = {"DD": "DN", "DH": "DN"}
 _NOISE_WORDS: Final = frozenset({"urban", "rural", "city", "district", "dist", "taluka", "tehsil"})
 
 
@@ -43,6 +45,10 @@ class PincodeResult:
     status: PincodeStatus
     expected_state: str | None
     expected_place: str | None
+
+
+def _canonical_state(code: str) -> str:
+    return _STATE_CODE_CANONICAL.get(code, code)
 
 
 def is_valid_pincode(pincode: str) -> bool:
@@ -89,7 +95,8 @@ def check_pincode(
         province_code_for(address.province) if address.province else None
     )
     # An unmappable state gives no evidence either way; never hard-flag on it.
-    if state is not None and state not in {r.state_code for r in rows}:
+    row_states = {_canonical_state(r.state_code) for r in rows}
+    if state is not None and _canonical_state(state) not in row_states:
         return PincodeResult("state_mismatch", expected_state, expected_place)
     if name_key(address.city) not in accepted_names(rows, aliases):
         return PincodeResult("city_mismatch", expected_state, expected_place)

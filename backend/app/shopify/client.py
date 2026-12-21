@@ -657,6 +657,16 @@ class ShopifyClient:
         if errors:
             raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
 
+    async def remove_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
+        data = await self._graphql(
+            "mutation($id: ID!, $tags: [String!]!) { tagsRemove(id: $id, tags: $tags) "
+            "{ userErrors { message } } }",
+            {"id": auth.order.gid, "tags": list(tags)},
+        )
+        errors = (data.get("tagsRemove") or {}).get("userErrors") or []
+        if errors:
+            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+
     async def update_shipping_address(
         self, auth: AuthorizedOrder, address: ShippingAddress
     ) -> None:

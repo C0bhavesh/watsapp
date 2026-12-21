@@ -1,7 +1,7 @@
 """Gated real-Postgres proof of the pincode directory/alias store. Skips cleanly without
-TEST_DATABASE_URL (never point it at production). Needs the add_pincode_verification migration
-(schema.sql) applied to the test database. Uses a pincode no real row holds and restores nothing:
-the directory swap is exercised on whatever is there, so run against a disposable test database."""
+TEST_DATABASE_URL. Needs the add_pincode_verification migration (schema.sql) applied. The directory
+test TEMPORARILY REPLACES THE WHOLE pincode_directory table and restores a snapshot of it in a
+`finally`; it must only ever target a disposable test database, never production."""
 
 import os
 import uuid
@@ -40,12 +40,23 @@ def _row(pincode: str, office: str = "Adajan") -> PincodeRow:
 
 async def test_replace_directory_counts_filters_and_replaces(pool: LazyPool) -> None:
     store = PostgresIngestStore(pool)
-    assert await store.replace_pincode_directory([_row("395007"), _row("395007", "Pal")]) == 2
-    assert {r.office_name for r in await store.pincode_rows("395007")} == {"Adajan", "Pal"}
-    assert await store.pincode_rows("999999") == []
-    assert await store.replace_pincode_directory([_row("395009", "Vesu")]) == 1
-    assert await store.pincode_rows("395007") == []
-    assert len(await store.pincode_rows("395009")) == 1
+    async with pool.acquire() as conn:
+        snap = await conn.fetch(
+            "SELECT pincode, office_name, district, state_code, state_name FROM pincode_directory"
+        )
+    snapshot = [
+        PincodeRow(r["pincode"], r["office_name"], r["district"], r["state_code"], r["state_name"])
+        for r in snap
+    ]
+    try:
+        assert await store.replace_pincode_directory([_row("395007"), _row("395007", "Pal")]) == 2
+        assert {r.office_name for r in await store.pincode_rows("395007")} == {"Adajan", "Pal"}
+        assert await store.pincode_rows("999999") == []
+        assert await store.replace_pincode_directory([_row("395009", "Vesu")]) == 1
+        assert await store.pincode_rows("395007") == []
+        assert len(await store.pincode_rows("395009")) == 1
+    finally:
+        await store.replace_pincode_directory(snapshot)
 
 
 async def test_alias_idempotent_scoped_and_deletable(pool: LazyPool, key: str) -> None:
@@ -55,7 +66,7 @@ async def test_alias_idempotent_scoped_and_deletable(pool: LazyPool, key: str) -
     await store.add_pincode_alias("district", key + "d", "Suryapur")
     await store.add_pincode_alias("pincode", key + "x", "Other")
     try:
-        mine = [a for a in await store.list_pincode_aliases() if a.key.startswith(key)]
+        mine = [a for a in await store.list_pincode_aliases(limit=100000) if a.key.startswith(key)]
         assert len(mine) == 3
         names = await store.pincode_alias_names(key, [key + "d"])
         assert sorted(names) == ["Sunrise", "Suryapur"]

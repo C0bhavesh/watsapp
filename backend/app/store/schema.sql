@@ -538,3 +538,25 @@ CREATE TABLE IF NOT EXISTS customer_language (
 ALTER TABLE customer_language ENABLE ROW LEVEL SECURITY;
 -- find_last_v2_outbound: newest sent row per phone (no existing index covers phone_e164).
 CREATE INDEX IF NOT EXISTS idx_outbound_phone_created ON outbound_messages (phone_e164, created_at DESC);
+
+-- Address confirmation (Plan 3, 2026-12-20). OWNER-RUN manual migration (add_address_prompts);
+-- nothing in the app executes schema.sql. Apply BEFORE the code that uses it deploys.
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS address_due_at       timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS address_sent_at      timestamptz;
+ALTER TABLE order_mappings ADD COLUMN IF NOT EXISTS address_skip_reason  text;
+CREATE INDEX IF NOT EXISTS idx_order_mappings_address_due
+    ON order_mappings (address_due_at)
+    WHERE address_due_at IS NOT NULL AND address_sent_at IS NULL AND address_skip_reason IS NULL;
+
+CREATE TABLE IF NOT EXISTS pending_address_changes (
+    id          bigserial PRIMARY KEY,
+    order_gid   text NOT NULL,
+    phone_e164  text NOT NULL,
+    address_json text NOT NULL,
+    state       text NOT NULL DEFAULT 'pending',   -- pending | used | superseded
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    expires_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pending_address_order ON pending_address_changes (order_gid, state);
+CREATE INDEX IF NOT EXISTS idx_pending_address_phone ON pending_address_changes (phone_e164);
+ALTER TABLE pending_address_changes ENABLE ROW LEVEL SECURITY;

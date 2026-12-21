@@ -10,6 +10,7 @@ Intent = Literal[
     "recommendations",
     "customer_support",
     "exchange",
+    "address_change",
 ]
 
 _INTENTS: tuple[Intent, ...] = (
@@ -19,6 +20,7 @@ _INTENTS: tuple[Intent, ...] = (
     "recommendations",
     "customer_support",
     "exchange",
+    "address_change",
 )
 
 _ROUTER_PROMPT = """Classify the customer's LATEST WhatsApp message into exactly one category.
@@ -53,10 +55,14 @@ OR is asking about the progress of an exchange they already requested ("where is
 exchange", "exchange update") -- that is this too, not order_tracking. A report that an item \
 arrived damaged, defective, or wrong is NOT this -- route those to customer_support instead, \
 since checking that needs photo/video proof this bot cannot yet collect.
+- address_change: the customer wants to change, correct or update the DELIVERY ADDRESS of an \
+order they placed, OR is sending a new/corrected address (house number, street, city, state, \
+pincode or phone for delivery), including a reply that gives the address right after the bot \
+asked for it. A question about general shipping areas is policy, not this.
 - customer_support: greetings, small talk, unclear messages, or explicitly asking for a \
-human -- use this for anything that doesn't clearly fit the other five.
+human -- use this for anything that doesn't clearly fit the other six.
 
-Respond with STRICT JSON only, no other text: {"intent": "<one of the six categories above>"}
+Respond with STRICT JSON only, no other text: {"intent": "<one of the seven categories above>"}
 """
 
 # How many of the most recent history messages to include for classification context -- kept

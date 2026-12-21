@@ -164,6 +164,24 @@ LADDER_TERMINAL_STATES: frozenset[str] = frozenset(
 
 
 @dataclass(frozen=True)
+class ShippingAddress:
+    """An order's shipping address as Shopify holds it (live read only; the DB mirror does not
+    carry it). ``province_code`` and ``country_code`` are what ``orderUpdate`` writes back."""
+
+    first_name: str | None
+    last_name: str | None
+    address1: str | None
+    address2: str | None
+    city: str | None
+    province: str | None
+    province_code: str | None
+    zip: str | None
+    country_code: str | None
+    phone: str | None
+    company: str | None = None
+
+
+@dataclass(frozen=True)
 class Order:
     gid: str
     name: str
@@ -189,6 +207,8 @@ class Order:
     # Split shipments: an order can have several fulfillments, each with its own tracking. Empty
     # until the order is fulfilled. Populated on both read paths (live Shopify query + DB mirror).
     fulfillments: tuple[Fulfillment, ...] = ()
+    # Live GraphQL read only (None on webhook/mirror parses). The address flow reads it.
+    shipping_address: ShippingAddress | None = None
 
     def best_phone(self) -> str | None:
         return self.phone or self.shipping_phone or self.billing_phone
@@ -213,6 +233,12 @@ class Order:
 
     def is_cancelled(self) -> bool:
         return self.cancelled_at is not None
+
+    def is_dispatched(self) -> bool:
+        """True once Shopify shows any fulfillment state beyond unfulfilled (conservative)."""
+        status = self.fulfillment_status
+        normalized = status.upper() if isinstance(status, str) else status
+        return normalized not in (None, "UNFULFILLED")
 
 
 @dataclass(frozen=True)

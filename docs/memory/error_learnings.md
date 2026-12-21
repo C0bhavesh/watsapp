@@ -11,6 +11,26 @@
 ---
 <!-- entries below -->
 
+## [2026-12-21] Address change: a stated phone is an ownership key; the brief's "replace the shipping phone" silently widened access
+**Mistake/Issue:** The Plan 3 brief said a phone typed in a chat address change replaces the order's shipping phone. The order resolver treats `Order.best_phone()` / the shipping phone as one of the numbers that proves ownership, so a typo (or a hostile number) in chat can make a stranger match the order, and on a COD order whose only chat-matching number was the shipping phone the real customer is locked out. Found by the security review (M3), not by the plan or code review.
+**Correct:** owner decision 2026-12-21: keep the behaviour, the stated phone goes into the shipping address only, residual risk accepted and recorded in `_pipeline_status.md`. If revisited: confirm the phone separately, or never overwrite the phone that currently proves ownership.
+**Pattern:** before letting chat text write any order field, check whether the resolver reads that field as an identity key; a "harmless" contact-field edit is an access-control change.
+
+## [2026-12-21] `outbox_drain._gid_from_dedupe_key` only knew listed prefixes: a new outbox kind silently loses its stale check and side effects
+**Mistake/Issue:** While wiring the `address_prompt:` outbox key (Plan 3 Task 8), the drain could not resolve the order gid from it because `_gid_from_dedupe_key` / `_DEDUPE_PREFIXES` is a hard-coded prefix list. The brief did not mention it; the implementer found it by reading the drain.
+**Correct:** add the new prefix to the drain's prefix tuple (`_ADDRESS_PROMPT_DEDUPE_PREFIXES`) and add a wiring test (`tests/test_outbox_drain_address_wiring.py`).
+**Pattern:** any new outbox `dedupe_key` family must be added to the drain's prefix lists in the same task, with a drain-level test.
+
+## [2026-12-21] `\d` in a Python `re` pattern matches non-ASCII digits (validators, pincode/phone)
+**Mistake/Issue:** A pincode/phone regex written with `\d` accepts Devanagari/Gujarati/Arabic-Indic digits, so a customer's typed "३८०००१" would pass validation and then be sent to Shopify. The same hole exists in `core.phone.normalize_phone` (`\D`), left alone as a separate shared-util change.
+**Correct:** `core/address_rules.py` uses `[1-9][0-9]{5}` and `\+91[6-9][0-9]{9}` with `fullmatch`, never `\d`.
+**Pattern:** in validators for identifiers, write `[0-9]` (or pass `re.ASCII`) and use `fullmatch`.
+
+## [2026-12-21] Running `ruff format` over the repo reformats unrelated files
+**Mistake/Issue:** Five files were already unformatted on `main`, so a repo-wide `ruff format` creates unrelated diffs and review noise.
+**Correct:** format only the files you touched (`ruff format <paths>`), and use `ruff format --check <paths>` to verify.
+**Pattern:** never run a repo-wide formatter in a feature branch until the baseline is clean.
+
 ## [2026-12-20] Real-Postgres SQL check without a branch: PREPARE against TEMP tables in one execute_sql call
 **Mistake/Issue:** The status-ladder UPDATE and `find_transit_candidates` SQL had only run against the in-memory store. Supabase branching is Pro-plan-only, so no throwaway database was available, and running against production tables risked real rows.
 **Correct:** in ONE `execute_sql` call (temp tables are session-private), create TEMP tables shaped like the real ones, seed them, `PREPARE` the exact statement text with NO declared parameter types, `EXECUTE` the cases, and read the results back. Nothing persists and no real rows are touched. `PREPARE` without types reproduces asyncpg's server-side parameter inference (here `text,text,timestamptz,text x4`), so type-inference errors that only appear on a real driver show up too.

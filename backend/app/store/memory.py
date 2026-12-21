@@ -34,6 +34,7 @@ from app.store.base import (
     V2_RESEND_LOOKBACK_DAYS,
     ConversationSummary,
     DeletionResult,
+    DueAddressPrompt,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -45,6 +46,7 @@ from app.store.base import (
     OutboundEntry,
     OutboundRetryInfo,
     OutboundView,
+    PendingAddress,
     PendingDeliveryConfirmation,
     StoredInboundImage,
     StoredMessage,
@@ -233,6 +235,13 @@ class InMemoryIngestStore:
         # mapping that only just became 'template_sent' (e.g. a backlog flush hours after ingest)
         # is NOT reminded instantly. tests backdate it to simulate an old template-sent order.
         self._mapping_updated_at: dict[str, datetime] = {}
+        # Address-confirmation prompt state (the in-memory analogue of order_mappings'
+        # address_due_at / address_sent_at / address_skip_reason) and the pending_address_changes
+        # table (id -> (row, state); state is pending | used | superseded).
+        self._address_due: dict[str, datetime] = {}
+        self._address_finished: set[str] = set()  # sent or skipped: terminal
+        self._pending_addresses: dict[int, tuple[PendingAddress, str]] = {}
+        self._pending_next_id = 1
         self.order_actions: list[dict[str, str | None]] = []
         self.customers: dict[str, Customer] = {}
         self.orders: dict[str, Order] = {}
@@ -874,6 +883,12 @@ class InMemoryIngestStore:
             del self.mappings[gid]
             self._mapping_created_at.pop(gid, None)
             self._mapping_updated_at.pop(gid, None)
+            self._address_due.pop(gid, None)
+            self._address_finished.discard(gid)
+        for pid in [
+            p for p, (row, _) in self._pending_addresses.items() if row.phone_e164 == phone_e164
+        ]:
+            del self._pending_addresses[pid]
         removed_outbound = [key for key, o in self.outbound.items() if o.phone_e164 == phone_e164]
         for key in removed_outbound:
             meta = self._outbound_meta.pop(key, None)
@@ -969,6 +984,10 @@ class InMemoryIngestStore:
         for phone in old_language:
             self._customer_language.pop(phone, None)
             del self._customer_language_updated_at[phone]
+        for pid in [
+            p for p, (row, _) in self._pending_addresses.items() if row.expires_at < cutoff
+        ]:
+            del self._pending_addresses[pid]
         return DeletionResult(
             order_mappings=0,
             outbound_messages=0,
@@ -1238,6 +1257,63 @@ class InMemoryIngestStore:
         # Mirror Postgres' `updated_at = now()`: the transition to 'template_sent' (drain) is what
         # the reminder sweep ages off, so it must move the clock here too.
         self._mapping_updated_at[order_gid] = datetime.now(UTC)
+
+    async def set_address_due(self, order_gid: str, due_at: datetime) -> None:
+        if order_gid not in self.mappings or order_gid in self._address_finished:
+            return
+        current = self._address_due.get(order_gid)
+        self._address_due[order_gid] = due_at if current is None else min(current, due_at)
+
+    async def find_due_address_prompts(
+        self, now: datetime, limit: int = 25
+    ) -> list[DueAddressPrompt]:
+        due = sorted(
+            (when, gid)
+            for gid, when in self._address_due.items()
+            if when <= now and gid not in self._address_finished and gid in self.mappings
+        )
+        return [
+            DueAddressPrompt(gid, self.mappings[gid].phone_e164, when) for when, gid in due[:limit]
+        ]
+
+    async def finish_address_prompt(self, order_gid: str, skip_reason: str | None) -> None:
+        self._address_finished.add(order_gid)
+
+    async def create_pending_address(
+        self,
+        order_gid: str,
+        phone_e164: str,
+        address_json: str,
+        now: datetime,
+        expires_at: datetime,
+    ) -> int:
+        for pid, (row, state) in list(self._pending_addresses.items()):
+            if row.order_gid == order_gid and state == "pending":
+                self._pending_addresses[pid] = (row, "superseded")
+            if row.expires_at < now:
+                del self._pending_addresses[pid]
+        pid = self._pending_next_id
+        self._pending_next_id += 1
+        row = PendingAddress(pid, order_gid, phone_e164, address_json, expires_at)
+        self._pending_addresses[pid] = (row, "pending")
+        return pid
+
+    async def consume_pending_address(
+        self, pending_id: int, order_gid: str, phone_e164: str, now: datetime
+    ) -> PendingAddress | None:
+        entry = self._pending_addresses.get(pending_id)
+        if entry is None:
+            return None
+        row, state = entry
+        if (
+            state != "pending"
+            or row.order_gid != order_gid
+            or row.phone_e164 != phone_e164
+            or row.expires_at <= now
+        ):
+            return None
+        self._pending_addresses[pending_id] = (row, "used")
+        return row
 
     async def record_order_action(
         self,

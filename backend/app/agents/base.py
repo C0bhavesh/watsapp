@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.channels.copy import DEFAULT_LANGUAGE
+from app.core.address_flow import AddressChangeFacts
 from app.core.exchange_models import ExchangeRequest
 from app.core.intake_models import ComplaintKind
 from app.core.sanitize import strip_reasoning
@@ -159,6 +160,9 @@ class AgentReply:
     # Facts only (which order/line + requested size): the exchange agent reports them, and
     # core/conversation.py runs the deterministic offer step. The LLM never mutates.
     size_change: SizeChangeFacts | None = None
+    # Facts only (which order + the address fields the customer stated): the address agent reports
+    # them, and core/conversation.py runs the deterministic offer step. The LLM never mutates.
+    address_change: AddressChangeFacts | None = None
     # (button id, title) pairs: set by conversation.py (the size-change offer), never by an agent.
     buttons: tuple[tuple[str, str], ...] | None = None
     # Set only by the size-change OFFER step when it hands a customer to the team: the specific

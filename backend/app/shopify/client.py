@@ -29,6 +29,7 @@ from app.shopify.models import (
     Order,
     Product,
     ProductVariantInfo,
+    ShippingAddress,
     normalize_order_name,
 )
 from app.shopify.token_manager import TokenManager
@@ -68,7 +69,8 @@ ORDER_FIELDS = (
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
     "totalPriceSet { shopMoney { amount currencyCode } } "
-    "shippingAddress { phone address1 address2 city province zip country } "
+    "shippingAddress { firstName lastName company phone address1 address2 city province "
+    "provinceCode zip country countryCodeV2 } "
     "billingAddress { phone } "
     "customer { id firstName lastName email updatedAt } "
     # first: 50 is a query-time ceiling far above any realistic order size -- the display side
@@ -130,6 +132,10 @@ _EDIT_SET_QTY = (
 _EDIT_COMMIT = (
     "mutation($id: ID!, $notify: Boolean!, $note: String) { orderEditCommit(id: $id, "
     "notifyCustomer: $notify, staffNote: $note) { order { id } userErrors { message } } }"
+)
+_ORDER_UPDATE_ADDRESS = (
+    "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
+    "order { id } userErrors { message } } }"
 )
 
 
@@ -240,6 +246,25 @@ def _fulfillments_from_node(node: dict[str, Any]) -> tuple[Fulfillment, ...]:
     return tuple(result)
 
 
+def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
+    raw = node.get("shippingAddress")
+    if not isinstance(raw, dict):
+        return None
+    return ShippingAddress(
+        first_name=raw.get("firstName"),
+        last_name=raw.get("lastName"),
+        address1=raw.get("address1"),
+        address2=raw.get("address2"),
+        city=raw.get("city"),
+        province=raw.get("province"),
+        province_code=raw.get("provinceCode"),
+        zip=raw.get("zip"),
+        country_code=raw.get("countryCodeV2"),
+        phone=raw.get("phone"),
+        company=raw.get("company"),
+    )
+
+
 def _order_from_node(node: dict[str, Any]) -> Order:
     total_node = (node.get("totalPriceSet") or {}).get("shopMoney")
     return Order(
@@ -262,6 +287,7 @@ def _order_from_node(node: dict[str, Any]) -> Order:
         customer=_customer_from_node(node),
         updated_at=node.get("updatedAt"),  # selected by ORDER_FIELDS; see the note there
         created_at=node.get("createdAt"),  # selected by ORDER_FIELDS; see the note there
+        shipping_address=_shipping_address_from_node(node),
         # fulfillments are fetched separately (get_order_fulfillments) and attached by the caller,
         # so a missing read_fulfillments scope can never fail the core order query.
     )
@@ -630,6 +656,34 @@ class ShopifyClient:
         errors = (data.get("tagsAdd") or {}).get("userErrors") or []
         if errors:
             raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+
+    async def update_shipping_address(
+        self, auth: AuthorizedOrder, address: ShippingAddress
+    ) -> None:
+        """Overwrite the order's shipping address with ``address`` (the FULL merged address:
+        ``orderUpdate`` replaces the object, so every field is sent). Takes an ``AuthorizedOrder``
+        (ADR-004 mutation gate). Shopify ``userErrors`` surface as ``ShopifyGraphQLError``."""
+        data = await self._graphql(
+            _ORDER_UPDATE_ADDRESS,
+            {
+                "input": {
+                    "id": auth.order.gid,
+                    "shippingAddress": {
+                        "address1": address.address1,
+                        "address2": address.address2,
+                        "city": address.city,
+                        "provinceCode": address.province_code,
+                        "zip": address.zip,
+                        "countryCode": address.country_code,
+                        "firstName": address.first_name,
+                        "lastName": address.last_name,
+                        "phone": address.phone,
+                        "company": address.company,
+                    },
+                }
+            },
+        )
+        _raise_on_user_errors(data.get("orderUpdate") or {})
 
     async def cancel_order(
         self, auth: AuthorizedOrder, *, reason: str = "CUSTOMER", restock: bool = True

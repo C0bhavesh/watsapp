@@ -106,7 +106,15 @@ async def test_due_checks_are_reported_under_pincode_checks(
     c.shopify = FakeShopify()  # type: ignore[assignment]
     _sender(monkeypatch)
     result = await run_outbox_drain(c)
-    assert result["pincode_checks"] == {"due": 1, "ok": 1, "flagged": 0, "skipped": 0, "retry": 0}
+    assert result["pincode_checks"] == {
+        "due": 1,
+        "ok": 1,
+        "flagged": 0,
+        "skipped": 0,
+        "retry": 0,
+        "alert_failed": 0,
+        "unknown": 0,
+    }
     assert "address_prompts" not in result
     assert result["drained"] == 0
 
@@ -175,7 +183,13 @@ async def test_a_due_warning_is_queued_and_actually_sent_by_the_same_drain(
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", send)
     monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", _idle_sweep)
     result = await run_outbox_drain(c)
-    assert result["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert result["pincode_warnings"] == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert result["sent"] == 1 and result["failed"] == 0
     assert [a[3] for a in calls] == ["v2_pincode_warning"]
     row = await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}")
@@ -202,7 +216,13 @@ async def test_send_mode_suppresses_the_warning_like_every_other_row(
     monkeypatch.setattr("app.jobs.outbox_drain.send_template", send)
     monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", _idle_sweep)
     result = await run_outbox_drain(c)
-    assert result["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert result["pincode_warnings"] == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert result["suppressed"] == 1 and result["sent"] == 0
     assert sent == []
 
@@ -221,7 +241,7 @@ async def test_a_failing_warning_sweep_never_stops_the_drain(
     c = get_container()
     await _queue_reminder()
 
-    async def boom(c: object, now: object = None) -> dict[str, int]:
+    async def boom(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
         raise RuntimeError("boom")
 
     monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_warnings", boom)
@@ -234,11 +254,11 @@ async def test_the_warning_sweep_runs_after_the_flag_sweep(monkeypatch: pytest.M
     c = get_container()
     order: list[str] = []
 
-    async def flag(c: object, now: object = None) -> dict[str, int]:
+    async def flag(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
         order.append("flag")
         return {"due": 0}
 
-    async def warn(c: object, now: object = None) -> dict[str, int]:
+    async def warn(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
         order.append("warn")
         return {"due": 0}
 
@@ -248,5 +268,48 @@ async def test_the_warning_sweep_runs_after_the_flag_sweep(monkeypatch: pytest.M
     assert order == ["flag", "warn"]
 
 
-async def _idle_sweep(c: object, now: object = None) -> dict[str, int]:
+async def _idle_sweep(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
     return {"due": 0}
+
+
+# --- F4: the pincode sweeps get a wall-clock guard that leaves time for the queued sends ---
+
+
+async def test_both_pincode_sweeps_get_a_deadline_inside_the_send_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    seen: dict[str, object] = {}
+
+    async def flag(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
+        seen["flag"] = deadline
+        return {"due": 0}
+
+    async def warn(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
+        seen["warn"] = deadline
+        return {"due": 0}
+
+    monkeypatch.setattr("app.jobs.outbox_drain._now_mono", lambda: 100.0)
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", flag)
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_warnings", warn)
+    await run_outbox_drain(c, time_budget=10.0)
+    assert seen == {"flag": 105.0, "warn": 105.0}  # half the budget, from the run's start
+
+
+async def test_a_sweep_running_to_its_deadline_still_leaves_time_to_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    await _queue_reminder()
+    _sender(monkeypatch)
+    clock = {"t": 0.0}
+
+    async def slow_flag(c: object, now: object = None, deadline: object = None) -> dict[str, int]:
+        assert isinstance(deadline, float)
+        clock["t"] = deadline  # the sweep used every second it was given
+        return {"due": 0}
+
+    monkeypatch.setattr("app.jobs.outbox_drain._now_mono", lambda: clock["t"])
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", slow_flag)
+    result = await run_outbox_drain(c, time_budget=10.0)
+    assert result == {"drained": 1, "sent": 1, "suppressed": 0, "failed": 0, "undeliverable": 0}

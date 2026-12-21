@@ -15,13 +15,20 @@ from app.deps import get_container
 from app.jobs.pincode_backfill import run_pincode_backfill
 
 
+def format_counts(counts: dict[str, int]) -> str:
+    line = ", ".join(f"{key}={value}" for key, value in counts.items())
+    if counts.get("directory_empty"):
+        return f"pincode directory is empty - load it first; nothing was checked ({line})"
+    return line
+
+
 async def _run() -> None:
     # Without a database get_container() falls back to the in-memory store, which would
     # "re-check" nothing and still print counts. Fail fast, as load_pincode_directory.py does.
     if not Settings().database_url:  # type: ignore[call-arg]  # app_master_key comes from env
         raise SystemExit("DATABASE_URL is not set - refusing to run against an in-memory store")
     counts = await run_pincode_backfill(get_container())
-    print(", ".join(f"{key}={value}" for key, value in counts.items()))
+    print(format_counts(counts))
 
 
 def main() -> None:

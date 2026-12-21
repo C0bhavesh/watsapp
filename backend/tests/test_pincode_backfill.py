@@ -293,3 +293,59 @@ def test_script_refuses_to_run_without_a_database(monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(SystemExit, match="DATABASE_URL"):
         main()
+
+
+# --- F1: an empty directory flags nothing ---
+
+
+async def test_an_empty_directory_exits_early_without_tagging_or_alerting(alerts: Alerts) -> None:
+    shopify = FakeShopify({GID: _named(GID, "#1001", **BAD)})
+    c = await _seed(shopify=shopify)
+    await c.ingest.replace_pincode_directory([])
+    _age(c, GID)
+    result = await run_pincode_backfill(c, NOW, pause=0)
+    assert result == {
+        "checked": 0,
+        "ok": 0,
+        "flagged": 0,
+        "skipped": 0,
+        "errors": 0,
+        "directory_empty": 1,
+    }
+    assert shopify.added == [] and alerts.texts == [] and shopify.calls == []
+    assert GID not in c.ingest._pincode  # type: ignore[attr-defined]
+
+
+async def test_directory_emptied_mid_backfill_stops_without_giving_up(
+    alerts: Alerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shopify = FakeShopify({GID: _named(GID, "#1001", **BAD), GID2: _named(GID2, "#1002", **BAD)})
+    c = await _seed(GID, GID2, shopify=shopify)
+    _age(c, GID, GID2)
+    answers = [True]
+
+    async def loaded() -> bool:
+        return answers.pop(0) if answers else False
+
+    monkeypatch.setattr(c.ingest, "pincode_directory_loaded", loaded)
+    result = await run_pincode_backfill(c, NOW, pause=0)
+    assert result["directory_empty"] == 1 and result["checked"] == 0 and result["errors"] == 0
+    assert len(shopify.calls) == 2  # the first row (fetch + authorised fetch), then stop
+    assert GID not in c.ingest._pincode and GID2 not in c.ingest._pincode  # type: ignore[attr-defined]
+    assert shopify.added == [] and alerts.texts == []
+
+
+def test_backfill_shares_the_sweep_window() -> None:
+    from app.jobs import pincode_backfill, pincode_check
+
+    assert pincode_backfill.CHECK_WINDOW is pincode_check.CHECK_WINDOW
+    assert not hasattr(pincode_backfill, "_WINDOW")
+
+
+def test_script_says_clearly_when_the_directory_is_empty() -> None:
+    from scripts.backfill_pincode_check import format_counts
+
+    line = format_counts({"checked": 0, "errors": 0, "directory_empty": 1})
+    assert line.startswith("pincode directory is empty")
+    assert "nothing was checked" in line
+    assert format_counts({"checked": 2, "errors": 0}) == "checked=2, errors=0"

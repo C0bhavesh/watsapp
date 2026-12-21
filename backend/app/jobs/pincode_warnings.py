@@ -4,15 +4,20 @@ Only QUEUES (never sends), like the address prompt sweep: the row flows through 
 drain, so send_mode / allowlist stay enforced in one place. Exactly-once comes from the UNIQUE
 ``pincode_warning:{gid}`` dedupe key. Every row is re-checked against LIVE Shopify state first
 (Critical Rule 3): the order must still be an open, undispatched COD order whose address is still
-hard-flagged and whose pincode tag is still on it (a cleared tag means the owner resolved it).
+hard-flagged, whose pincode tag is still on it (a cleared tag means the owner resolved it) and
+that is not already under review (``pincode-review`` tag).
 
-A failure leaves the row due (counted ``retry``). Only a failure of the first ``get_order`` call
-(a Shopify outage) STOPS the tick, so an outage costs one failed call per run; a failure after a
-good fetch (ownership not confirmed, enqueue error) is specific to that row, so the sweep moves on
-and one stuck row never starves the rows behind it. A row due longer than ``_GIVE_UP_AFTER`` that
-keeps failing is abandoned (skip reason ``gave_up``), which is final and never stops the tick.
+A failure leaves the row due (counted ``retry``). A failure of the first ``get_order`` call (a
+Shopify outage) STOPS the tick and never gives any row up, so an outage costs one failed call per
+run; a failure after a good fetch (ownership not confirmed, enqueue error) is specific to that row,
+so the sweep moves on and one stuck row never starves the rows behind it. Only such a row-specific
+failure, on a row due longer than ``_GIVE_UP_AFTER``, is abandoned (skip reason ``gave_up``).
+
+An empty directory (status ``unknown``) is no evidence: nothing is queued or finished, the rows
+stay due (counted ``unknown``) until the directory is loaded.
 """
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -21,7 +26,7 @@ from typing import Final
 from app.channels.v2_templates import V2_PINCODE_WARNING, build_payload, pincode_warning_params
 from app.core.language_switch import stored_language
 from app.core.order_resolver import resolve_by_gid
-from app.core.pincode_check import PINCODE_TAGS, is_hard
+from app.core.pincode_check import PINCODE_REVIEW_TAG, PINCODE_TAGS, UNKNOWN, is_hard
 from app.core.pincode_payloads import encode_review_payload
 from app.core.pincode_sync import check_address
 from app.deps import Container
@@ -36,8 +41,13 @@ _BATCH: Final = 25
 _GIVE_UP_AFTER: Final = timedelta(hours=24)
 
 
+def _now_mono() -> float:
+    return asyncio.get_running_loop().time()
+
+
 async def _eligible(c: Container, order: Order | None) -> tuple[Order, ShippingAddress] | str:
-    """The (order, address) to warn about, or the terminal skip reason."""
+    """The (order, address) to warn about, ``UNKNOWN`` (empty directory: leave the row due), or
+    the terminal skip reason."""
     if order is None:
         return "order_missing"
     if order.is_cancelled():
@@ -49,18 +59,26 @@ async def _eligible(c: Container, order: Order | None) -> tuple[Order, ShippingA
         return "no_address"
     if not order.is_cod():
         return "not_cod"
-    if not is_hard((await check_address(c.ingest, address)).status):
+    status = (await check_address(c.ingest, address)).status
+    if status == UNKNOWN:
+        return UNKNOWN
+    if not is_hard(status):
         return "fixed"
-    if not {t.strip().lower() for t in order.tags} & set(PINCODE_TAGS):
+    tags = {t.strip().lower() for t in order.tags}
+    if not tags & set(PINCODE_TAGS):
         return "tag_removed"
+    if PINCODE_REVIEW_TAG in tags:
+        return "in_review"
     return order, address
 
 
 async def _process_row(c: Container, row: DuePincodeWarning, fetched: Order | None) -> str:
-    """Handle one due row given its live order; returns "queued" or "skipped". Raises on any
-    transient failure (the caller decides retry vs give up), leaving the row due."""
+    """Handle one due row given its live order; returns "queued", "skipped" or "unknown". Raises on
+    any row-specific failure (the caller decides retry vs give up), leaving the row due."""
     gid = row.order_gid
     target = await _eligible(c, fetched)
+    if target == UNKNOWN:
+        return "unknown"
     if isinstance(target, str):
         await c.ingest.finish_pincode_warning(gid, target)
         return "skipped"
@@ -83,33 +101,52 @@ async def _process_row(c: Container, row: DuePincodeWarning, fetched: Order | No
     return "queued"
 
 
-async def run_pincode_warnings(c: Container, now: datetime | None = None) -> dict[str, int]:
-    """Queue warnings for due rows. ``due`` counts the rows attempted."""
+async def _give_up_or_retry(c: Container, row: DuePincodeWarning, moment: datetime) -> str:
+    """The count bucket for a row-specific failure: ``skipped`` once abandoned, else ``retry``."""
+    if row.due_at is None or moment - row.due_at <= _GIVE_UP_AFTER:
+        return "retry"
+    try:
+        await c.ingest.finish_pincode_warning(row.order_gid, "gave_up")
+    except Exception as exc:
+        logger.warning("pincode warning give-up failed type=%s", type(exc).__name__)
+        return "retry"
+    return "skipped"
+
+
+async def run_pincode_warnings(
+    c: Container, now: datetime | None = None, *, deadline: float | None = None
+) -> dict[str, int]:
+    """Queue warnings for due rows. ``due`` counts the rows attempted.
+
+    ``deadline`` is an event-loop clock value (``loop.time()``): it is checked before each row and
+    once it passes the loop stops, leaving the remaining rows due for the next tick, so this sweep
+    cannot starve the queued sends of the drain that runs it.
+    """
     moment = now or datetime.now(UTC)
     rows = await c.ingest.find_due_pincode_warnings(moment, _BATCH)
-    counts = {"queued": 0, "skipped": 0, "retry": 0}
+    counts = {"queued": 0, "skipped": 0, "retry": 0, "unknown": 0}
+    if rows and not await c.ingest.pincode_directory_loaded():
+        logger.warning("pincode directory is empty; %d warnings left due", len(rows))
+        counts["unknown"] = len(rows)
+        return {"due": 0, **counts}
     attempted = 0
     for row in rows:
+        if deadline is not None and _now_mono() >= deadline:
+            break
         attempted += 1
-        outage = False
         try:
-            try:
-                fetched = await c.shopify.get_order(row.order_gid)
-            except Exception:
-                outage = True
-                raise
-            counts[await _process_row(c, row, fetched)] += 1
-            continue
-        except Exception as exc:  # one bad row must never crash the drain
+            fetched = await c.shopify.get_order(row.order_gid)
+        except Exception as exc:
+            logger.warning("pincode warning fetch failed type=%s; tick stopped", type(exc).__name__)
+            counts["retry"] += 1
+            break  # Shopify is likely down: the rest wait for the next tick, nothing is given up
+        try:
+            outcome = await _process_row(c, row, fetched)
+        except Exception as exc:  # specific to this row: never stops the rest of the sweep
             logger.warning("pincode warning row failed type=%s", type(exc).__name__)
-        if row.due_at is not None and moment - row.due_at > _GIVE_UP_AFTER:
-            try:
-                await c.ingest.finish_pincode_warning(row.order_gid, "gave_up")
-                counts["skipped"] += 1
-                continue
-            except Exception as give_up_exc:
-                logger.warning("pincode warning give-up failed type=%s", type(give_up_exc).__name__)
-        counts["retry"] += 1
-        if outage:
-            break  # Shopify is likely down: the rest wait for the next tick
+            counts[await _give_up_or_retry(c, row, moment)] += 1
+            continue
+        counts[outcome] += 1
+        if outcome == "unknown":
+            break  # the directory went empty mid-sweep: every remaining row would be the same
     return {"due": attempted, **counts}

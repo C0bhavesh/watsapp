@@ -1,5 +1,6 @@
 """The pincode warning sweep: queues v2_pincode_warning for COD orders still hard-flagged."""
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,7 @@ BAD_ADDRESS = ShippingAddress(
     "Suman", "Shah", "12 Ring Road", None, "Surat", "Gujarat", "GJ", "999999", "IN", PHONE
 )
 GOOD_ADDRESS = replace(BAD_ADDRESS, zip="395007")
-EMPTY: dict[str, int] = {"due": 0, "queued": 0, "skipped": 0, "retry": 0}
+EMPTY: dict[str, int] = {"due": 0, "queued": 0, "skipped": 0, "retry": 0, "unknown": 0}
 
 
 def _order(gid: str = GID, **overrides: object) -> Order:
@@ -82,6 +83,14 @@ async def _seed(*gids: str, phone: str | None = PHONE) -> Container:
     return c
 
 
+async def _enqueue_boom(draft: OutboundDraft) -> int | None:
+    raise RuntimeError("db down")
+
+
+def _counts(**kw: int) -> dict[str, int]:
+    return {"due": 0, "queued": 0, "skipped": 0, "retry": 0, "unknown": 0, **kw}
+
+
 def _use(c: Container, shopify: FakeShopify) -> FakeShopify:
     c.shopify = shopify  # type: ignore[assignment]
     return shopify
@@ -102,7 +111,13 @@ async def _due(c: Container, at: datetime = NOW) -> list[str]:
 async def test_hard_flagged_cod_order_is_queued_once_with_the_review_button() -> None:
     c = await _seed()
     _use(c, FakeShopify({GID: _order()}))
-    assert await run_pincode_warnings(c, NOW) == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert await run_pincode_warnings(c, NOW) == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     payload = await _payload(c)
     assert payload["template"] == "v2_pincode_warning"
     assert payload["language"] == "en"
@@ -152,7 +167,7 @@ async def test_two_overlapping_runs_enqueue_exactly_one_row(
     monkeypatch.setattr(c.ingest, "find_due_pincode_warnings", same_rows)
     first = await run_pincode_warnings(c, NOW)
     second = await run_pincode_warnings(c, NOW)
-    assert first == second == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert first == second == {"due": 1, "queued": 1, "skipped": 0, "retry": 0, "unknown": 0}
     keys = [k for k in c.ingest._outbound_meta if k.startswith("pincode_warning:")]  # type: ignore[attr-defined]
     assert keys == [f"pincode_warning:{GID}"]
 
@@ -190,7 +205,13 @@ async def test_each_skip_reason_is_recorded_and_never_retried(
 ) -> None:
     c = await _seed()
     _use(c, FakeShopify({GID: order}))
-    assert await run_pincode_warnings(c, NOW) == {"due": 1, "queued": 0, "skipped": 1, "retry": 0}
+    assert await run_pincode_warnings(c, NOW) == {
+        "due": 1,
+        "queued": 0,
+        "skipped": 1,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}") is None
     assert c.ingest._pincode[GID].warn_skip_reason == reason  # type: ignore[attr-defined]
     assert await run_pincode_warnings(c, NOW) == EMPTY
@@ -207,7 +228,7 @@ async def test_shopify_outage_on_the_fetch_stops_the_tick() -> None:
     c = await _seed(GID, GID2)
     shopify = _use(c, FakeShopify({GID: ShopifyUnavailable("down"), GID2: _order(GID2)}))
     result = await run_pincode_warnings(c, NOW)
-    assert result == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+    assert result == {"due": 1, "queued": 0, "skipped": 0, "retry": 1, "unknown": 0}
     assert shopify.calls == 1  # the second row was not even attempted
     assert await _due(c) == [GID, GID2]
     assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID2}") is None
@@ -216,7 +237,13 @@ async def test_shopify_outage_on_the_fetch_stops_the_tick() -> None:
 async def test_an_ownership_mismatch_is_retried_not_finished() -> None:
     c = await _seed(phone="+919800000001")
     _use(c, FakeShopify({GID: _order()}))
-    assert await run_pincode_warnings(c, NOW) == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+    assert await run_pincode_warnings(c, NOW) == {
+        "due": 1,
+        "queued": 0,
+        "skipped": 0,
+        "retry": 1,
+        "unknown": 0,
+    }
     assert await _due(c) == [GID]
     assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}") is None
 
@@ -253,15 +280,30 @@ async def test_a_dedupe_conflict_still_counts_as_queued() -> None:
     await c.ingest.enqueue_outbound(
         OutboundDraft(f"pincode_warning:{GID}", "pincode_warning", PHONE, "{}")
     )
-    assert await run_pincode_warnings(c, NOW) == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert await run_pincode_warnings(c, NOW) == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert await _due(c) == []
 
 
-async def test_a_poisoned_row_is_abandoned_after_the_give_up_window() -> None:
+async def test_a_poisoned_row_is_abandoned_after_the_give_up_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     c = await _seed()
-    _use(c, FakeShopify({GID: ValueError("bad row")}))
+    _use(c, FakeShopify({GID: _order()}))
+    monkeypatch.setattr(c.ingest, "enqueue_outbound", _enqueue_boom)
     late = NOW + timedelta(hours=25)
-    assert await run_pincode_warnings(c, late) == {"due": 1, "queued": 0, "skipped": 1, "retry": 0}
+    assert await run_pincode_warnings(c, late) == {
+        "due": 1,
+        "queued": 0,
+        "skipped": 1,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert c.ingest._pincode[GID].warn_skip_reason == "gave_up"  # type: ignore[attr-defined]
     assert await run_pincode_warnings(c, late) == EMPTY
 
@@ -270,14 +312,15 @@ async def test_a_failing_give_up_write_is_retried_not_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = await _seed()
-    _use(c, FakeShopify({GID: ValueError("bad row")}))
+    _use(c, FakeShopify({GID: _order()}))
 
     async def boom(gid: str, reason: str | None) -> None:
         raise RuntimeError("db down")
 
+    monkeypatch.setattr(c.ingest, "enqueue_outbound", _enqueue_boom)
     monkeypatch.setattr(c.ingest, "finish_pincode_warning", boom)
     result = await run_pincode_warnings(c, NOW + timedelta(hours=25))
-    assert result == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+    assert result == {"due": 1, "queued": 0, "skipped": 0, "retry": 1, "unknown": 0}
 
 
 async def test_a_failure_after_a_good_fetch_does_not_stop_a_later_good_row(
@@ -293,12 +336,12 @@ async def test_a_failure_after_a_good_fetch_does_not_stop_a_later_good_row(
     )
     _use(c, FakeShopify({GID: _order(), GID2: _order(GID2)}))
     result = await run_pincode_warnings(c, NOW)
-    assert result == {"due": 2, "queued": 1, "skipped": 0, "retry": 1}
+    assert result == {"due": 2, "queued": 1, "skipped": 0, "retry": 1, "unknown": 0}
     assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID2}") is not None
     assert await _due(c) == [GID]
     # The next tick retries only the stuck row, with no retry loop on the finished one.
     again = await run_pincode_warnings(c, NOW)
-    assert again == {"due": 1, "queued": 0, "skipped": 0, "retry": 1}
+    assert again == {"due": 1, "queued": 0, "skipped": 0, "retry": 1, "unknown": 0}
 
 
 async def test_state_mismatch_order_with_the_mismatch_tag_is_warned() -> None:
@@ -311,7 +354,86 @@ async def test_state_mismatch_order_with_the_mismatch_tag_is_warned() -> None:
 
 async def test_a_given_up_row_does_not_stop_the_rest_of_the_tick() -> None:
     c = await _seed(GID, GID2)
-    _use(c, FakeShopify({GID: ValueError("bad row"), GID2: _order(GID2)}))
+    # GID belongs to another phone: authorisation fails after a good fetch (row-specific).
+    await c.ingest.ingest_order_created(
+        "w9",
+        "orders/create",
+        MappingUpsert(GID, "tavas1", 1, "+919800000001", "Suman", None, "en", None, False),
+        None,
+    )
+    _use(c, FakeShopify({GID: _order(), GID2: _order(GID2)}))
     result = await run_pincode_warnings(c, NOW + timedelta(hours=25))
-    assert result == {"due": 2, "queued": 1, "skipped": 1, "retry": 0}
+    assert result == {"due": 2, "queued": 1, "skipped": 1, "retry": 0, "unknown": 0}
     assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID2}") is not None
+
+
+# --- F3: an outage never gives up ---
+
+
+async def test_an_outage_on_a_long_overdue_row_stops_the_tick_and_never_gives_up() -> None:
+    c = await _seed(GID, GID2)
+    shopify = _use(c, FakeShopify({GID: ShopifyUnavailable("down"), GID2: _order(GID2)}))
+    late = NOW + timedelta(hours=25)
+    for _ in range(2):
+        assert await run_pincode_warnings(c, late) == _counts(due=1, retry=1)
+    assert shopify.calls == 2  # one failed fetch per tick, the second row never attempted
+    assert await _due(c, late) == [GID, GID2]
+    assert c.ingest._pincode[GID].warn_skip_reason is None  # type: ignore[attr-defined]
+
+
+# --- F5: an order already in review is skipped ---
+
+
+async def test_an_order_carrying_the_review_tag_is_skipped_in_review() -> None:
+    c = await _seed()
+    _use(c, FakeShopify({GID: _order(tags=("pincode-invalid", "Pincode-Review"))}))
+    assert await run_pincode_warnings(c, NOW) == _counts(due=1, skipped=1)
+    assert c.ingest._pincode[GID].warn_skip_reason == "in_review"  # type: ignore[attr-defined]
+    assert await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}") is None
+    assert await run_pincode_warnings(c, NOW) == EMPTY
+
+
+# --- F1: an empty directory never queues a warning and never finishes the row ---
+
+
+async def test_an_empty_directory_queues_nothing_and_leaves_rows_due() -> None:
+    c = await _seed()
+    await c.ingest.replace_pincode_directory([])
+    shopify = _use(c, FakeShopify({GID: _order()}))
+    for _ in range(2):
+        assert await run_pincode_warnings(c, NOW) == _counts(unknown=1)
+    assert shopify.calls == 0
+    assert await _due(c) == [GID]
+    assert c.ingest._pincode[GID].warn_skip_reason is None  # type: ignore[attr-defined]
+
+
+async def test_directory_emptied_mid_sweep_stops_and_leaves_the_row_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = await _seed(GID, GID2)
+    shopify = _use(c, FakeShopify({GID: _order(), GID2: _order(GID2)}))
+    answers = [True]
+
+    async def loaded() -> bool:
+        return answers.pop(0) if answers else False
+
+    async def no_rows(pincode: str) -> list[PincodeRow]:
+        return []
+
+    monkeypatch.setattr(c.ingest, "pincode_directory_loaded", loaded)
+    monkeypatch.setattr(c.ingest, "pincode_rows", no_rows)
+    assert await run_pincode_warnings(c, NOW) == _counts(due=1, unknown=1)
+    assert shopify.calls == 1
+    assert await _due(c) == [GID, GID2]
+
+
+# --- F4: wall-clock guard ---
+
+
+async def test_a_spent_deadline_attempts_no_row() -> None:
+    c = await _seed()
+    shopify = _use(c, FakeShopify({GID: _order()}))
+    spent = asyncio.get_running_loop().time() - 1
+    assert await run_pincode_warnings(c, NOW, deadline=spent) == _counts()
+    assert shopify.calls == 0
+    assert await _due(c) == [GID]

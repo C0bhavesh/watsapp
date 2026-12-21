@@ -46,7 +46,15 @@ OWNER = "+919999900000"
 GID = "gid://shopify/Order/1"
 NAME = "tavas1"
 NOTHING_DUE = {"drained": 0, "sent": 0, "suppressed": 0, "failed": 0, "undeliverable": 0}
-FLAGGED_ONE = {"due": 1, "ok": 0, "flagged": 1, "skipped": 0, "retry": 0}
+FLAGGED_ONE = {
+    "due": 1,
+    "ok": 0,
+    "flagged": 1,
+    "skipped": 0,
+    "retry": 0,
+    "alert_failed": 0,
+    "unknown": 0,
+}
 
 # The harness directory knows 395007 as Surat / Gujarat.
 ADDRESS = ShippingAddress(
@@ -179,11 +187,15 @@ async def world(h: Harness, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wo
     moment = {"now": t0}
     real_sweep, real_warnings = outbox_drain.run_pincode_sweep, outbox_drain.run_pincode_warnings
 
-    async def sweep(c: object, now: datetime | None = None) -> dict[str, int]:
-        return await real_sweep(c, moment["now"])  # type: ignore[arg-type]
+    async def sweep(
+        c: object, now: datetime | None = None, *, deadline: float | None = None
+    ) -> dict[str, int]:
+        return await real_sweep(c, moment["now"], deadline=deadline)  # type: ignore[arg-type]
 
-    async def warnings(c: object, now: datetime | None = None) -> dict[str, int]:
-        return await real_warnings(c, moment["now"])  # type: ignore[arg-type]
+    async def warnings(
+        c: object, now: datetime | None = None, *, deadline: float | None = None
+    ) -> dict[str, int]:
+        return await real_warnings(c, moment["now"], deadline=deadline)  # type: ignore[arg-type]
 
     monkeypatch.setattr(outbox_drain, "run_pincode_sweep", sweep)
     monkeypatch.setattr(outbox_drain, "run_pincode_warnings", warnings)
@@ -213,7 +225,13 @@ async def test_cod_wrong_state_flag_then_one_warning_at_two_hours_ten(world: Wor
     assert world.sender.calls == []
 
     due = await world.drain(PLUS_2H15)
-    assert due["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert due["pincode_warnings"] == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert due["sent"] == 1 and due["failed"] == 0
     assert len(world.sender.calls) == 1
     call = world.sender.calls[0]
@@ -431,7 +449,13 @@ async def test_order_closed_before_due_skips_the_warning_with_the_reason(
     world.shopify.order = replace(world.shopify.order, **changes)  # type: ignore[arg-type]
 
     due = await world.drain(PLUS_2H15)
-    assert due["pincode_warnings"] == {"due": 1, "queued": 0, "skipped": 1, "retry": 0}
+    assert due["pincode_warnings"] == {
+        "due": 1,
+        "queued": 0,
+        "skipped": 1,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert due["sent"] == 0 and world.sender.calls == []
     assert world.pincode_state().warn_skip_reason == reason
     assert await world.h.c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}") is None
@@ -499,7 +523,13 @@ async def test_suppressed_send_mode_suppresses_the_warning_row_and_the_tap(
     await world.set_controls(mode, allowlist)
 
     due = await world.drain(PLUS_2H15)
-    assert due["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert due["pincode_warnings"] == {
+        "due": 1,
+        "queued": 1,
+        "skipped": 0,
+        "retry": 0,
+        "unknown": 0,
+    }
     assert due["suppressed"] == 1 and due["sent"] == 0
     assert world.sender.calls == []
     views = {v.dedupe_key: v for v in await world.h.c.ingest.recent_outbound(20)}
@@ -540,7 +570,15 @@ async def test_drain_with_nothing_due_keeps_the_pre_change_result_shape(world: W
 
     await world.seed(_order())  # a clean address: checked ok, nothing flagged
     checked = await world.drain(0)
-    assert checked["pincode_checks"] == {"due": 1, "ok": 1, "flagged": 0, "skipped": 0, "retry": 0}
+    assert checked["pincode_checks"] == {
+        "due": 1,
+        "ok": 1,
+        "flagged": 0,
+        "skipped": 0,
+        "retry": 0,
+        "alert_failed": 0,
+        "unknown": 0,
+    }
     assert "pincode_warnings" not in checked
     assert world.shopify.added == [] and world.h.ops_alerts == []
 

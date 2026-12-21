@@ -1,6 +1,8 @@
 """The drain runs the pincode sweep, reports it only when something was due, and survives it."""
 
 import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -132,3 +134,116 @@ async def test_a_failing_pincode_sweep_never_stops_the_drain(
     _sender(monkeypatch)
     result = await run_outbox_drain(c)
     assert result == {"drained": 1, "sent": 1, "suppressed": 0, "failed": 0, "undeliverable": 0}
+
+
+BAD_ORDER = replace(
+    ORDER,
+    tags=("pincode-invalid",),
+    payment_gateway_names=("Cash on Delivery (COD)",),
+    shipping_address=replace(ADDRESS, zip="999999"),
+)
+
+
+class WarningShopify(FakeShopify):
+    async def get_order(self, gid: str) -> Order | None:
+        return BAD_ORDER
+
+
+async def _flag_hard() -> None:
+    c = get_container()
+    await _ingest_unchecked()
+    await c.ingest.record_pincode_check(
+        GID, "invalid", datetime.now(UTC) - timedelta(hours=3), datetime.now(UTC) - timedelta(1)
+    )
+
+
+async def test_a_due_warning_is_queued_and_actually_sent_by_the_same_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    await _flag_hard()
+    c.shopify = WarningShopify()  # type: ignore[assignment]
+    calls: list[tuple[object, ...]] = []
+
+    async def send(*args: object, **kwargs: object) -> SendResult:
+        calls.append(args)
+        return SendResult(ok=True, status_code=200, wamid="wamid.w", error=None)
+
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", send)
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", _idle_sweep)
+    result = await run_outbox_drain(c)
+    assert result["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert result["sent"] == 1 and result["failed"] == 0
+    assert [a[3] for a in calls] == ["v2_pincode_warning"]
+    row = await c.ingest.find_outbound_by_dedupe_key(f"pincode_warning:{GID}")
+    assert row is not None and row.kind == "pincode_warning"
+
+
+@pytest.mark.parametrize("mode", ["shadow", "allowlist"])
+async def test_send_mode_suppresses_the_warning_like_every_other_row(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    c = get_container()
+    await save_controls(
+        c.config,
+        AdminControls(send_mode=mode, allowlist_phones=["+910000000000"]),  # type: ignore[arg-type]
+    )
+    await _flag_hard()
+    c.shopify = WarningShopify()  # type: ignore[assignment]
+    sent: list[object] = []
+
+    async def send(*args: object, **kwargs: object) -> SendResult:
+        sent.append(args)
+        return SendResult(ok=True, status_code=200, wamid="wamid.w", error=None)
+
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", send)
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", _idle_sweep)
+    result = await run_outbox_drain(c)
+    assert result["pincode_warnings"] == {"due": 1, "queued": 1, "skipped": 0, "retry": 0}
+    assert result["suppressed"] == 1 and result["sent"] == 0
+    assert sent == []
+
+
+async def test_warning_key_is_absent_when_nothing_was_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    c = get_container()
+    await _queue_reminder()
+    _sender(monkeypatch)
+    result = await run_outbox_drain(c)
+    assert "pincode_warnings" not in result
+
+
+async def test_a_failing_warning_sweep_never_stops_the_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = get_container()
+    await _queue_reminder()
+
+    async def boom(c: object, now: object = None) -> dict[str, int]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_warnings", boom)
+    _sender(monkeypatch)
+    result = await run_outbox_drain(c)
+    assert result == {"drained": 1, "sent": 1, "suppressed": 0, "failed": 0, "undeliverable": 0}
+
+
+async def test_the_warning_sweep_runs_after_the_flag_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    c = get_container()
+    order: list[str] = []
+
+    async def flag(c: object, now: object = None) -> dict[str, int]:
+        order.append("flag")
+        return {"due": 0}
+
+    async def warn(c: object, now: object = None) -> dict[str, int]:
+        order.append("warn")
+        return {"due": 0}
+
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_sweep", flag)
+    monkeypatch.setattr("app.jobs.outbox_drain.run_pincode_warnings", warn)
+    await run_outbox_drain(c)
+    assert order == ["flag", "warn"]
+
+
+async def _idle_sweep(c: object, now: object = None) -> dict[str, int]:
+    return {"due": 0}

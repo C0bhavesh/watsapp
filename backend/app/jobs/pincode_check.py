@@ -12,8 +12,8 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
-from app.admin.controls import load_controls
-from app.channels.whatsapp_config import load_whatsapp_config
+from app.admin.controls import AdminControls, load_controls
+from app.channels.whatsapp_config import WhatsAppConfig, load_whatsapp_config
 from app.core.order_resolver import resolve_by_gid
 from app.core.pincode_alerts import alert_owner_text, pincode_alert_text
 from app.core.pincode_sync import apply_pincode_tags, check_address
@@ -33,49 +33,64 @@ async def _skip(c: Container, gid: str, now: datetime) -> str:
     return SKIPPED
 
 
-async def _alert_owner(c: Container, text: str) -> str:
-    cfg = await load_whatsapp_config(c.config)
+async def _alert_owner(
+    c: Container, cfg: WhatsAppConfig | None, controls: AdminControls, text: str
+) -> str:
     if cfg is None:
         return "suppressed"
-    controls = await load_controls(c.config)
     return await alert_owner_text(c, cfg, controls, text)
 
 
 async def check_order(c: Container, gid: str, now: datetime, *, warn: bool, alert: bool) -> str:
     """Check one order; returns the PincodeStatus or SKIPPED. Raises on a transient failure."""
     order = await c.shopify.get_order(gid)  # a ShopifyError must propagate so the row retries
-    if (
-        order is None
-        or order.is_cancelled()
-        or order.is_dispatched()
-        or order.shipping_address is None
-    ):
+    if order is None or order.is_cancelled() or order.is_dispatched():
+        return await _skip(c, gid, now)
+    address = order.shipping_address
+    if address is None:
         return await _skip(c, gid, now)
     phone = await c.ingest.get_mapping_phone(gid)
     if not phone:
         return await _skip(c, gid, now)
     auth = await resolve_by_gid(c.shopify, phone, gid)
     if auth is None:
-        return await _skip(c, gid, now)
+        # The order was just fetched, so None is a swallowed Shopify error or an ownership
+        # mismatch: retry (and give up after the window) rather than record a final skip.
+        raise RuntimeError("order could not be authorised")
 
-    address = order.shipping_address
     result = await check_address(c.ingest, address)
     await apply_pincode_tags(c.shopify, auth, result)
-    if result.status != "ok" and await c.ingest.claim_pincode_alert(gid, now) and alert:
-        text = pincode_alert_text(order.name, result, address.zip or "")
-        if await _alert_owner(c, text) == "failed":
-            await c.ingest.release_pincode_alert(gid)
-            raise RuntimeError("owner alert failed")
+    if result.status != "ok":
+        cfg = await load_whatsapp_config(c.config) if alert else None
+        controls = await load_controls(c.config)
+        if await c.ingest.claim_pincode_alert(gid, now) and alert:
+            text = pincode_alert_text(order.name, result, address.zip or "")
+            try:
+                outcome = await _alert_owner(c, cfg, controls, text)
+            except Exception:  # never leave the claim held on any send error: release, re-raise
+                await c.ingest.release_pincode_alert(gid)
+                raise
+            if outcome == "failed":
+                await c.ingest.release_pincode_alert(gid)
+                raise RuntimeError("owner alert failed")
     due = now + PINCODE_WARNING_DELAY if warn and order.is_cod() else None
     await c.ingest.record_pincode_check(gid, result.status, now, due)
     return result.status
 
 
 async def run_pincode_sweep(c: Container, now: datetime | None = None) -> dict[str, int]:
+    """Check up to a batch of unchecked orders. ``due`` counts the rows attempted.
+
+    After the first row that ends in a transient failure (counted ``retry``) the sweep stops: the
+    remaining rows are neither attempted nor counted, so an outage costs one failed call per tick
+    instead of a full batch. A give-up (recorded ``gave_up``) is final and does not stop the sweep.
+    """
     moment = now or datetime.now(UTC)
     rows = await c.ingest.find_unchecked_pincode(moment - _WINDOW, None, _BATCH)
     counts = {"ok": 0, "flagged": 0, "skipped": 0, "retry": 0}
+    attempted = 0
     for row in rows:
+        attempted += 1
         try:
             status = await check_order(c, row.order_gid, moment, warn=True, alert=True)
             counts["skipped" if status == SKIPPED else "ok" if status == "ok" else "flagged"] += 1
@@ -89,4 +104,5 @@ async def run_pincode_sweep(c: Container, now: datetime | None = None) -> dict[s
                 except Exception as give_up_exc:
                     logger.warning("pincode give-up failed type=%s", type(give_up_exc).__name__)
             counts["retry"] += 1
-    return {"due": len(rows), **counts}
+            break  # a transient failure (likely an outage): the rest wait for the next tick
+    return {"due": attempted, **counts}

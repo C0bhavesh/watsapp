@@ -1,7 +1,6 @@
 """The drain runs the pincode sweep, reports it only when something was due, and survives it."""
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 
@@ -107,7 +106,7 @@ async def test_due_checks_are_reported_under_pincode_checks(
     result = await run_outbox_drain(c)
     assert result["pincode_checks"] == {"due": 1, "ok": 1, "flagged": 0, "skipped": 0, "retry": 0}
     assert "address_prompts" not in result
-    assert datetime.now(UTC)  # drain ran to completion
+    assert result["drained"] == 0
 
 
 async def test_nothing_due_leaves_the_result_shape_untouched(

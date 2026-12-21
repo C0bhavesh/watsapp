@@ -9,7 +9,7 @@ import pytest
 from app.admin.controls import AdminControls, save_controls
 from app.core.pincode_check import PincodeRow
 from app.deps import Container, get_container, reset_container
-from app.jobs.pincode_check import PINCODE_WARNING_DELAY, run_pincode_sweep
+from app.jobs.pincode_check import PINCODE_WARNING_DELAY, check_order, run_pincode_sweep
 from app.shopify.errors import ShopifyUnavailable
 from app.shopify.models import AuthorizedOrder, Order, ShippingAddress
 from app.store.base import MappingUpsert
@@ -210,15 +210,76 @@ async def test_shopify_outage_retries_then_gives_up_after_six_hours(alerts: Aler
     assert _state(c).status == "gave_up"
 
 
-async def test_a_poisoned_row_does_not_stop_a_later_good_row(alerts: Alerts) -> None:
+async def test_a_transient_failure_stops_the_rest_of_the_tick(alerts: Alerts) -> None:
     shopify = FakeShopify({GID: ValueError("bad"), GID2: _order(GID2)})
     c = await _seed(GID, GID2, shopify=shopify)
-    # newest first: make the poisoned row the newer one so it is processed before the good one
     c.ingest._mapping_created_at[GID] = NOW  # type: ignore[attr-defined]
     c.ingest._mapping_created_at[GID2] = NOW - timedelta(minutes=5)  # type: ignore[attr-defined]
     result = await run_pincode_sweep(c, NOW)
-    assert result == {"due": 2, "ok": 1, "flagged": 0, "skipped": 0, "retry": 1}
-    assert _state(c, GID2).status == "ok"
+    assert result == {"due": 1, "ok": 0, "flagged": 0, "skipped": 0, "retry": 1}
+    assert GID2 not in c.ingest._pincode  # type: ignore[attr-defined]
+
+
+async def test_a_give_up_does_not_stop_a_later_good_row(alerts: Alerts) -> None:
+    shopify = FakeShopify({GID: ValueError("bad"), GID2: _order(GID2)})
+    c = await _seed(GID, GID2, shopify=shopify)
+    c.ingest._mapping_created_at[GID] = NOW - timedelta(hours=7)  # type: ignore[attr-defined]
+    c.ingest._mapping_created_at[GID2] = NOW - timedelta(hours=8)  # type: ignore[attr-defined]
+    result = await run_pincode_sweep(c, NOW)
+    assert result == {"due": 2, "ok": 1, "flagged": 0, "skipped": 1, "retry": 0}
+    assert _state(c).status == "gave_up" and _state(c, GID2).status == "ok"
+
+
+async def test_no_shipping_address_is_skipped(alerts: Alerts) -> None:
+    c = await _seed(shopify=FakeShopify({GID: _order(shipping_address=None)}))
+    assert (await run_pincode_sweep(c, NOW))["skipped"] == 1
+    assert _state(c).status == "skipped"
+
+
+async def test_no_mapping_phone_is_skipped(alerts: Alerts) -> None:
+    c = await _seed(shopify=FakeShopify({GID: _order()}))
+    c.ingest.mappings[GID] = replace(c.ingest.mappings[GID], phone_e164=None)  # type: ignore[attr-defined]
+    assert (await run_pincode_sweep(c, NOW))["skipped"] == 1
+    assert _state(c).status == "skipped"
+
+
+async def test_unauthorised_order_retries_and_is_not_recorded(alerts: Alerts) -> None:
+    other = _order(phone="+911111111111", shipping_phone=None)
+    c = await _seed(shopify=FakeShopify({GID: other}))
+    assert (await run_pincode_sweep(c, NOW))["retry"] == 1
+    assert GID not in c.ingest._pincode  # type: ignore[attr-defined]
+    c.ingest._mapping_created_at[GID] = NOW - timedelta(hours=7)  # type: ignore[attr-defined]
+    assert (await run_pincode_sweep(c, NOW))["skipped"] == 1
+    assert _state(c).status == "gave_up"
+
+
+async def test_backfill_claims_the_alert_but_does_not_send(alerts: Alerts) -> None:
+    shopify = FakeShopify({GID: _order(shipping_address=_address(zip="123"))})
+    c = await _seed(shopify=shopify)
+    assert await check_order(c, GID, NOW, warn=True, alert=False) == "invalid"
+    assert alerts.texts == []
+    assert _state(c).alerted_at == NOW
+
+
+async def test_warn_false_never_schedules_a_warning(alerts: Alerts) -> None:
+    shopify = FakeShopify({GID: _order(shipping_address=_address(zip="123"))})
+    c = await _seed(shopify=shopify)
+    await check_order(c, GID, NOW, warn=False, alert=True)
+    assert _state(c).warn_due_at is None
+
+
+async def test_an_erroring_alert_send_releases_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def boom(*args: object) -> str:
+        raise OSError("net")
+
+    monkeypatch.setattr("app.jobs.pincode_check.alert_owner_text", boom)
+    shopify = FakeShopify({GID: _order(shipping_address=_address(zip="123"))})
+    c = await _seed(shopify=shopify)
+    assert (await run_pincode_sweep(c, NOW))["retry"] == 1
+    assert _state(c).alerted_at is None
+    assert _state(c).checked_at is None
 
 
 async def test_failed_owner_alert_is_retried_and_alerts_once_overall(
@@ -242,6 +303,7 @@ async def test_unset_owner_number_suppresses_without_a_retry_loop() -> None:
     result = await run_pincode_sweep(c, NOW)
     assert result["flagged"] == 1 and result["retry"] == 0
     assert _state(c).status == "invalid"
+    assert (await run_pincode_sweep(c, NOW))["due"] == 0
 
 
 async def test_send_mode_suppress_is_final_not_retried() -> None:
@@ -250,6 +312,7 @@ async def test_send_mode_suppress_is_final_not_retried() -> None:
     await save_controls(c.config, AdminControls(send_mode="allowlist", owner_alert_number=OWNER))
     result = await run_pincode_sweep(c, NOW)
     assert result["flagged"] == 1 and result["retry"] == 0
+    assert (await run_pincode_sweep(c, NOW))["due"] == 0
 
 
 async def test_orders_older_than_48_hours_are_not_picked(alerts: Alerts) -> None:

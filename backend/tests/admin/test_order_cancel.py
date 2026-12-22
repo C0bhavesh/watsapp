@@ -9,7 +9,11 @@ import asyncio
 
 from fastapi.testclient import TestClient
 
-from app.core.cancel_source import CANCEL_NOTE_MARKER, extract_cancel_note
+from app.core.cancel_source import (
+    ADMIN_CANCEL_REASON_ACTION,
+    CANCEL_NOTE_MARKER,
+    read_admin_cancel_reason,
+)
 from app.deps import get_container
 from app.shopify.errors import ShopifyThrottled, ShopifyUnavailable, ShopifyUserError
 from app.shopify.models import CancelRequested, Money, Order
@@ -65,11 +69,15 @@ class FakeShopify:
         self.get_order_error = get_order_error
         self.cancel_call: dict | None = None
         self.note_written: str | None = None
+        self.tags_added: list[str] = []
 
     async def get_order(self, gid: str) -> Order | None:
         if self.get_order_error is not None:
             raise self.get_order_error
         return self._order if self._order is not None and self._order.gid == gid else None
+
+    async def add_tags(self, auth, tags) -> None:
+        self.tags_added.extend(tags)
 
     async def find_order_by_name(self, raw_name: str) -> Order | None:
         from app.shopify.models import normalize_order_name
@@ -153,11 +161,18 @@ def test_cancel_cod_stores_reason_and_no_refund(client: TestClient) -> None:
     assert body["refund_applied"] is False  # COD: refund forced off
     assert body["reason_stored"] is True
     assert fake.cancel_call == {"reason": "INVENTORY", "restock": True, "refund": False}
-    # note preserves the existing staff note AND adds the marked customer-facing reason line
+    # note preserves the existing staff note AND adds the marked customer-facing reason line (the
+    # human-readable COPY for Shopify admin)
     assert fake.note_written is not None
     assert "VIP customer" in fake.note_written
     assert CANCEL_NOTE_MARKER in fake.note_written
-    assert extract_cancel_note(fake.note_written) == "Sorry, that item just went out of stock."
+    # the AUTHORITATIVE provenance the bot reads back lives in our own order_actions store
+    entries = asyncio.run(
+        get_container().ingest.find_order_actions_by_order_gid(
+            ORDER_GID, ADMIN_CANCEL_REASON_ACTION
+        )
+    )
+    assert read_admin_cancel_reason(entries) == "Sorry, that item just went out of stock."
 
 
 def test_cancel_prepaid_applies_refund_when_requested(client: TestClient) -> None:
@@ -242,7 +257,9 @@ def test_throttle_is_503(client: TestClient) -> None:
 # ------------------------------------------------ reason-note write failure is reported, not fatal
 
 
-def test_note_write_failure_still_cancels_and_reports(client: TestClient) -> None:
+def test_note_copy_write_failure_still_cancels_and_stores_provenance(client: TestClient) -> None:
+    # The Shopify NOTE is only a human-readable copy; its failure must NOT clear reason_stored,
+    # because the bot reads the authoritative reason from order_actions (which still wrote).
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order(), note_error=ShopifyUnavailable("note write failed"))
@@ -250,6 +267,44 @@ def test_note_write_failure_still_cancels_and_reports(client: TestClient) -> Non
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["ok"] is True
-    assert body["reason_stored"] is False
-    assert "general reason" in body["note"].lower()
+    assert body["reason_stored"] is True
     assert fake.cancel_call is not None  # the cancel DID commit
+    entries = asyncio.run(
+        get_container().ingest.find_order_actions_by_order_gid(
+            ORDER_GID, ADMIN_CANCEL_REASON_ACTION
+        )
+    )
+    assert read_admin_cancel_reason(entries) is not None
+
+
+# --------------------------------------------------------------- double-click / second-tab guard
+
+
+def test_second_cancel_while_pending_is_409(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    # First cancel tags the order cancel_requested; the provisional tag is now on the live order.
+    fake = _install(_order())
+    assert _post(client, tid).status_code == 200
+    assert fake.tags_added  # the provisional cancel_requested tag was written
+    # Simulate the live re-fetch now showing that provisional tag (a racing second click/tab).
+    pending = _order()
+    pending = Order(
+        gid=pending.gid,
+        name=pending.name,
+        email=pending.email,
+        phone=pending.phone,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status=pending.financial_status,
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=tuple(fake.tags_added),
+        payment_gateway_names=pending.payment_gateway_names,
+        total=pending.total,
+        customer_locale="en",
+    )
+    fake2 = _install(pending)
+    r = _post(client, tid)
+    assert r.status_code == 409, r.text
+    assert fake2.cancel_call is None  # no second orderCancel fired

@@ -211,6 +211,62 @@ def test_update_existing_fulfillment_tracking(client: TestClient) -> None:
     assert fake.created is None
 
 
+def _cancelled_fulfillment(gid: str = "gid://shopify/Fulfillment/9") -> Fulfillment:
+    return Fulfillment(gid=gid, status="CANCELLED", tracking_company=None, tracking_number=None,
+                       tracking_url=None)
+
+
+def test_cancelled_fulfillment_is_ignored_and_creates(client: TestClient) -> None:
+    # A CANCELLED fulfillment must not be treated as an existing one to update (fix H): with only a
+    # cancelled fulfillment present, dispatch CREATES a fresh one.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        _order(fulfillments=(_cancelled_fulfillment(),)),
+        fulfillment_orders=[FulfillmentOrderInfo("gid://shopify/FulfillmentOrder/11", "OPEN")],
+    )
+    r = _post(client, tid)
+    assert r.status_code == 200, r.text
+    assert r.json()["action"] == "created"
+    assert fake.created is not None
+    assert fake.updated is None
+
+
+def test_multiple_active_fulfillments_refused_409(client: TestClient) -> None:
+    # More than one non-cancelled fulfillment -> refuse, don't edit an arbitrary one (fix H).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        _order(
+            fulfillment_status="FULFILLED",
+            fulfillments=(
+                _fulfillment("gid://shopify/Fulfillment/5"),
+                _fulfillment("gid://shopify/Fulfillment/6"),
+            ),
+        )
+    )
+    r = _post(client, tid)
+    assert r.status_code == 409, r.text
+    assert "more than one" in r.json()["detail"].lower()
+    assert fake.updated is None and fake.created is None
+
+
+def test_one_active_plus_one_cancelled_updates_the_active(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        _order(
+            fulfillment_status="FULFILLED",
+            fulfillments=(_fulfillment("gid://shopify/Fulfillment/5"), _cancelled_fulfillment()),
+        )
+    )
+    r = _post(client, tid, courier="BlueDart", tracking_number="BD99")
+    assert r.status_code == 200, r.text
+    assert r.json()["action"] == "updated"
+    assert fake.updated is not None
+    assert fake.updated["fulfillment_id"] == "gid://shopify/Fulfillment/5"
+
+
 # --------------------------------------------------------------------------- refusals / errors
 
 

@@ -228,8 +228,10 @@ _ITEMS_EDIT_ADD_DISCOUNT = (
     f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
 )
 _ITEMS_EDIT_ADD_CUSTOM = (
-    "mutation($id: ID!, $title: String!, $quantity: Int!, $price: MoneyInput!) { "
-    "orderEditAddCustomItem(id: $id, title: $title, quantity: $quantity, price: $price) "
+    "mutation($id: ID!, $title: String!, $quantity: Int!, $price: MoneyInput!, "
+    "$taxable: Boolean!, $requiresShipping: Boolean!) { "
+    "orderEditAddCustomItem(id: $id, title: $title, quantity: $quantity, price: $price, "
+    "taxable: $taxable, requiresShipping: $requiresShipping) "
     f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
 )
 
@@ -805,6 +807,20 @@ class ShopifyClient:
             raise ShopifyGraphQLError(["variants truncated"])
         return [_variant_from_node(n) for n in variants.get("nodes") or []]
 
+    async def get_product_status(self, product_gid: str) -> str | None:
+        """The product's publication ``status`` (ACTIVE / DRAFT / ARCHIVED), or None when the
+        product is missing. Used by the admin items-edit "Add product" path to refuse adding a
+        draft/archived product even if a stale/forged request references it (the search picker
+        already filters to active, but the commit must re-check)."""
+        data = await self._graphql(
+            "query($id: ID!) { product(id: $id) { status } }", {"id": product_gid}
+        )
+        product = data.get("product")
+        if not product:
+            return None
+        status = product.get("status")
+        return str(status) if status is not None else None
+
     async def add_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(
             "mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) "
@@ -1097,6 +1113,10 @@ class ShopifyClient:
             )
 
         if target_total is not None and current_total is not None:
+            # The target must be stated in the SAME currency as the calculated order -- a mismatch
+            # would silently compare/raise across currencies. Abort before any adjustment.
+            if target_total.currency != current_total.currency:
+                raise SizeEditError("currency_mismatch")
             delta = (Decimal(target_total.amount) - Decimal(current_total.amount)).quantize(
                 Decimal("0.01")
             )
@@ -1104,6 +1124,14 @@ class ShopifyClient:
                 host = _discount_host(resulting, unit_price)
                 if host is None:
                     raise SizeEditError("no_discount_target")
+                # A fixed-amount line-item discount cannot exceed the host line's own subtotal;
+                # Shopify would reject or clamp it, silently missing the target. Pre-check and abort
+                # with a clear, user-correctable reason (router -> 422) before any mutation.
+                host_subtotal = (
+                    unit_price.get(host, Decimal(0)) * resulting.get(host, 0)
+                ).quantize(Decimal("0.01"))
+                if -delta > host_subtotal:
+                    raise SizeEditError("discount_exceeds_line")
                 current_total = await self._items_add_discount(
                     calc_id, host, -delta, target_total.currency, current_total
                 )
@@ -1111,6 +1139,15 @@ class ShopifyClient:
                 current_total = await self._items_add_custom(
                     calc_id, delta, target_total.currency, current_total
                 )
+            # Verify the staged total now EQUALS the target BEFORE committing. Tax/shipping
+            # recomputed on top of a discount or custom line can shift the total off target; if so,
+            # abort with nothing committed (the uncommitted session is abandoned) rather than
+            # silently committing a total the admin did not ask for.
+            if current_total is not None and (
+                current_total.currency != target_total.currency
+                or Decimal(current_total.amount) != Decimal(target_total.amount)
+            ):
+                raise SizeEditError("total_mismatch")
 
         commit = await self._graphql(
             _EDIT_COMMIT, {"id": calc_id, "notify": False, "note": note}
@@ -1179,6 +1216,11 @@ class ShopifyClient:
                 "title": _PRICE_ADJUSTMENT_TITLE,
                 "quantity": 1,
                 "price": {"amount": _fmt_amount(amount), "currencyCode": currency},
+                # A "Price adjustment" line is a pure total-delta, not a real good: no tax, no
+                # shipping. Pinning both false keeps the staged total EXACTLY the delta so the
+                # pre-commit total check holds (fix B).
+                "taxable": False,
+                "requiresShipping": False,
             },
         )
         node = data.get("orderEditAddCustomItem") or {}

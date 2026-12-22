@@ -61,7 +61,12 @@ class _Session:
         begin_total: str = "1000.00",
         fail_on: str | None = None,
         fail_user_errors: list[str] | None = None,
+        adjusted_total: str | None = None,
     ) -> None:
+        # The total the discount/custom step reports back. Defaulting it to the target (per test)
+        # models the realistic case where the adjustment lands the total exactly on the target; a
+        # test can override it to simulate tax/shipping pushing the staged total off the target.
+        self.adjusted_total = adjusted_total
         self.begin_lines = (
             begin_lines
             if begin_lines is not None
@@ -141,7 +146,7 @@ class _Session:
                 json={
                     "data": {
                         "orderEditAddLineItemDiscount": {
-                            **self._total("800.00"),
+                            "calculatedOrder": self._total(self.adjusted_total or "800.00"),
                             "userErrors": ue,
                         }
                     }
@@ -152,7 +157,10 @@ class _Session:
                 200,
                 json={
                     "data": {
-                        "orderEditAddCustomItem": {**self._total("1100.00"), "userErrors": ue}
+                        "orderEditAddCustomItem": {
+                            "calculatedOrder": self._total(self.adjusted_total or "1100.00"),
+                            "userErrors": ue,
+                        }
                     }
                 },
             )
@@ -241,10 +249,10 @@ async def test_add_product_adds_variant(settings, master_key) -> None:
 
 
 async def test_lower_total_applies_line_item_discount(settings, master_key) -> None:
-    session = _Session()
+    # begin total 1000; target 700 -> discount 300 on the (only, active) line, landing total on 700.
+    session = _Session(adjusted_total="700.00")
     client, config = make_client(settings, master_key, grant_or(session.handler))
     await seed(config)
-    # begin total 1000; target 700 -> discount 300 on the (only, active) line.
     await client.edit_order_items(
         _auth(),
         line_edits=[],
@@ -260,10 +268,10 @@ async def test_lower_total_applies_line_item_discount(settings, master_key) -> N
 
 
 async def test_raise_total_adds_custom_item(settings, master_key) -> None:
-    session = _Session()
+    # begin total 1000; target 1250 -> custom "Price adjustment" line of 250, landing total on 1250.
+    session = _Session(adjusted_total="1250.00")
     client, config = make_client(settings, master_key, grant_or(session.handler))
     await seed(config)
-    # begin total 1000; target 1250 -> custom "Price adjustment" line of 250.
     await client.edit_order_items(
         _auth(),
         line_edits=[],
@@ -274,7 +282,76 @@ async def test_raise_total_adds_custom_item(settings, master_key) -> None:
     _, item = next(c for c in session.calls if c[0] == "orderEditAddCustomItem")
     assert item["price"]["amount"] == "250.00"
     assert item["quantity"] == 1
+    # a pure total-delta line carries no tax and no shipping (fix B)
+    assert item["taxable"] is False
+    assert item["requiresShipping"] is False
     assert session.committed is True
+
+
+async def test_staged_total_off_target_aborts_before_commit(settings, master_key) -> None:
+    """Tax/shipping pushes the staged total off the target after the custom line -> abort, nothing
+    committed (fix B). target 1250 but the session reports 1300 after the adjustment."""
+    session = _Session(adjusted_total="1300.00")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="1250.00", currency="INR"),
+        )
+    assert e.value.reason == "total_mismatch"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_discount_exceeding_host_line_aborts_before_commit(settings, master_key) -> None:
+    """A lowering target below what a single line can discount is refused before any mutation: the
+    only line's subtotal is 1000, so a target of 50 would need a 950 discount on it -- allowed; but
+    with the line removed there is no host. Here the host subtotal (1000) < needed 1500 discount
+    for target -500 is impossible anyway; model it as target 1000-(-> delta needs > subtotal)."""
+    # begin total 1000 on a single line with unit price 1000 qty 1 -> host subtotal 1000.
+    # target 1 -> discount 999 <= 1000, allowed. target below 0 is rejected upstream, so model the
+    # exceed case with a cheaper host: unit price 100, qty 1 -> subtotal 100; target 1 -> 999 > 100.
+    session = _Session(
+        begin_lines=[
+            {
+                "id": CALC_LINE_A,
+                "quantity": 1,
+                "variant": {"id": OLD_VARIANT},
+                "originalUnitPriceSet": {"shopMoney": {"amount": "100.00"}},
+            }
+        ],
+        begin_total="1000.00",
+    )
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="1.00", currency="INR"),
+        )
+    assert e.value.reason == "discount_exceeds_line"
+    assert session.committed is False
+    assert "orderEditAddLineItemDiscount" not in _names(session)
+
+
+async def test_currency_mismatch_aborts_before_commit(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="700.00", currency="USD"),
+        )
+    assert e.value.reason == "currency_mismatch"
+    assert session.committed is False
 
 
 async def test_target_equal_to_total_applies_no_adjustment(settings, master_key) -> None:

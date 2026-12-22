@@ -22,8 +22,11 @@ from app.shopify.models import AuthorizedOrder, Order
 _MAX_THREAD_ID = 2**63 - 1
 
 # displayFinancialStatus values where marking as paid is valid (an unpaid order with a balance).
-# PAID / PARTIALLY_REFUNDED / REFUNDED / VOIDED / EXPIRED are already settled -> refused.
-_MARKABLE_STATES = frozenset({"PENDING", "AUTHORIZED", "PARTIALLY_PAID"})
+# AUTHORIZED is intentionally EXCLUDED (security review fix G): an authorized order holds a card
+# authorization that must be CAPTURED, not "marked as paid" -- marking it paid records money that
+# was never captured and leaves the hold to expire. PAID / PARTIALLY_REFUNDED / REFUNDED / VOIDED /
+# EXPIRED are already settled -> refused.
+_MARKABLE_STATES = frozenset({"PENDING", "PARTIALLY_PAID"})
 
 REFUSAL_MESSAGES: dict[str, str] = {
     "cancelled": "This order is cancelled; it cannot be marked as paid.",

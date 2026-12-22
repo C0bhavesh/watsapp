@@ -152,6 +152,25 @@ def test_refunded_order_refused(client: TestClient) -> None:
     assert fake.marked is False
 
 
+def test_authorized_order_refused(client: TestClient) -> None:
+    # An AUTHORIZED order holds a card authorization that needs CAPTURE, not mark-as-paid (fix G).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(financial_status="AUTHORIZED"))
+    r = _post(client, tid)
+    assert r.status_code == 409, r.text
+    assert fake.marked is False
+
+
+def test_partially_paid_order_markable(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(financial_status="PARTIALLY_PAID"))
+    r = _post(client, tid)
+    assert r.status_code == 200, r.text
+    assert fake.marked is True
+
+
 # --------------------------------------------------------------------------- Shopify errors
 
 

@@ -711,6 +711,7 @@ class InMemoryIngestStore:
                 action=str(row["action"]),
                 result=str(row["result"]),
                 created_at=row.get("created_at"),
+                detail=row.get("user_errors_json"),
             )
             for row in matches[-limit:]
         ]

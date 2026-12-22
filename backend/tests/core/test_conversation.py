@@ -438,7 +438,7 @@ class _FakeIngestWithActions(_FakeMirrorIngestFull):
         result: str,
         user_errors_json: str | None,
     ) -> None:
-        self.actions.append((order_gid, action, actor_wa_id, result))
+        self.actions.append((order_gid, action, actor_wa_id, result, user_errors_json))
 
     async def find_order_actions_by_wa_ids(
         self, wa_ids: list[str], limit: int = 100
@@ -446,8 +446,19 @@ class _FakeIngestWithActions(_FakeMirrorIngestFull):
         self.lookup_keys = list(wa_ids)
         return [
             OrderActionEntry(order_gid=gid, action=action, result=result, created_at=None)
-            for gid, action, actor, result in self.actions
+            for gid, action, actor, result, _detail in self.actions
             if actor in wa_ids
+        ]
+
+    async def find_order_actions_by_order_gid(
+        self, order_gid: str, action: str, limit: int = 100
+    ) -> list[OrderActionEntry]:
+        return [
+            OrderActionEntry(
+                order_gid=gid, action=act, result=result, created_at=None, detail=detail
+            )
+            for gid, act, actor, result, detail in self.actions
+            if gid == order_gid and act == action
         ]
 
 
@@ -512,6 +523,83 @@ async def test_agent_reply_cancelled_order_gets_cancel_notes_from_own_records(
     assert isinstance(notes, str)
     assert "tavas3733" in notes
     assert "own request" in notes
+
+
+async def test_agent_reply_admin_cancel_reason_reaches_bot_for_mirror_order(
+    monkeypatch, master_key: str
+) -> None:
+    # Functional gap fix (A2): a mirror-sourced cancelled order carries note=None, yet the
+    # admin-written reason still reaches the bot because it is read from our own order_actions store
+    # by order gid -- never from the (forgeable, here-empty) note.
+    from app.core.cancel_source import ADMIN_CANCEL_REASON_ACTION, admin_cancel_reason_detail
+
+    cancelled = _order("gid://1", "tavas3733", "+919999999999")
+    cancelled = Order(
+        **{**cancelled.__dict__, "cancelled_at": "2026-12-06T16:41:00Z", "note": None}
+    )
+    mapping = MappingView(
+        order_gid="gid://1",
+        order_name="tavas3733",
+        phone_e164="+919999999999",
+        status="cancelled",
+        is_cod=True,
+        created_at=None,
+    )
+    ingest = _FakeIngestWithActions(mappings=[mapping], mirrored_order=cancelled)
+    # Admin recorded the reason under a NO actor (admin panel), so the by_wa_ids lookup misses it --
+    # only the by_order_gid lookup finds it.
+    await ingest.record_order_action(
+        "gid://1",
+        ADMIN_CANCEL_REASON_ACTION,
+        None,
+        None,
+        "ok",
+        admin_cancel_reason_detail("Out of stock, our sincere apologies."),
+    )
+
+    monkeypatch.setenv("APP_MASTER_KEY", master_key)
+    reset_container()
+    c = get_container()
+    monkeypatch.setattr(c, "ingest", ingest)
+    monkeypatch.setattr(c, "shopify", _PoisonedShopify())
+
+    captured: dict[str, object] = {}
+
+    async def fake_classify_intent(*args: object, **kwargs: object) -> str:
+        return "order_tracking"
+
+    async def fake_assemble_all(self: object) -> dict[str, str]:
+        return {}
+
+    async def fake_run_agent(context: object, intent: str, container: object) -> AgentReply:
+        captured["cancel_notes"] = context.cancel_notes  # type: ignore[attr-defined]
+        return AgentReply(text="ok", handoff=False)
+
+    monkeypatch.setattr("app.core.conversation.classify_intent", fake_classify_intent)
+    monkeypatch.setattr("app.core.conversation.KnowledgeLoader.assemble_all", fake_assemble_all)
+    monkeypatch.setattr("app.core.conversation._run_agent", fake_run_agent)
+
+    event = InboundText(
+        message_id="wamid.2",
+        wa_id="919999999999",
+        text="why was my order cancelled",
+        timestamp="1699999999",
+    )
+    await _agent_reply(
+        c,
+        event,
+        [],
+        "+919999999999",
+        False,
+        (object(), "model", "key", None),
+        AdminControls(),
+        language="en",
+    )
+
+    notes = captured["cancel_notes"]
+    assert isinstance(notes, str)
+    assert "Out of stock, our sincere apologies." in notes
+    assert '"' in notes  # relayed as quoted DATA
 
 
 async def test_agent_reply_exchange_intent_resolves_orders_and_exchange_requests(

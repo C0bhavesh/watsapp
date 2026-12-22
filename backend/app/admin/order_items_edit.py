@@ -32,9 +32,10 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field
 
+from app.admin.order_action_mirror import refresh_order_mirror
 from app.core.size_change import live_lines
 from app.deps import Container
-from app.shopify.errors import ShopifyError
+from app.shopify.errors import SizeEditError
 from app.shopify.models import (
     AuthorizedOrder,
     LineAdd,
@@ -57,11 +58,14 @@ _MAX_AMOUNT = Decimal("10000000")
 
 class LineEditRequest(BaseModel):
     """One change to an existing order line. ``line_index`` is 1-based into the order's LIVE lines
-    (``core.size_change.live_lines``). ``new_variant_id`` set = swap the line to that variant;
-    omitted/None = keep the current variant. ``quantity`` is the desired final quantity (0 removes
-    the line); a swap requires quantity >= 1."""
+    (``core.size_change.live_lines``). ``expected_variant_id`` is the variant the dialog SAW on that
+    line when it loaded; the server rejects the edit (409) if the live line no longer holds it (a
+    stale/replayed payload after the order changed underneath). ``new_variant_id`` set = swap the
+    line to that variant; omitted/None = keep the current variant. ``quantity`` is the desired final
+    quantity (0 removes the line); a swap requires quantity >= 1."""
 
     line_index: int = Field(ge=1)
+    expected_variant_id: str | None = Field(default=None, max_length=256)
     new_variant_id: str | None = Field(default=None, max_length=256)
     quantity: int = Field(ge=0, le=_MAX_QTY)
 
@@ -84,6 +88,11 @@ class OrderItemsEditRequest(BaseModel):
     line_edits: list[LineEditRequest] = Field(default_factory=list, max_length=50)
     additions: list[LineAddRequest] = Field(default_factory=list, max_length=50)
     target_total: str | None = Field(default=None, max_length=32)
+    # True = HOLD the total at ``target_total`` even when it equals the current live total (so a
+    # pricier swap/add is absorbed by a discount instead of raising the total). When False a target
+    # equal to the current total AND with no item changes is treated as a no-op (the pre-fill posted
+    # back unchanged); an equal target WITH item changes is always honoured so the total is held.
+    keep_total: bool = False
 
 
 class OrderItemsEditRefused(Exception):
@@ -96,11 +105,46 @@ class OrderItemsEditRefused(Exception):
 
 class OrderItemsEditInvalid(Exception):
     """The request is malformed for this order -- unknown line, foreign/unknown variant, a swap to
-    quantity 0, a duplicate target, or a bad target amount (-> 422)."""
+    quantity 0, a duplicate target, a draft/archived product addition, or a bad/unachievable target
+    amount (-> 422)."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+class OrderItemsEditStale(Exception):
+    """A line edit references a variant the live order no longer holds at that index -- the dialog's
+    view is stale (the order changed underneath) or the payload was replayed (-> 409). The admin
+    must reload the dialog and re-apply against the current order."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+# A client-side ``SizeEditError`` reason that is actually a user-correctable condition (not an
+# internal fault) -> a clear 422 message. Anything not here stays a generic 502 in the router.
+_INVALID_EDIT_MESSAGES: dict[str, str] = {
+    "discount_exceeds_line": (
+        "The new total is too low to set with a single-line discount. Reduce a line's quantity or "
+        "remove an item first. Nothing was changed."
+    ),
+    "total_mismatch": (
+        "That exact total could not be set -- tax or shipping shifts it. Nothing was changed."
+    ),
+    "currency_mismatch": (
+        "The target total's currency does not match the order. Nothing was changed."
+    ),
+    "no_discount_target": (
+        "There is no remaining item to discount, so the total cannot be lowered this way. "
+        "Nothing was changed."
+    ),
+    "ambiguous_line": (
+        "Two lines on this order use the same product variant, so this edit is ambiguous. "
+        "Edit the items in Shopify instead. Nothing was changed."
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -108,7 +152,8 @@ class OrderItemsEditOutcome:
     """Result of an applied (or no-op) edit. ``changed`` is False for a true no-op (no Shopify
     call). ``confirmed`` is True when Shopify was re-read and the mirror refreshed (``order`` is
     then Shopify's truth); False when the commit succeeded but the read-back failed (the edit
-    stands; the panel must reload). ``old_total``/``new_total`` drive the before/after summary."""
+    stands; the panel must reload). ``old_total`` drives the before summary; ``new_total`` is the
+    confirmed post-edit total, or ``None`` when the read-back failed (unknown -- never a guess)."""
 
     order: Order
     changed: bool
@@ -287,6 +332,14 @@ def _build_line_edits(
         line = lines[req.line_index - 1]
         if line.variant_gid is None:
             raise OrderItemsEditInvalid("This line has no variant and cannot be edited.")
+        # Staleness / replay guard (fix C): the dialog echoes back the variant it SAW on this line.
+        # If the live order no longer holds that variant at this index, the dialog's view is stale
+        # (or the payload was replayed after the order changed) -- refuse rather than silently edit
+        # whatever line now sits at that index.
+        if req.expected_variant_id is not None and req.expected_variant_id != line.variant_gid:
+            raise OrderItemsEditStale(
+                "This order changed since the dialog was opened. Reload and try again."
+            )
         swap = req.new_variant_id is not None and req.new_variant_id != line.variant_gid
         if swap:
             if req.quantity == 0:
@@ -317,11 +370,17 @@ def _build_line_edits(
 def _build_additions(
     requests: list[LineAddRequest],
     variants_by_product: dict[str, list[ProductVariantInfo]],
+    active_products: set[str],
 ) -> list[LineAdd]:
     """Validate and build the product additions. Raises ``OrderItemsEditInvalid`` when a variant is
-    not one of its stated product's live variants."""
+    not one of its stated product's live variants, or when the product is not ACTIVE (a
+    draft/archived product must never be added, even via a stale/forged payload -- fix C)."""
     additions: list[LineAdd] = []
     for req in requests:
+        if req.product_id not in active_products:
+            raise OrderItemsEditInvalid(
+                "That product cannot be added (it is a draft or archived product)."
+            )
         product_variants = variants_by_product.get(req.product_id, [])
         if not _variant_in(product_variants, req.variant_id):
             raise OrderItemsEditInvalid("That variant is not available for the chosen product.")
@@ -348,13 +407,6 @@ async def apply_order_items_edit(
 
     currency = order.total.currency if order.total else "INR"
     target = parse_target_total(req.target_total, currency)
-    # A target equal to the current live total is not a change (the pre-fill posted back unchanged).
-    if target is not None and order.total is not None:
-        try:
-            if Decimal(target.amount) == Decimal(order.total.amount):
-                target = None
-        except InvalidOperation:  # order.total.amount is Shopify-sourced; never trust it blindly
-            pass
 
     lines = live_lines(order)
     # Collect the products we must read live to validate swaps + additions (not the whole order).
@@ -370,9 +422,23 @@ async def apply_order_items_edit(
                 product_gids.append(line.product_gid)
     product_gids.extend(add_req.product_id for add_req in req.additions)
     variants_by_product = await _variants_by_product(c, product_gids) if product_gids else {}
+    # Only ADD requests must reference an ACTIVE product; fetch each addition product's status live.
+    active_products = await _active_addition_products(c, req.additions)
 
     line_edits = _build_line_edits(lines, req.line_edits, variants_by_product)
-    additions = _build_additions(req.additions, variants_by_product)
+    additions = _build_additions(req.additions, variants_by_product, active_products)
+
+    # Decide whether to keep an equal target. A target equal to the current live total with NO item
+    # changes is a no-op (the pre-fill posted back unchanged) UNLESS keep_total forces it. An equal
+    # target WITH item changes is always honoured so the total is HELD after a pricier swap/add
+    # (fix E).
+    if target is not None and order.total is not None and not req.keep_total:
+        try:
+            equal = Decimal(target.amount) == Decimal(order.total.amount)
+        except InvalidOperation:  # order.total.amount is Shopify-sourced; never trust it blindly
+            equal = False
+        if equal and not line_edits and not additions:
+            target = None
 
     if not line_edits and not additions and target is None:
         return OrderItemsEditOutcome(
@@ -383,19 +449,35 @@ async def apply_order_items_edit(
             new_total=order.total,
         )
 
-    await c.shopify.edit_order_items(
-        auth, line_edits=line_edits, additions=additions, target_total=target
-    )
+    try:
+        await c.shopify.edit_order_items(
+            auth, line_edits=line_edits, additions=additions, target_total=target
+        )
+    except SizeEditError as exc:
+        # A user-correctable self-check inside the atomic session (nothing committed): surface it as
+        # a clear 422. An internal/unknown reason re-raises and the router maps it to a generic 502.
+        message = _INVALID_EDIT_MESSAGES.get(exc.reason)
+        if message is not None:
+            raise OrderItemsEditInvalid(message) from exc
+        raise
 
+    # Post-commit: reuse the shared mirror refresh (like Dispatch / Cancel / Mark-as-paid). The edit
+    # is already committed atomically, so a read-back/mirror failure degrades to confirmed=False --
+    # the new total is then UNKNOWN (None), never a misleading guess (fix D).
     old_total = order.total
-    try:
-        fresh = await c.shopify.get_order(order.gid)
-    except ShopifyError:
-        return OrderItemsEditOutcome(order, True, False, old_total, target or old_total)
-    if fresh is None:
-        return OrderItemsEditOutcome(order, True, False, old_total, target or old_total)
-    try:
-        await c.ingest.upsert_order_mirror(fresh)
-    except ShopifyError:
-        return OrderItemsEditOutcome(fresh, True, False, old_total, fresh.total)
-    return OrderItemsEditOutcome(fresh, True, True, old_total, fresh.total)
+    refresh = await refresh_order_mirror(c, order)
+    if refresh.confirmed:
+        return OrderItemsEditOutcome(refresh.order, True, True, old_total, refresh.order.total)
+    return OrderItemsEditOutcome(refresh.order, True, False, old_total, None)
+
+
+async def _active_addition_products(c: Container, additions: list[LineAddRequest]) -> set[str]:
+    """The set of DISTINCT addition product gids whose live Shopify status is ACTIVE. A
+    draft/archived (or missing) product is absent, so ``_build_additions`` refuses it. A
+    ``ShopifyError`` on any status read propagates (clean 5xx) -- a half-read status must never let
+    a draft product slip through."""
+    distinct = list(dict.fromkeys(a.product_id for a in additions))
+    if not distinct:
+        return set()
+    statuses = await asyncio.gather(*(c.shopify.get_product_status(gid) for gid in distinct))
+    return {gid for gid, status in zip(distinct, statuses, strict=True) if status == "ACTIVE"}

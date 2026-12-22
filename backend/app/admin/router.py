@@ -33,6 +33,7 @@ from app.admin.exchange_start import (
 from app.admin.knowledge_models import validate_and_serialize
 from app.admin.order_cancel import (
     CancelAlreadyCancelled,
+    CancelAlreadyPending,
     CancelRequest,
     apply_cancel,
 )
@@ -62,6 +63,7 @@ from app.admin.order_items_edit import (
     OrderItemsEditInvalid,
     OrderItemsEditRefused,
     OrderItemsEditRequest,
+    OrderItemsEditStale,
     apply_order_items_edit,
     build_order_items_dialog,
     build_product_search,
@@ -1865,10 +1867,14 @@ async def dispatch_order(
 async def cancel_order_action(
     request: Request, order_name: str, body: CancelRequest, response: Response
 ) -> dict[str, object]:
-    """Cancel the order (notifyCustomer pinned false) and store a customer-facing cancellation
-    reason on the order note so the bot can relay it. Re-fetches the order LIVE and ownership-checks
-    it (single non-enumerable 404); refuses an already-cancelled order (409). ``refund`` is honoured
-    only for a paid order. Shows success only after Shopify confirms."""
+    """Cancel the order (notifyCustomer pinned false) and record a customer-facing cancellation
+    reason (in our order_actions store for the bot to relay, plus a human-readable note copy).
+    Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404); refuses an
+    already-cancelled order (409) and a cancel already in progress (409, fix F). ``refund`` is
+    honoured only for a paid order. Shows success only after Shopify confirms.
+
+    Unlike the customer-facing cancel flow, an admin cancel of an ALREADY-DISPATCHED order is
+    intentionally allowed (an admin may need to cancel a shipped order) -- NOT refused here."""
     c = get_container()
     auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
     if auth is None:
@@ -1881,6 +1887,12 @@ async def cancel_order_action(
         _audit("order_cancel", "refused", resource=res, detail="reason=already_cancelled")
         raise HTTPException(
             status_code=409, detail="This order is already cancelled."
+        ) from exc
+    except CancelAlreadyPending as exc:
+        _audit("order_cancel", "refused", resource=res, detail="reason=cancel_pending")
+        raise HTTPException(
+            status_code=409,
+            detail="A cancellation is already in progress for this order.",
         ) from exc
     except ShopifyError as exc:
         return _shopify_action_error("order_cancel", res, exc, response)
@@ -2021,6 +2033,10 @@ async def update_order_items(
             status_code=409,
             detail=ITEMS_REFUSAL_MESSAGES.get(exc.reason, "This order cannot be edited."),
         ) from exc
+    except OrderItemsEditStale as exc:
+        # The dialog's view is stale / the payload was replayed: force a reload (409), nothing done.
+        _audit("order_items_update", "stale", resource=res, detail=detail)
+        raise HTTPException(status_code=409, detail={"error": exc.message}) from exc
     except OrderItemsEditInvalid as exc:
         _audit("order_items_update", "invalid", resource=res, detail=detail)
         raise HTTPException(status_code=422, detail={"error": exc.message}) from exc

@@ -175,7 +175,7 @@
             (v.available === false ? " [out of stock]" : "");
           const row = oieEl("div", "oie-search-result", label);
           row.addEventListener("click", () => {
-            added.push({ product_id: p.product_id, variant_id: v.variant_id, label: p.title + " - " + v.label, quantity: 1 });
+            added.push({ product_id: p.product_id, variant_id: v.variant_id, label: p.title + " - " + v.label, quantity: 1, price: v.price });
             renderAdded();
             results.innerHTML = "";
             searchInput.value = "";
@@ -217,11 +217,23 @@
 
     cancelBtn.addEventListener("click", () => ctx.reload());
 
+    // The subtotal a line would contribute after the admin's edit: selected variant's price x qty.
+    function lineProjected(lc, qty) {
+      const variants = lc.line.variants || [];
+      let price = null;
+      for (const v of variants) { if (v.variant_id === lc.select.value) { price = v.price; break; } }
+      if (price == null) price = lc.line.price_amount;
+      const n = parseFloat(price);
+      return isNaN(n) ? null : n * qty;
+    }
+
     saveBtn.addEventListener("click", async () => {
       status.textContent = "";
       status.className = "oe-status";
 
       const line_edits = [];
+      let projected = 0;
+      let projectedKnown = true;
       for (const lc of lineControls) {
         const newVariant = lc.select.value;
         const newQty = parseInt(lc.qty.value, 10);
@@ -230,51 +242,83 @@
           status.className = "oe-status oe-error";
           return;
         }
+        const sub = lineProjected(lc, newQty);
+        if (sub == null) projectedKnown = false; else projected += sub;
         const swapped = newVariant && newVariant !== lc.line.variant_id;
         const qtyChanged = newQty !== lc.line.quantity;
         if (!swapped && !qtyChanged) continue;
-        const edit = { line_index: lc.line.index, quantity: newQty };
+        // Echo the variant the dialog SAW on this line so the server can reject a stale/replayed
+        // edit (fix C) if the live order no longer holds it at this index.
+        const edit = { line_index: lc.line.index, expected_variant_id: lc.line.variant_id, quantity: newQty };
         if (swapped) edit.new_variant_id = newVariant;
         line_edits.push(edit);
       }
       const additions = added.map((a) => ({
         product_id: a.product_id, variant_id: a.variant_id, quantity: a.quantity,
       }));
+      for (const a of added) {
+        const n = parseFloat(a.price);
+        if (isNaN(n)) projectedKnown = false; else projected += n * a.quantity;
+      }
+
       const payload = { thread_id: ctx.threadId };
       if (line_edits.length) payload.line_edits = line_edits;
       if (additions.length) payload.additions = additions;
+
+      const currentTotalStr = details.total_amount != null ? String(details.total_amount) : "";
       const newTotal = totalInput.value.trim();
-      const totalChanged = newTotal !== "" &&
-        newTotal !== (details.total_amount != null ? String(details.total_amount) : "");
-      if (totalChanged) payload.target_total = newTotal;
-
-      if (!line_edits.length && !additions.length && !totalChanged) { ctx.reload(); return; }
-
-      // Before/after confirm. The server recomputes the real delta; this is the admin's intent.
-      let summary = "Apply these changes to Shopify?";
-      if (totalChanged) {
-        summary += "\n\nTotal: " + (details.total_amount || "?") + " -> " + newTotal +
-          " " + (details.total_currency || "");
+      const totalChanged = newTotal !== "" && newTotal !== currentTotalStr;
+      const hasItemChanges = line_edits.length > 0 || additions.length > 0;
+      // Send the target whenever the field was touched AND there is something to apply it to. When
+      // it equals the current total but items changed, set keep_total so the server HOLDS the total
+      // (a discount absorbs a pricier swap) instead of letting it rise (fix E).
+      const sendTarget = newTotal !== "" && (totalChanged || hasItemChanges);
+      if (sendTarget) {
+        payload.target_total = newTotal;
+        if (!totalChanged) payload.keep_total = true;
       }
+
+      if (!hasItemChanges && !sendTarget) { ctx.reload(); return; }
+
+      // Confirm step: show old total -> projected (after item changes) -> typed target, the delta,
+      // its direction and whether a discount or a "Price adjustment" line will be added (fix E).
+      const currency = details.total_currency || "";
+      const cur = parseFloat(currentTotalStr);
+      const tgt = sendTarget ? parseFloat(newTotal) : null;
+      let summary = "Apply these changes to Shopify?";
+      if (projectedKnown) {
+        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> items " +
+          projected.toFixed(2) + (tgt != null ? " -> target " + newTotal : "") + " " + currency;
+      } else if (sendTarget) {
+        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> target " + newTotal + " " + currency;
+      }
+      let bigChange = false;
+      if (tgt != null && projectedKnown) {
+        const delta = +(tgt - projected).toFixed(2);
+        if (Math.abs(delta) >= 0.01) {
+          summary += "\nAdjustment: " + (delta < 0 ? "a discount of " : "a \"Price adjustment\" line of ") +
+            Math.abs(delta).toFixed(2) + " " + currency;
+        }
+        if (!isNaN(cur) && cur > 0 && Math.abs(delta) > 0.25 * cur) bigChange = true;
+      }
+      if (tgt === 0) bigChange = true;
       if (!window.confirm(summary)) return;
+      if (bigChange && !window.confirm(
+          "This is a large change to the order total" + (tgt === 0 ? " (new total is 0)" : "") +
+          ". Are you sure?")) return;
 
       saveBtn.disabled = true;
+      // After ANY committed response (ok or saved_unconfirmed) the panel reloads from Shopify's
+      // truth, so Save is never left enabled on a now-stale payload (fix C). Save is only re-enabled
+      // on a NON-committed error (so the admin can correct and retry the same payload).
       try {
         const resp = await oieRequest(itemsPath(ctx), "POST", payload);
         if (resp.ok) {
           if (resp.data && resp.data.saved_unconfirmed) {
-            status.textContent = resp.data.note || "Saved to Shopify. Reload to confirm.";
-            status.className = "oe-status oe-ok";
-            saveBtn.disabled = false;
-            return;
+            status.textContent = resp.data.note || "Saved to Shopify. Reloading...";
+          } else {
+            status.textContent = "Saved to Shopify. Reloading...";
           }
-          let msg = "Saved to Shopify.";
-          if (resp.data && resp.data.old_total != null && resp.data.new_total != null &&
-              resp.data.old_total !== resp.data.new_total) {
-            msg += " Total " + resp.data.old_total + " -> " + resp.data.new_total +
-              " " + (resp.data.total_currency || "");
-          }
-          status.textContent = msg;
           status.className = "oe-status oe-ok";
           ctx.reload();
           return;
@@ -284,10 +328,16 @@
           ("Request failed (" + resp.status + ").");
         status.textContent = typeof msg === "string" ? msg : JSON.stringify(msg);
         status.className = "oe-status oe-error";
+        if (resp.status === 409) {
+          // Stale/replayed or state changed underneath: the payload can never succeed as-is, so
+          // force a reload instead of leaving Save armed on it.
+          setTimeout(() => ctx.reload(), 1200);
+          return;
+        }
+        saveBtn.disabled = false;
       } catch (e) {
         status.textContent = e.message;
         status.className = "oe-status oe-error";
-      } finally {
         saveBtn.disabled = false;
       }
     });

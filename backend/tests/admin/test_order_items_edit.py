@@ -123,6 +123,7 @@ class FakeShopify:
         self._order = order
         self.edit_error = edit_error
         self.variants = {PROD_A: _variants_a(), PROD_B: _variants_b()}
+        self.product_status = {PROD_A: "ACTIVE", PROD_B: "ACTIVE"}
         self.edit_calls: list[dict[str, object]] = []
         self.get_order_calls = 0
 
@@ -142,6 +143,9 @@ class FakeShopify:
 
     async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
         return self.variants.get(product_gid, [])
+
+    async def get_product_status(self, product_gid: str) -> str | None:
+        return self.product_status.get(product_gid)
 
     async def search_products(self, query: str, limit: int = 5) -> list[Product] | None:
         if not query.strip():
@@ -463,6 +467,86 @@ def test_target_total_out_of_bounds_is_422(client: TestClient) -> None:
     assert fake.edit_calls == []
 
 
+# --------------------------------------------------------- staleness / replay / active product
+
+
+def test_stale_expected_variant_is_409(client: TestClient) -> None:
+    # The dialog saw VAR_A_L on line 1, but the live order now holds VAR_A_S -> stale/replayed.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(
+        client,
+        tid,
+        line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_L, "quantity": 3}],
+    )
+    assert r.status_code == 409, r.text
+    assert fake.edit_calls == []
+
+
+def test_matching_expected_variant_proceeds(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(
+        client,
+        tid,
+        line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}],
+    )
+    assert r.status_code == 200, r.text
+    assert len(fake.edit_calls) == 1
+
+
+def test_add_draft_product_is_422(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    fake.product_status[PROD_B] = "DRAFT"  # draft -> never addable, even if variant matches
+    r = _post(
+        client,
+        tid,
+        additions=[{"product_id": PROD_B, "variant_id": VAR_B, "quantity": 1}],
+    )
+    assert r.status_code == 422, r.text
+    assert fake.edit_calls == []
+
+
+# ---------------------------------------------------------------- keep-total (hold after a swap)
+
+
+def test_keep_total_honours_equal_target_with_item_change(client: TestClient) -> None:
+    # Swap to a (hypothetically pricier) variant but HOLD the total at the current value: the equal
+    # target must be PASSED to the client (not dropped) so a discount holds the total.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(
+        client,
+        tid,
+        line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 1}],
+        target_total="1000.00",  # equals current total
+        keep_total=True,
+    )
+    assert r.status_code == 200, r.text
+    assert fake.edit_calls[0]["target_total"] == Money(amount="1000.00", currency="INR")
+
+
+def test_equal_target_with_item_change_is_held_without_flag(client: TestClient) -> None:
+    # Even without keep_total, an equal target alongside an item change is honoured (held), not
+    # dropped -- otherwise a pricier swap would silently raise the total.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(
+        client,
+        tid,
+        line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 1}],
+        target_total="1000.00",
+    )
+    assert r.status_code == 200, r.text
+    assert fake.edit_calls[0]["target_total"] == Money(amount="1000.00", currency="INR")
+
+
 # --------------------------------------------------------------- Shopify error handling
 
 
@@ -502,6 +586,29 @@ def test_self_check_size_edit_error_is_502_generic(client: TestClient) -> None:
     assert r.json()["ok"] is False
 
 
+def test_ambiguous_line_is_clear_422(client: TestClient) -> None:
+    # Two order lines share a variant; editing one hits the client's ambiguous_line self-check.
+    # That is a user-correctable condition, so it must surface as a clear 422, not a generic 502
+    # (fix I).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(), edit_error=SizeEditError("ambiguous_line"))
+    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    assert r.status_code == 422, r.text
+    body = r.json()
+    msg = body.get("detail", {}).get("error") if isinstance(body.get("detail"), dict) else body
+    assert "ambiguous" in str(msg).lower()
+    assert fake.edit_calls  # the session was attempted (the ambiguity is found inside it)
+
+
+def test_discount_exceeds_line_is_clear_422(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), edit_error=SizeEditError("discount_exceeds_line"))
+    r = _post(client, tid, target_total="1.00")
+    assert r.status_code == 422, r.text
+
+
 def test_throttle_reports_busy_503(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
@@ -525,6 +632,8 @@ def test_readback_failure_reports_saved_unconfirmed(client: TestClient) -> None:
     body = r.json()
     assert body["ok"] is True
     assert body["saved_unconfirmed"] is True
+    # read-back failed -> the new total is UNKNOWN, reported as null, never a guess (fix D)
+    assert body["new_total"] is None
 
 
 # --------------------------------------------------------------------------- audit

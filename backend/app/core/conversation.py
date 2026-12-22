@@ -51,7 +51,7 @@ from app.core.ack_detector import (
 )
 from app.core.address_flow import evaluate_address_change
 from app.core.cancel_offer import is_cancel_request, offer_cancel
-from app.core.cancel_source import cancel_notes_for
+from app.core.cancel_source import admin_cancel_reasons_for, cancel_notes_for
 from app.core.case_alerts import fallback_alert_text, intake_alert_text, open_alert_text
 from app.core.case_flow import ComplaintDecision, apply_complaint, decide_complaint
 from app.core.case_models import CaseUrgency, SupportCase
@@ -1623,7 +1623,12 @@ async def _agent_reply(
                     actions = await c.ingest.find_order_actions_by_wa_ids(
                         list({phone or event.wa_id, event.wa_id, event.wa_id.lstrip("+")})
                     )
-                    cancel_notes = cancel_notes_for(orders, actions)
+                    # Admin-written cancel reasons come from OUR OWN order_actions store keyed on
+                    # the order gid (fix A) -- not the forgeable Shopify note, and reachable even
+                    # though the mirror-sourced order carries no note. Only the sender's OWN
+                    # cancelled orders (already ownership-resolved) are looked up, so nothing leaks.
+                    admin_reasons = await admin_cancel_reasons_for(c.ingest, orders)
+                    cancel_notes = cancel_notes_for(orders, actions, admin_reasons)
                 except Exception as exc:
                     logger.warning(
                         "cancel-source lookup failed for message %s: type=%s",

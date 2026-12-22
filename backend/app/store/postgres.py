@@ -1121,7 +1121,7 @@ class PostgresIngestStore:
         # guard sees a started/ok row whichever authorised phone wrote it.
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT order_gid, action, result, created_at FROM order_actions"
+                "SELECT order_gid, action, result, created_at, user_errors_json FROM order_actions"
                 " WHERE order_gid = $1 AND action = $2 ORDER BY created_at DESC LIMIT $3",
                 order_gid,
                 action,
@@ -1133,6 +1133,7 @@ class PostgresIngestStore:
                 action=str(r["action"]),
                 result=str(r["result"]),
                 created_at=r["created_at"].isoformat() if r["created_at"] else None,
+                detail=r["user_errors_json"],
             )
             for r in rows
         ]

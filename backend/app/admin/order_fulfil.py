@@ -8,10 +8,12 @@ the pure refusal check, and the ``apply_dispatch`` orchestration.
 
 Design notes:
 - The order is re-fetched LIVE and ownership-checked before this runs (router). We decide
-  create-vs-update from the order's LIVE fulfillments (attached during the ownership resolve): any
-  existing fulfillment -> update its tracking (``fulfillmentTrackingInfoUpdate``); none -> create
-  one for every fulfillable fulfillment order (``fulfillmentCreate``). A cancelled order is refused;
-  an order with nothing left to fulfill is refused rather than creating an empty fulfillment.
+  create-vs-update from the order's LIVE fulfillments (attached during the ownership resolve),
+  ignoring CANCELLED fulfillments: exactly one non-cancelled fulfillment -> update its tracking
+  (``fulfillmentTrackingInfoUpdate``); none -> create one for every fulfillable fulfillment order
+  (``fulfillmentCreate``); more than one non-cancelled fulfillment -> refuse (409) so we never
+  silently edit the wrong one. A cancelled order is refused; an order with nothing left to fulfill
+  is refused rather than creating an empty fulfillment.
 - This writes the SAME Shopify fulfillment a manual dispatch in Shopify admin would, firing the
   same ``fulfillments/create``/``fulfillments/update`` webhooks the mirror already processes -- so
   it does not double-process the hourly tracking sweep, which keys proactive messages off ad2ship
@@ -37,6 +39,9 @@ _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 REFUSAL_MESSAGES: dict[str, str] = {
     "cancelled": "This order is cancelled; it can no longer be dispatched.",
     "nothing_to_dispatch": "This order has nothing left to dispatch.",
+    "multiple_fulfillments": (
+        "This order has more than one active fulfillment; update tracking in Shopify instead."
+    ),
 }
 
 
@@ -101,7 +106,15 @@ async def apply_dispatch(
     if reason is not None:
         raise DispatchRefused(reason)
 
-    existing = [f for f in order.fulfillments if f.gid]
+    # CANCELLED fulfillments are ignored when deciding create-vs-update (fix H): a cancelled
+    # fulfillment has no live tracking to update and must not block a fresh create. If MORE THAN ONE
+    # non-cancelled fulfillment exists we refuse rather than silently editing the first -- which one
+    # the tracking belongs to is ambiguous, so the admin must update it in Shopify.
+    existing = [
+        f for f in order.fulfillments if f.gid and (f.status or "").upper() != "CANCELLED"
+    ]
+    if len(existing) > 1:
+        raise DispatchRefused("multiple_fulfillments")
     if existing:
         await c.shopify.update_fulfillment_tracking(
             auth,

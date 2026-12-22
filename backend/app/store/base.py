@@ -283,6 +283,10 @@ class OrderActionEntry:
     action: str
     result: str
     created_at: str | None
+    # The row's free-form ``user_errors_json`` payload column (reused to carry an admin-authored
+    # customer-facing cancel reason, core/cancel_source). Populated only by readers that SELECT it
+    # (find_order_actions_by_order_gid); defaulted None so existing construction sites stay valid.
+    detail: str | None = None
 
 
 # find_last_v2_outbound only looks back this far: a language switch weeks after the last

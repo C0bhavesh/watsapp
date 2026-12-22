@@ -619,6 +619,11 @@ function renderOrderPanel(orders) {
     el("order-customer").innerHTML = "";
     el("order-products").innerHTML = "";
     if (el("order-items-edit")) el("order-items-edit").innerHTML = "";
+    // Clear the action panels too (Dispatch / Mark-as-paid / Cancel): leaving a previous customer's
+    // action controls on screen is a wrong-customer mutation risk (fix I).
+    if (el("order-fulfil")) el("order-fulfil").innerHTML = "";
+    if (el("order-paid")) el("order-paid").innerHTML = "";
+    if (el("order-cancel")) el("order-cancel").innerHTML = "";
     if (el("order-tags")) el("order-tags").innerHTML = "";
     el("order-exchange").innerHTML = "";
     el("order-exchange").style.display = "none";

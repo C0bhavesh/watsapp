@@ -73,6 +73,15 @@ _ALLOWED_ARGS: dict[str, set[str]] = {
     "fulfillmentTrackingInfoUpdate": {"fulfillmentId", "trackingInfoInput", "notifyCustomer"},
     "orderMarkAsPaid": {"input"},
     "orderUpdate": {"input"},
+    # Admin items-edit order-editing chain (verified against the live Admin schema 2026-12-22).
+    "orderEditBegin": {"id"},
+    "orderEditAddVariant": {"id", "variantId", "quantity", "allowDuplicates"},
+    "orderEditSetQuantity": {"id", "lineItemId", "quantity", "restock"},
+    "orderEditAddLineItemDiscount": {"id", "lineItemId", "discount"},
+    "orderEditAddCustomItem": {
+        "id", "title", "quantity", "price", "taxable", "requiresShipping"
+    },
+    "orderEditCommit": {"id", "notifyCustomer", "staffNote"},
 }
 
 
@@ -84,6 +93,17 @@ def test_mutation_arguments_match_the_real_schema() -> None:
         (client_mod._FULFILLMENT_TRACKING_UPDATE, "fulfillmentTrackingInfoUpdate"),
         (client_mod._ORDER_MARK_AS_PAID, "orderMarkAsPaid"),
         (client_mod._ORDER_UPDATE_NOTE, "orderUpdate"),
+        # size-change order-edit chain
+        (client_mod._EDIT_BEGIN, "orderEditBegin"),
+        (client_mod._EDIT_ADD, "orderEditAddVariant"),
+        (client_mod._EDIT_SET_QTY, "orderEditSetQuantity"),
+        (client_mod._EDIT_COMMIT, "orderEditCommit"),
+        # admin items-edit order-edit chain (incl. the two previously fake-only mutations)
+        (client_mod._ITEMS_EDIT_BEGIN, "orderEditBegin"),
+        (client_mod._ITEMS_EDIT_ADD_VARIANT, "orderEditAddVariant"),
+        (client_mod._ITEMS_EDIT_SET_QTY, "orderEditSetQuantity"),
+        (client_mod._ITEMS_EDIT_ADD_DISCOUNT, "orderEditAddLineItemDiscount"),
+        (client_mod._ITEMS_EDIT_ADD_CUSTOM, "orderEditAddCustomItem"),
     ]
     for mutation, field in cases:
         used = _field_arg_names(mutation, field)

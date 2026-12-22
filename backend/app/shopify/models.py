@@ -209,6 +209,15 @@ class Order:
     fulfillments: tuple[Fulfillment, ...] = ()
     # Live GraphQL read only (None on webhook/mirror parses). The address flow reads it.
     shipping_address: ShippingAddress | None = None
+    # Shopify Order.note -- a free-text staff note. Live GraphQL read only (None on webhook/mirror
+    # parses; not persisted in the mirror). The admin Cancel action appends a clearly delimited
+    # customer-facing cancellation reason here (core/cancel_source stores + reads it); the bot
+    # relays that line when a customer asks why their order was cancelled.
+    note: str | None = None
+    # Shopify Order.cancelReason (the OrderCancelReason enum: CUSTOMER/DECLINED/FRAUD/INVENTORY/
+    # STAFF/OTHER), raw. Live GraphQL read only (None on webhook/mirror parses). None until the
+    # order is cancelled. Mapped to a customer-safe phrase before it is ever shown.
+    cancel_reason: str | None = None
 
     def best_phone(self) -> str | None:
         return self.phone or self.shipping_phone or self.billing_phone
@@ -271,6 +280,24 @@ class AuthorizedOrder:
 @dataclass(frozen=True)
 class CancelRequested:
     job_id: str | None
+
+
+@dataclass(frozen=True)
+class FulfillmentOrderInfo:
+    """One of an order's ``FulfillmentOrder`` records (the Admin API's unit of fulfillment).
+
+    ``fulfillmentCreate`` fulfills by fulfillment-order id, not by order id, so the admin Dispatch
+    action must read these first. ``status`` is Shopify's ``FulfillmentOrderStatus`` enum
+    (OPEN / IN_PROGRESS / SCHEDULED / ON_HOLD / INCOMPLETE / CANCELLED / CLOSED); only a fulfillable
+    one (``is_fulfillable``) is passed to ``create_fulfillment``.
+    """
+
+    gid: str
+    status: str | None
+
+    def is_fulfillable(self) -> bool:
+        """True for a fulfillment order that still has items to dispatch."""
+        return (self.status or "").upper() in ("OPEN", "IN_PROGRESS", "SCHEDULED")
 
 
 # Tavas order numbers are exactly this many digits today (confirmed live: tavas3898,

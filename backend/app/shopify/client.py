@@ -25,6 +25,7 @@ from app.shopify.models import (
     Customer,
     Fulfillment,
     FulfillmentEvent,
+    FulfillmentOrderInfo,
     LineItem,
     Money,
     Order,
@@ -69,6 +70,11 @@ ORDER_FIELDS = (
     # `updated_at = NULL`, which the guard treats as "always overwritable", so a later stale
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
+    # note: a free-text staff note; the admin Cancel action stores a delimited customer-facing
+    # cancellation reason here and the bot relays it (core/cancel_source). cancelReason: Shopify's
+    # own OrderCancelReason enum, set by orderCancel. Both are standard read_orders scalars (no
+    # scope); additive to every ORDER_FIELDS caller, defaulting None on webhook/mirror parses.
+    "note cancelReason "
     "totalPriceSet { shopMoney { amount currencyCode } } "
     "shippingAddress { firstName lastName company phone address1 address2 city province "
     "provinceCode zip country countryCodeV2 } "
@@ -135,6 +141,32 @@ _EDIT_COMMIT = (
     "notifyCustomer: $notify, staffNote: $note) { order { id } userErrors { message } } }"
 )
 _ORDER_UPDATE_ADDRESS = (
+    "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
+    "order { id } userErrors { message } } }"
+)
+# Admin Order Details actions (admin-only, deterministic, no LLM). notifyCustomer is pinned false
+# everywhere (owner decision: Shopify's own customer emails stay OFF). All take an AuthorizedOrder.
+_FULFILLMENT_ORDERS = (
+    "query($id: ID!) { order(id: $id) { fulfillmentOrders(first: 25) { "
+    "nodes { id status } } } }"
+)
+# fulfillmentCreate fulfills by fulfillment-order id; omitting fulfillmentOrderLineItems fulfills
+# every remaining line in that fulfillment order.
+_FULFILLMENT_CREATE = (
+    "mutation($fulfillment: FulfillmentInput!) { fulfillmentCreate(fulfillment: $fulfillment) { "
+    "fulfillment { id } userErrors { message } } }"
+)
+_FULFILLMENT_TRACKING_UPDATE = (
+    "mutation($fulfillmentId: ID!, $trackingInfoInput: FulfillmentTrackingInput!, "
+    "$notifyCustomer: Boolean!) { fulfillmentTrackingInfoUpdate(fulfillmentId: $fulfillmentId, "
+    "trackingInfoInput: $trackingInfoInput, notifyCustomer: $notifyCustomer) { "
+    "fulfillment { id } userErrors { message } } }"
+)
+_ORDER_MARK_AS_PAID = (
+    "mutation($input: OrderMarkAsPaidInput!) { orderMarkAsPaid(input: $input) { "
+    "order { id displayFinancialStatus } userErrors { message } } }"
+)
+_ORDER_UPDATE_NOTE = (
     "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
     "order { id } userErrors { message } } }"
 )
@@ -289,6 +321,8 @@ def _order_from_node(node: dict[str, Any]) -> Order:
         updated_at=node.get("updatedAt"),  # selected by ORDER_FIELDS; see the note there
         created_at=node.get("createdAt"),  # selected by ORDER_FIELDS; see the note there
         shipping_address=_shipping_address_from_node(node),
+        note=node.get("note"),
+        cancel_reason=node.get("cancelReason"),
         # fulfillments are fetched separately (get_order_fulfillments) and attached by the caller,
         # so a missing read_fulfillments scope can never fail the core order query.
     )
@@ -697,13 +731,23 @@ class ShopifyClient:
         _raise_on_user_errors(data.get("orderUpdate") or {})
 
     async def cancel_order(
-        self, auth: AuthorizedOrder, *, reason: str = "CUSTOMER", restock: bool = True
+        self,
+        auth: AuthorizedOrder,
+        *,
+        reason: str = "CUSTOMER",
+        restock: bool = True,
+        refund: bool = False,
     ) -> CancelRequested:
+        """Cancel ``auth.order`` via ``orderCancel``. ``notifyCustomer`` is pinned false (owner
+        decision: Shopify's own customer emails stay OFF everywhere); ``refund`` refunds captured
+        payment (only meaningful for a prepaid/paid order -- the caller gates it, COD has nothing to
+        refund). ``reason`` is a Shopify ``OrderCancelReason``. Returns the async job handle."""
         data = await self._graphql(
-            "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!) "
-            "{ orderCancel(orderId: $orderId, reason: $reason, restock: $restock) "
+            "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!, "
+            "$refund: Boolean!) { orderCancel(orderId: $orderId, reason: $reason, "
+            "restock: $restock, refund: $refund, notifyCustomer: false) "
             "{ job { id } orderCancelUserErrors { message } } }",
-            {"orderId": auth.order.gid, "reason": reason, "restock": restock},
+            {"orderId": auth.order.gid, "reason": reason, "restock": restock, "refund": refund},
         )
         node = data.get("orderCancel") or {}
         errors = node.get("orderCancelUserErrors") or []
@@ -777,3 +821,82 @@ class ShopifyClient:
             },
         )
         _raise_on_user_errors(commit.get("orderEditCommit") or {})
+
+    async def get_fulfillment_orders(self, gid: str) -> list[FulfillmentOrderInfo]:
+        """Every fulfillment order of ``gid`` with its status (the admin Dispatch flow filters to
+        the fulfillable ones). A top-level/transport error propagates typed -- a failed read must
+        NOT be mistaken for "no fulfillment orders" (which would wrongly refuse a create)."""
+        data = await self._graphql(_FULFILLMENT_ORDERS, {"id": gid})
+        nodes = ((data.get("order") or {}).get("fulfillmentOrders") or {}).get("nodes") or []
+        return [
+            FulfillmentOrderInfo(gid=str(n.get("id") or ""), status=n.get("status"))
+            for n in nodes
+            if isinstance(n, dict) and n.get("id")
+        ]
+
+    async def create_fulfillment(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        fulfillment_order_ids: Sequence[str],
+        company: str,
+        number: str,
+        url: str | None,
+    ) -> None:
+        """Create a Shopify fulfillment for the given fulfillment orders with tracking, never
+        notifying the customer (owner decision). ``userErrors`` surface as ``ShopifyUserError``.
+
+        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). The ``fulfillment_order_ids`` are the
+        caller-validated fulfillable fulfillment orders of ``auth.order``; omitting per-line detail
+        fulfills every remaining line. A blank URL is omitted rather than sent as null."""
+        tracking: dict[str, str] = {"company": company, "number": number}
+        if url:
+            tracking["url"] = url
+        fulfillment = {
+            "lineItemsByFulfillmentOrder": [
+                {"fulfillmentOrderId": fo_id} for fo_id in fulfillment_order_ids
+            ],
+            "trackingInfo": tracking,
+            "notifyCustomer": False,
+        }
+        data = await self._graphql(_FULFILLMENT_CREATE, {"fulfillment": fulfillment})
+        _raise_on_user_errors(data.get("fulfillmentCreate") or {})
+
+    async def update_fulfillment_tracking(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        fulfillment_id: str,
+        company: str,
+        number: str,
+        url: str | None,
+    ) -> None:
+        """Replace an existing fulfillment's tracking info, never notifying the customer. Takes an
+        ``AuthorizedOrder`` (ADR-004). ``userErrors`` surface as ``ShopifyUserError``."""
+        tracking: dict[str, str] = {"company": company, "number": number}
+        if url:
+            tracking["url"] = url
+        data = await self._graphql(
+            _FULFILLMENT_TRACKING_UPDATE,
+            {
+                "fulfillmentId": fulfillment_id,
+                "trackingInfoInput": tracking,
+                "notifyCustomer": False,
+            },
+        )
+        _raise_on_user_errors(data.get("fulfillmentTrackingInfoUpdate") or {})
+
+    async def mark_order_paid(self, auth: AuthorizedOrder) -> None:
+        """Mark a COD / payment-pending order as paid (irreversible). Takes an ``AuthorizedOrder``
+        (ADR-004). ``userErrors`` surface as ``ShopifyUserError``."""
+        data = await self._graphql(_ORDER_MARK_AS_PAID, {"input": {"id": auth.order.gid}})
+        _raise_on_user_errors(data.get("orderMarkAsPaid") or {})
+
+    async def set_order_note(self, auth: AuthorizedOrder, note: str) -> None:
+        """Overwrite the order's staff note with ``note`` (orderUpdate replaces it, so the caller
+        passes the FULL merged note). Takes an ``AuthorizedOrder`` (ADR-004). ``userErrors`` surface
+        as ``ShopifyUserError``; a top-level GraphQL error stays a ``ShopifyGraphQLError``."""
+        data = await self._graphql(
+            _ORDER_UPDATE_NOTE, {"input": {"id": auth.order.gid, "note": note}}
+        )
+        _raise_on_user_errors(data.get("orderUpdate") or {})

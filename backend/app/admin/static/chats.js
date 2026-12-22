@@ -406,28 +406,8 @@ function renderDateDivider(dateLabel) {
 function renderOrderDetail(order) {
   el("order-number").textContent = order.order_name;
 
-  const customerContainer = el("order-customer");
-  customerContainer.innerHTML = "";
-  if (order.customer_name || order.address_line1 || order.city) {
-    const heading = document.createElement("h4");
-    heading.textContent = "Customer Details";
-    customerContainer.appendChild(heading);
-    const custFields = [
-      ["Name", order.customer_name],
-      ["Address", [order.address_line1, order.address_line2].filter(Boolean).join(", ")],
-      ["City", order.city],
-      ["State", order.state],
-      ["Pincode", order.postal_code],
-    ];
-    for (const [label, value] of custFields) {
-      if (!value) continue;
-      const row = document.createElement("div");
-      row.className = "order-field";
-      row.innerHTML = "<span class='label'>" + label + ":</span> ";
-      row.appendChild(document.createTextNode(value));
-      customerContainer.appendChild(row);
-    }
-  }
+  // Customer Details + Tags are rendered (and made editable) by order_edit.js at the end of this
+  // function, into #order-customer and #order-tags. Kept there so the edit code stays isolated.
 
   const productsContainer = el("order-products");
   productsContainer.innerHTML = "";
@@ -458,7 +438,6 @@ function renderOrderDetail(order) {
     ["Cancelled", order.cancelled_at ? "yes" : "no"],
     ["Payment", order.is_cod ? "COD" : "prepaid"],
     ["Amount", order.total_amount ? order.total_amount + " " + (order.total_currency || "") : "-"],
-    ["Tags", order.tags && order.tags.length ? order.tags.join(", ") : "-"],
     ["Courier", order.tracking_company || "-"],
     ["Tracking #", order.tracking_number || "-"],
   ];
@@ -487,6 +466,15 @@ function renderOrderDetail(order) {
   }
 
   renderExchangeDetail(order);
+
+  // Editable Customer Details + Tags (order_edit.js). Guarded so a missing script never breaks
+  // the rest of the panel. reload re-fetches the thread so the panel re-renders Shopify's truth.
+  if (window.OrderEdit) {
+    window.OrderEdit.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
 }
 
 // The 6 fixed stages of ExchangeStatus (app/core/exchange_models.py) -- no courier/QC
@@ -601,6 +589,7 @@ function renderOrderPanel(orders) {
     el("order-number").textContent = "";
     el("order-customer").innerHTML = "";
     el("order-products").innerHTML = "";
+    if (el("order-tags")) el("order-tags").innerHTML = "";
     el("order-exchange").innerHTML = "";
     el("order-exchange").style.display = "none";
     return;

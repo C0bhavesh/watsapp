@@ -19,6 +19,17 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.admin.auth import check_password, issue_token, verify_token
 from app.admin.controls import AdminControls, load_controls, save_controls
 from app.admin.knowledge_models import validate_and_serialize
+from app.admin.order_edit import (
+    REFUSAL_MESSAGES,
+    OrderDetailsRequest,
+    OrderEditInvalid,
+    OrderEditRefused,
+    SystemTagForbidden,
+    apply_order_details,
+    is_system_tag,
+    shipping_address_dict,
+    system_tags,
+)
 from app.admin.template_cache import (
     WhatsAppNotConfigured,
     catalog_size,
@@ -49,6 +60,7 @@ from app.config.crypto import VaultError
 from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
+from app.core.order_resolver import resolve_by_gid, resolve_by_order_name
 from app.core.phone import E164_FIELD_PATTERN, normalize_phone
 from app.core.pincode_check import is_valid_pincode, name_key
 from app.deps import Container, build_provider, get_container
@@ -64,7 +76,8 @@ from app.providers.base import ProviderErrorKind
 from app.providers.registry import get_provider, list_providers
 from app.providers.verify import verify_key
 from app.ratelimit import limiter
-from app.shopify.models import Order
+from app.shopify.errors import ShopifyError, ShopifyGraphQLError
+from app.shopify.models import AuthorizedOrder, Order
 from app.store.base import ConversationSummary, MappingView, OutboundDraft, OutboundView
 
 logger = logging.getLogger("app.admin")
@@ -1449,6 +1462,104 @@ async def mute_conversation(thread_id: int) -> dict[str, object]:
     await c.conversations.set_ai_muted(thread_id, True)
     _audit("no_more_ai", "success", resource=f"thread:{thread_id}")
     return {"ok": True, "ai_muted": True}
+
+
+async def _resolve_order_for_thread(
+    c: Container, thread_id: int, order_ref: str
+) -> AuthorizedOrder | None:
+    """Re-fetch the order LIVE and ownership-check it against the thread's phone.
+
+    ``order_ref`` is the order NAME (``tavas9001``) the panel holds, or a full ``gid://`` (path
+    converter allows the slashes). Returns ``None`` for an unknown thread, an unfetchable/unknown
+    order, OR an order that does not belong to the thread's phone -- all collapse to one
+    non-enumerable 404 at the call site (Critical Rule 3)."""
+    phone = await c.conversations.get_user_id(thread_id)
+    if phone is None:
+        return None
+    if order_ref.startswith("gid://"):
+        return await resolve_by_gid(c.shopify, phone, order_ref)
+    return await resolve_by_order_name(c.shopify, phone, order_ref)
+
+
+@admin_router.get("/orders/{order_ref:path}/details", dependencies=[Depends(require_admin)])
+async def get_order_details(order_ref: str, thread_id: int = Query(...)) -> dict[str, object]:
+    """Live prefill for the editable Order Details panel: the order's current shipping address,
+    its tags (with the locked bot-managed ones flagged), and whether an address edit is allowed.
+
+    Read-only; makes one live Shopify order read (ownership-checked). Used only when the admin
+    actually opens the edit form, so normal browsing adds no Shopify calls."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_ref)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    controls = await load_controls(c.config)
+    locked = system_tags(controls)
+    order = auth.order
+    return {
+        "order_name": order.name,
+        "shipping_address": shipping_address_dict(order),
+        "tags": list(order.tags),
+        "system_tags": [t for t in order.tags if is_system_tag(t, locked)],
+        "address_editable": not (order.is_cancelled() or order.is_dispatched())
+        and order.shipping_address is not None,
+    }
+
+
+@admin_router.post("/orders/{order_ref:path}/details", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def update_order_details(
+    request: Request, order_ref: str, body: OrderDetailsRequest, response: Response
+) -> dict[str, object]:
+    """Write the admin's edits (shipping address and/or free tags) to Shopify, then refresh the
+    local mirror. Deterministic admin action -- no LLM, no send_decision (this is not a customer
+    message). Re-fetches the order LIVE and ownership-checks it before any mutation; refuses a
+    cancelled/dispatched order's address change (409); validates through core/address_rules (422
+    with field_errors); protects bot-managed system tags (422); and reports success ONLY after
+    Shopify confirms (on a Shopify userError/timeout it returns 502 and leaves the panel
+    unchanged, matching the sibling manual-reply endpoint's ``{"ok": false, "error": ...}``
+    shape)."""
+    c = get_container()
+    res = f"order:{order_ref[:64]}"
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_ref)
+    if auth is None:
+        _audit("order_details_update", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = f"order:{auth.order.name}"
+    controls = await load_controls(c.config)
+    try:
+        fresh = await apply_order_details(c, auth, controls, body)
+    except OrderEditRefused as exc:
+        _audit("order_details_update", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409, detail=REFUSAL_MESSAGES.get(exc.reason, "This order cannot be edited.")
+        ) from exc
+    except OrderEditInvalid as exc:
+        _audit("order_details_update", "invalid", resource=res)
+        raise HTTPException(
+            status_code=422, detail={"field_errors": exc.field_errors}
+        ) from exc
+    except SystemTagForbidden as exc:
+        _audit("order_details_update", "forbidden", resource=res)
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Bot-managed tags cannot be changed here.", "tags": exc.tags},
+        ) from exc
+    except ShopifyGraphQLError as exc:
+        _audit("order_details_update", "shopify_error", resource=res)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    except ShopifyError:
+        _audit("order_details_update", "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not reach Shopify. Nothing was changed."}
+    _audit("order_details_update", "success", resource=res)
+    return {
+        "ok": True,
+        "order_name": fresh.name,
+        "shipping_address": shipping_address_dict(fresh),
+        "tags": list(fresh.tags),
+    }
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

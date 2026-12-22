@@ -707,20 +707,13 @@ let activeFilterId = "all";
 // like the chips, but its value is restored from here).
 let templateFilterValue = "";
 
-// Readable labels for the known templates (Meta's approved copy isn't exposed to this page); any
-// other name falls back to underscores -> spaces, first letter capitalized.
+// Readable labels for the v2 templates (app/channels/v2_templates.py); Meta's approved copy isn't
+// exposed to this page. Only v2 templates are listed here and offered in the dropdown (owner
+// decision 2026-12-22): v1 names still appear in older threads' templates_sent but are filtered out
+// (see isV2TemplateName) so each readable label shows once, not duplicated by a v1 + v2 pair. Any
+// future v2 template falls back to underscores -> spaces, first letter capitalized, until labelled.
+// Kept in sync by test_template_filter_js.py, which fails if any V2_* constant has no label here.
 const TEMPLATE_LABELS = {
-  // v1 templates.
-  cod_confirmation: "COD confirmation",
-  cod_confirmmsg: "COD confirmed",
-  cod_cancel: "COD cancelled",
-  prepaid_order: "Prepaid order",
-  order_shipped: "Order shipped",
-  order_delivered: "Order delivered",
-  order_out_for_delivery: "Out for delivery",
-  order_delayed_in_transit: "Delayed in transit",
-  // v2 templates (app/channels/v2_templates.py). Kept in sync by test_template_filter_js.py, which
-  // fails if any V2_* constant has no label here.
   v2_address: "Address confirmation",
   v2_pincode_warning: "Pincode warning",
   v2_prepaid: "Prepaid order",
@@ -739,10 +732,19 @@ function templateLabel(name) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+// The single allowlist for the Template dropdown: a v2 template name carries the `v2_` prefix (the
+// V2_* constants in app/channels/v2_templates.py). Using the prefix means a future v2 template shows
+// automatically, and v1 names (cod_confirmation, order_shipped, ...) are excluded without a list.
+function isV2TemplateName(name) {
+  return typeof name === "string" && name.startsWith("v2_");
+}
+
 function distinctTemplateNames(threads) {
   const names = new Set();
   for (const t of threads) {
-    for (const name of (t.templates_sent || [])) names.add(name);
+    for (const name of (t.templates_sent || [])) {
+      if (isV2TemplateName(name)) names.add(name);
+    }
   }
   return [...names].sort();
 }
@@ -754,6 +756,9 @@ function renderTemplateFilter(container) {
   // seen across all loaded threads PLUS the current selection even when no loaded thread carries it
   // right now (a poll refreshing only newer rows must never drop the chosen option and silently
   // widen the view back to "All templates"); selection is restored from templateFilterValue.
+  // A selection persisted from the old v1 dropdown (or any non-v2 name) snaps back to "All
+  // templates" rather than lingering as a dead option that would hide every thread.
+  if (templateFilterValue && !isV2TemplateName(templateFilterValue)) templateFilterValue = "";
   const names = distinctTemplateNames(allThreads);
   if (templateFilterValue && !names.includes(templateFilterValue)) names.push(templateFilterValue);
   const select = document.createElement("select");

@@ -37,15 +37,28 @@ def _v2_template_names() -> list[str]:
     )
 
 
-def test_every_v2_template_has_a_readable_label() -> None:
+def _labelled_keys() -> set[str]:
     src = CHATS_JS.read_text(encoding="utf-8")
     block = re.search(r"const TEMPLATE_LABELS = \{(.*?)\};", src, re.DOTALL)
     assert block is not None, "TEMPLATE_LABELS object not found in chats.js"
-    labelled_keys = set(re.findall(r"(\w+):\s*\"", block.group(1)))
+    return set(re.findall(r"(\w+):\s*\"", block.group(1)))
+
+
+def test_every_v2_template_has_a_readable_label() -> None:
+    labelled_keys = _labelled_keys()
     names = _v2_template_names()
     assert names, "no V2_* template constants parsed from v2_templates.py"
     missing = [n for n in names if n not in labelled_keys]
     assert not missing, f"V2 templates without a TEMPLATE_LABELS entry: {missing}"
+
+
+def test_template_labels_contains_only_v2_keys() -> None:
+    # The dropdown is v2-only (owner decision 2026-12-22): every old v1 label entry
+    # (cod_confirmation, order_shipped, ...) must be gone so no readable label shows twice.
+    labelled_keys = _labelled_keys()
+    assert labelled_keys, "no label keys parsed from TEMPLATE_LABELS"
+    non_v2 = sorted(k for k in labelled_keys if not k.startswith("v2_"))
+    assert not non_v2, f"non-v2 template labels must be removed: {non_v2}"
 
 
 # --- node-driven behavioural tests -----------------------------------------------------------
@@ -82,6 +95,7 @@ function sliceBracketed(marker) {
 const pieces = [
   sliceBraced("const TEMPLATE_LABELS = {"),
   sliceBraced("function templateLabel("),
+  sliceBraced("function isV2TemplateName("),
   sliceBraced("function distinctTemplateNames("),
   sliceBracketed("const FILTERS = ["),
   sliceBraced("function applyThreadFilters("),
@@ -191,3 +205,43 @@ def test_distinct_template_options_still_listed_and_sorted() -> None:
     values = [o["value"] for o in out["options"]]  # type: ignore[index, union-attr]
     # "" (All templates) first, then the distinct loaded names sorted.
     assert values == ["", "v2_cod", "v2_prepaid"]
+
+
+@needs_node
+def test_v1_template_names_excluded_from_options() -> None:
+    # Older threads still carry v1 names in templates_sent, but the dropdown is v2-only now:
+    # a v1 name must never appear as an option (owner decision 2026-12-22).
+    threads = [
+        {"thread_id": 1, "templates_sent": ["cod_confirmation", "v2_cod"]},
+        {
+            "thread_id": 2,
+            "templates_sent": ["order_shipped", "order_confirmation_cod", "v2_prepaid"],
+        },
+    ]
+    out = _run({"op": "render", "allThreads": threads, "templateFilterValue": ""})
+    values = [o["value"] for o in out["options"]]  # type: ignore[index, union-attr]
+    assert values == ["", "v2_cod", "v2_prepaid"]
+    for v1 in ("cod_confirmation", "order_shipped", "order_confirmation_cod"):
+        assert v1 not in values
+
+
+@needs_node
+def test_v2_template_options_use_readable_labels() -> None:
+    # Each v2 option shows its readable label, not the underscores->spaces fallback.
+    threads = [{"thread_id": 1, "templates_sent": ["v2_cod", "v2_prepaid"]}]
+    out = _run({"op": "render", "allThreads": threads, "templateFilterValue": ""})
+    by_value = {o["value"]: o["text"] for o in out["options"]}  # type: ignore[index, union-attr]
+    assert by_value["v2_cod"] == "COD confirmation"
+    assert by_value["v2_prepaid"] == "Prepaid order"
+
+
+@needs_node
+def test_non_v2_selection_resets_to_all_templates() -> None:
+    # A selection persisted from the old v1 dropdown must snap back to "All templates" rather than
+    # lingering as a dead option that would hide every thread.
+    threads = [{"thread_id": 1, "templates_sent": ["v2_cod"]}]
+    out = _run({"op": "render", "allThreads": threads, "templateFilterValue": "cod_confirmation"})
+    values = [o["value"] for o in out["options"]]  # type: ignore[index, union-attr]
+    assert "cod_confirmation" not in values
+    assert out["selectValue"] == ""  # type: ignore[index, call-overload]
+    assert out["templateFilterValue"] == ""  # type: ignore[index, call-overload]

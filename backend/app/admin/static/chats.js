@@ -702,6 +702,80 @@ const FILTERS = [
   { id: "exchange_processed", label: "Exchanged", predicate: (t) => !!t.exchange_processed },
 ];
 let activeFilterId = "all";
+// Template dropdown selection ("" = All templates). Kept as module state so it survives the
+// renderFilterChips() rebuild on every poll/page render (the dropdown's DOM is recreated each time,
+// like the chips, but its value is restored from here).
+let templateFilterValue = "";
+
+// Readable labels for the known templates (Meta's approved copy isn't exposed to this page); any
+// other name falls back to underscores -> spaces, first letter capitalized.
+const TEMPLATE_LABELS = {
+  // v1 templates.
+  cod_confirmation: "COD confirmation",
+  cod_confirmmsg: "COD confirmed",
+  cod_cancel: "COD cancelled",
+  prepaid_order: "Prepaid order",
+  order_shipped: "Order shipped",
+  order_delivered: "Order delivered",
+  order_out_for_delivery: "Out for delivery",
+  order_delayed_in_transit: "Delayed in transit",
+  // v2 templates (app/channels/v2_templates.py). Kept in sync by test_template_filter_js.py, which
+  // fails if any V2_* constant has no label here.
+  v2_address: "Address confirmation",
+  v2_pincode_warning: "Pincode warning",
+  v2_prepaid: "Prepaid order",
+  v2_cod: "COD confirmation",
+  v2_dispatched: "Dispatched",
+  v2_out_for_delivery: "Out for delivery",
+  v2_delivered: "Delivered",
+  v2_delayed: "Delayed in transit",
+  v2_in_city: "In your city",
+  v2_rto: "Returned (RTO)",
+};
+
+function templateLabel(name) {
+  if (TEMPLATE_LABELS[name]) return TEMPLATE_LABELS[name];
+  const spaced = String(name).replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function distinctTemplateNames(threads) {
+  const names = new Set();
+  for (const t of threads) {
+    for (const name of (t.templates_sent || [])) names.add(name);
+  }
+  return [...names].sort();
+}
+
+function renderTemplateFilter(container) {
+  // Appended after the chips so it wraps onto its own line with them at the narrow (~400px) pane
+  // width. Like the chips, this filter is purely client-side: it narrows the LOADED threads (see
+  // applyThreadFilters), it does not re-query the server. Options are the distinct template names
+  // seen across all loaded threads PLUS the current selection even when no loaded thread carries it
+  // right now (a poll refreshing only newer rows must never drop the chosen option and silently
+  // widen the view back to "All templates"); selection is restored from templateFilterValue.
+  const names = distinctTemplateNames(allThreads);
+  if (templateFilterValue && !names.includes(templateFilterValue)) names.push(templateFilterValue);
+  const select = document.createElement("select");
+  select.id = "template-filter";
+  select.className = "template-filter";
+  const allOpt = document.createElement("option");
+  allOpt.value = "";
+  allOpt.textContent = "All templates";
+  select.appendChild(allOpt);
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = templateLabel(name);
+    select.appendChild(opt);
+  }
+  select.value = templateFilterValue;
+  select.addEventListener("change", () => {
+    templateFilterValue = select.value;
+    renderThreadRows(applyThreadFilters(allThreads));
+  });
+  container.appendChild(select);
+}
 
 function renderFilterChips() {
   const container = el("thread-filters");
@@ -721,13 +795,19 @@ function renderFilterChips() {
     });
     container.appendChild(btn);
   }
+  renderTemplateFilter(container);
 }
 
 function applyThreadFilters(threads) {
   // Search is now server-side (the `q` query param), so a match over the loaded page can no longer
-  // hide older chats -- only the client-only chips (Unread / Handed to human) filter here.
+  // hide older chats -- only the client-only chips (Unread / Handed to human) and the Template
+  // dropdown filter here. The template filter combines with the active chip (both must match).
   const chip = FILTERS.find((f) => f.id === activeFilterId) || FILTERS[0];
-  return threads.filter((t) => chip.predicate(t));
+  return threads.filter(
+    (t) =>
+      chip.predicate(t) &&
+      (templateFilterValue === "" || (t.templates_sent || []).includes(templateFilterValue))
+  );
 }
 
 // The full set of threads currently loaded into the pane: the first page plus every "Load older"
@@ -1032,8 +1112,11 @@ let threadSnapshotKey = "";
 let threadActivitySnapshot = null;
 
 function threadListKey(threads) {
+  // templates_sent is folded in so a NEW template send to an already-loaded thread flips the key
+  // and the poll re-renders -- keeping the Template dropdown's option list fresh (per the
+  // error_learnings lesson: a diff key must cover every field the UI renders).
   return threads
-    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted)
+    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted + ":" + (t.templates_sent || []).join(","))
     .join("|");
 }
 

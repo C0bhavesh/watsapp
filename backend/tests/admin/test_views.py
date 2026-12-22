@@ -3550,3 +3550,70 @@ def test_thread_list_detail_and_activity_report_case_open(
     monkeypatch.setattr(get_container().cases, "get_open", boom)
     monkeypatch.setattr(get_container().cases, "open_case_conversation_ids", boom)
     assert flags() == (False, False, False)
+
+
+def _seed_sent_template(phone_e164: str, order_gid: str, template: str) -> None:
+    async def _do() -> None:
+        c = get_container()
+        mapping = MappingUpsert(
+            order_gid=order_gid,
+            order_name="tavastmpl",
+            order_number_int=3,
+            phone_e164=phone_e164,
+            customer_name="Suman",
+            email=None,
+            language="en",
+            financial_status_at_create="PENDING",
+            is_cod=True,
+        )
+        draft = OutboundDraft(
+            dedupe_key=f"order_created:{order_gid}",
+            kind="order_confirmation",
+            phone_e164=phone_e164,
+            payload_json=json.dumps({"template": template}),
+        )
+        result = await c.ingest.ingest_order_created(
+            f"wh-{order_gid}", "orders/create", mapping, draft
+        )
+        assert result.outbound_id is not None
+        await c.ingest.mark_outbound_sent(result.outbound_id, f"wamid.{order_gid}")
+
+    asyncio.run(_do())
+
+
+def test_conversations_list_reports_templates_sent(client: TestClient) -> None:
+    login(client)
+    phone = "+919000000201"
+    phone_none = "+919000000202"
+    # two SENT templates + one QUEUED (never went out, must be excluded) for `phone`.
+    _seed_sent_template(phone, "gid://o/tmpl1", "cod_confirmation")
+    _seed_sent_template(phone, "gid://o/tmpl2", "prepaid_order")
+    _seed_outbound_at(phone, "gid://o/tmpl3", json.dumps({"template": "order_shipped"}))  # queued
+    _send_ai_message(phone_none, "hi", "hello there")
+
+    rows = client.get("/admin/conversations").json()["threads"]
+    by_phone = {r["phone"]: r for r in rows}
+
+    assert by_phone[phone]["templates_sent"] == ["cod_confirmation", "prepaid_order"]
+    assert by_phone[phone_none]["templates_sent"] == []
+
+
+def test_conversations_list_degrades_when_templates_lookup_raises(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The batched templates_sent lookup touches outbound_messages, which can be mid-migration in
+    # some environments. A failure there must drop the template badges (templates_sent == []), never
+    # 500 the whole thread list -- same degrade-to-empty guard as exchanges / open cases.
+    login(client)
+    phone = "+919000000301"
+    _seed_sent_template(phone, "gid://o/degrade1", "cod_confirmation")
+
+    async def _boom(_phones: list[str]) -> dict[str, list[str]]:
+        raise RuntimeError("outbound_messages unavailable")
+
+    monkeypatch.setattr(get_container().ingest, "templates_sent_by_phones", _boom)
+
+    resp = client.get("/admin/conversations")
+    assert resp.status_code == 200
+    by_phone = {r["phone"]: r for r in resp.json()["threads"]}
+    assert by_phone[phone]["templates_sent"] == []

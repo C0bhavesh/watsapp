@@ -1011,6 +1011,39 @@ class PostgresIngestStore:
             for r in rows
         ]
 
+    async def templates_sent_by_phones(self, phones: list[str]) -> dict[str, list[str]]:
+        # Batched sibling of find_outbound_by_phone for the admin thread-list Template filter (see
+        # the IngestStore protocol docstring). Only rows that ACTUALLY went out count -- state =
+        # 'sent' (a queued/suppressed/failed/undeliverable row never reached the customer), the same
+        # "went out" definition find_last_v2_outbound uses. ONE round trip (phone_e164 = ANY($1),
+        # like ExchangeStore.list_for_phones).
+        #
+        # The template name is pulled out in SQL with substring() over a POSIX regex and the result
+        # de-duplicated with DISTINCT, so the fetch is bounded by distinct (phone, template) pairs
+        # rather than every sent message -- a chatty customer no longer streams thousands of rows
+        # into Python. substring() over text NEVER raises (a non-matching or malformed payload just
+        # yields NULL, filtered out below), so it keeps the same malformed-legacy-payload tolerance
+        # a ::jsonb cast would lose: one bad row degrades to "no template", it does not fail the
+        # whole page query. Template names are [a-z0-9_] with no quotes, so "([^"]*)" captures the
+        # name exactly; \s* absorbs compact or pretty-printed JSON.
+        if not phones:
+            return {}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                r"""SELECT DISTINCT phone_e164,
+                           substring(payload_json FROM '"template"\s*:\s*"([^"]*)"') AS template
+                    FROM outbound_messages
+                    WHERE phone_e164 = ANY($1) AND state = 'sent'""",
+                phones,
+            )
+        grouped: dict[str, set[str]] = {}
+        for r in rows:
+            name = r["template"]
+            if not isinstance(name, str) or not name:
+                continue
+            grouped.setdefault(str(r["phone_e164"]), set()).add(name)
+        return {phone: sorted(names) for phone, names in grouped.items()}
+
     async def save_inbound_image(
         self, phone_e164: str, wamid: str, mime_type: str, image_bytes: bytes
     ) -> int:

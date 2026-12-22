@@ -580,6 +580,15 @@ class IngestStore(Protocol):
         self, phone_e164: str, limit: int = 100
     ) -> list[OutboundEntry]: ...
 
+    # Page-wide batched template-name lookup for the admin thread-list Template filter: returns
+    # {phone_e164: sorted distinct template names} across outbound rows that ACTUALLY went out
+    # (state == 'sent', the same "went out" definition find_last_v2_outbound uses -- a queued /
+    # suppressed / failed / undeliverable row never reached the customer). The template name lives
+    # in payload_json under "template" (language is a separate field, so Hindi and English sends of
+    # the same template collapse to one name). A phone with no such row is absent from the dict;
+    # an empty `phones` returns {}. ONE round trip, mirroring ExchangeStore.list_for_phones.
+    async def templates_sent_by_phones(self, phones: list[str]) -> dict[str, list[str]]: ...
+
     async def save_inbound_image(
         self, phone_e164: str, wamid: str, mime_type: str, image_bytes: bytes
     ) -> int: ...

@@ -431,3 +431,28 @@ def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> No
     js = client.get("/admin/ui/chats.js").text
     assert "autoGrowReplyInput" in js
     assert "e.shiftKey" in js
+
+
+def test_chats_js_has_template_filter_dropdown(client: TestClient) -> None:
+    # A "Template" dropdown next to the chips filters threads to those sent a chosen template
+    # (Hindi + English together -- the filter is by template NAME, not language). "All templates"
+    # is the default option; selection is held in templateFilterValue so it survives re-renders.
+    js = client.get("/admin/ui/chats.js").text
+    assert "template-filter" in js
+    assert "templateFilterValue" in js
+    assert "distinctTemplateNames" in js
+    assert "All templates" in js
+    assert "templates_sent" in js
+
+
+def test_chats_js_template_filter_combines_with_chips(client: TestClient) -> None:
+    # The template dropdown must AND with the active chip predicate in applyThreadFilters, not
+    # replace it, so "Unread" + "COD confirmation" shows only unread COD-sent threads.
+    js = client.get("/admin/ui/chats.js").text
+    assert "chip.predicate(t)" in js
+    assert 'templateFilterValue === ""' in js
+
+
+def test_chats_html_has_template_filter_css(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    assert ".template-filter" in html

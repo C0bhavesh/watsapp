@@ -1201,6 +1201,10 @@ def _order_summary(
         "is_cod": order.is_cod(),
         "total_amount": order.total.amount if order.total else None,
         "total_currency": order.total.currency if order.total else None,
+        # The COD balance still due on delivery, shown alongside the total on a partial-COD order
+        # (e.g. a ₹99 advance on a ₹1,049 order -> "950.00"). None for prepaid, fully-unpaid COD,
+        # and any missing/zero/unparseable outstanding -- the panel then shows the plain total.
+        "amount_due_on_delivery": order.cod_balance_due(),
         "tags": list(order.tags),
         "tracking_company": tracking_company,
         "tracking_number": tracking_number,

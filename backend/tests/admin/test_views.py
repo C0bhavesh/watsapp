@@ -1023,6 +1023,43 @@ def test_conversation_thread_includes_order_summary(client: TestClient) -> None:
     assert summary["total_currency"] == "INR"
     assert "vip" in summary["tags"]
     assert summary["tracking_company"] is None
+    # Fully-unpaid COD (no advance paid): no distinct balance -> plain total, no due-on-delivery.
+    assert summary["amount_due_on_delivery"] is None
+
+
+def test_conversation_thread_order_summary_partial_cod_shows_balance_due(
+    client: TestClient,
+) -> None:
+    login(client)
+    normalized = "+919876540099"
+    order = order_from_webhook_payload(
+        {
+            "admin_graphql_api_id": "gid://shopify/Order/orderspartialcod",
+            "name": "tavas6581",
+            "phone": normalized,
+            "financial_status": "partially_paid",
+            "fulfillment_status": None,
+            "cancelled_at": None,
+            "tags": "COD",
+            "payment_gateway_names": ["Cash on Delivery (COD)"],
+            "total_price": "1049.00",
+            "total_outstanding": "950.00",
+            "currency": "INR",
+            "updated_at": "2026-12-22T10:00:00+05:30",
+        }
+    )
+    assert order is not None
+    asyncio.run(get_container().ingest.upsert_order_mirror(order))
+
+    thread_id = asyncio.run(get_container().conversations.get_or_create(normalized))
+    resp = client.get(f"/admin/conversations/{thread_id}")
+
+    assert resp.status_code == 200
+    summary = resp.json()["orders"][0]
+    assert summary["total_amount"] == "1049.00"
+    assert summary["total_currency"] == "INR"
+    # ₹99 advance -> ₹950 still due on delivery, surfaced alongside the total.
+    assert summary["amount_due_on_delivery"] == "950.00"
 
 
 def test_conversation_thread_order_summary_includes_fulfillments(client: TestClient) -> None:

@@ -276,6 +276,25 @@ class Order:
                 return parsed
         return ""
 
+    def cod_balance_due(self) -> str | None:
+        """The still-outstanding COD balance to surface ALONGSIDE the order total in the admin
+        panel's Amount line (e.g. "950.00" on a ₹1,049 COD order with a ₹99 advance already paid),
+        or ``None`` when nothing extra should be shown. Deliberately narrower than
+        ``cash_due_amount()`` (which always reports a figure, falling back to the total): this is
+        the "is there a DISTINCT balance worth showing?" predicate. Returns ``None`` for a non-COD
+        order, a missing/unparseable/non-finite/negative ``total_outstanding``, a zero balance, or
+        an outstanding equal to the total (fully-unpaid COD) -- each of those keeps the plain
+        "Amount: <total>" display. Compared as ``Decimal`` so "1049" and "1049.00" count equal."""
+        if not self.is_cod():
+            return None
+        outstanding = parse_amount(self.total_outstanding)
+        if outstanding is None or is_zero_amount(outstanding):
+            return None
+        total = parse_amount(self.total.amount) if self.total else None
+        if total is None or Decimal(outstanding) == Decimal(total):
+            return None
+        return outstanding
+
     def is_cod(self) -> bool:
         if any("cash on delivery" in g.lower() for g in self.payment_gateway_names):
             return True

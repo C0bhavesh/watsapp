@@ -148,6 +148,87 @@ def test_cash_due_amount_zero_outstanding_reports_zero_figure() -> None:
     assert o.cash_due_amount() == "0.00"
 
 
+# ---------------------------------------------------------------------------
+# cod_balance_due(): the admin Amount-line "due on delivery" predicate. Unlike cash_due_amount()
+# (which always reports a figure), this returns the outstanding ONLY when it is a distinct balance
+# worth surfacing alongside the total, else None (keep the plain "Amount: <total>" display).
+# ---------------------------------------------------------------------------
+def test_cod_balance_due_partial_cod_returns_outstanding() -> None:
+    # ₹99 advance on a ₹1,049 COD order -> ₹950 due on delivery, shown alongside the total.
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money("1049.00", "INR"),
+        total_outstanding="950.00",
+    )
+    assert o.cod_balance_due() == "950.00"
+
+
+def test_cod_balance_due_fully_unpaid_cod_is_none() -> None:
+    # outstanding == total -> no extra information, keep the plain total.
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money("1049.00", "INR"),
+        total_outstanding="1049.00",
+    )
+    assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_fully_unpaid_cod_different_format_is_none() -> None:
+    # "1049" vs "1049.00" are the same amount -> compared as Decimals, still None.
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money("1049.00", "INR"),
+        total_outstanding="1049",
+    )
+    assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_prepaid_is_none() -> None:
+    o = make_order(
+        payment_gateway_names=("Razorpay",),
+        total=Money("1049.00", "INR"),
+        total_outstanding="950.00",
+    )
+    assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_cod_null_outstanding_is_none() -> None:
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money("1049.00", "INR"),
+        total_outstanding=None,
+    )
+    assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_cod_unparseable_outstanding_is_none() -> None:
+    for bad in ("not-a-number", "NaN", "-5.00"):
+        o = make_order(
+            payment_gateway_names=("Cash on Delivery (COD)",),
+            total=Money("1049.00", "INR"),
+            total_outstanding=bad,
+        )
+        assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_cod_zero_outstanding_is_none() -> None:
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money("1049.00", "INR"),
+        total_outstanding="0.00",
+    )
+    assert o.cod_balance_due() is None
+
+
+def test_cod_balance_due_cod_no_total_is_none() -> None:
+    o = make_order(
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=None,
+        total_outstanding="950.00",
+    )
+    assert o.cod_balance_due() is None
+
+
 def test_is_cancelled() -> None:
     assert make_order(cancelled_at="2026-07-28T00:00:00Z").is_cancelled()
     assert not make_order().is_cancelled()

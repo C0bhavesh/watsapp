@@ -142,10 +142,10 @@
     #order-empty { font-size: .82rem; color: #667781; }
     #order-number { font-size: .95rem; font-weight: 700; margin-bottom: .5rem; }
     #order-customer, #order-products, #order-detail, #order-tags, #order-exchange,
-    #order-exchange-start {
+    #order-exchange-start, #order-items-edit {
       margin-top: .6rem; border-top: 1px solid #e9edef; padding-top: .6rem; }
     #order-customer h4, #order-products h4, #order-detail h4, #order-tags h4, #order-exchange h4,
-    #order-exchange-start h4 {
+    #order-exchange-start h4, #order-items-edit h4 {
       font-size: .78rem; color: #667781; margin-bottom: .4rem; }
     .ex-eligibility { font-size: .78rem; margin-bottom: .5rem; }
     .ex-eligibility.ex-ok { color: #00855f; }
@@ -194,6 +194,26 @@
     .oe-chip-x { background: none; border: none; color: inherit; cursor: pointer; font-size: .8rem;
       padding: 0 0 0 .2rem; }
     .oe-lock { font-size: .7rem; }
+
+    /* order_items_edit.js (editable Products + Amount) */
+    .oie-line { display: flex; flex-direction: column; gap: .25rem; margin-bottom: .55rem;
+      padding-bottom: .5rem; border-bottom: 1px dashed #e9edef; }
+    .oie-line-title { font-size: .78rem; color: #3b4a54; font-weight: 600; }
+    .oie-row { display: flex; align-items: center; gap: .4rem; }
+    .oie-select, .oie-qty { padding: .35rem .4rem; border: 1px solid #d1d7db; border-radius: 6px;
+      font-size: .76rem; background: #fff; }
+    .oie-select { flex: 1; }
+    .oie-qty { width: 4rem; }
+    .oie-remove { background: none; border: none; color: #b00020; cursor: pointer; font-size: .74rem; }
+    .oie-add-row { display: flex; gap: .4rem; margin: .4rem 0; }
+    .oie-add-row input { flex: 1; padding: .35rem .4rem; border: 1px solid #d1d7db;
+      border-radius: 6px; font-size: .76rem; }
+    .oie-search-result { font-size: .76rem; padding: .3rem .4rem; cursor: pointer;
+      border: 1px solid #e9edef; border-radius: 6px; margin-bottom: .25rem; }
+    .oie-search-result:hover { background: #f0f2f5; }
+    .oie-total-row { display: flex; align-items: center; gap: .4rem; margin-top: .4rem; }
+    .oie-summary { font-size: .76rem; color: #3b4a54; white-space: pre-wrap; margin: .4rem 0; }
+    .oie-added { font-size: .76rem; color: #0d47a1; margin-bottom: .25rem; }
 
     .status { font-size: .78rem; padding: .3rem 1rem; color: #dc2626; }
   </style>
@@ -247,6 +267,7 @@
       <div id="order-number"></div>
       <div id="order-customer"></div>
       <div id="order-products"></div>
+      <div id="order-items-edit"></div>
       <div id="order-detail"></div>
       <div id="order-fulfil" style="display:none"></div>
       <div id="order-paid" style="display:none"></div>
@@ -263,6 +284,8 @@
   <script src="order_fulfil.js"></script>
   <script src="order_paid.js"></script>
   <script src="order_cancel.js"></script>
+
+  <script src="order_items_edit.js"></script>
   <script src="chats.js"></script>
 </body>
 </html>

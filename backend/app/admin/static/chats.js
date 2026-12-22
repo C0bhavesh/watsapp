@@ -495,6 +495,15 @@ function renderOrderDetail(order) {
   if (window.OrderFulfil) window.OrderFulfil.render(order, actionCtx);
   if (window.OrderPaid) window.OrderPaid.render(order, actionCtx);
   if (window.OrderCancel) window.OrderCancel.render(order, actionCtx);
+
+  // Editable Products + Amount (order_items_edit.js). Guarded like the others so a missing script
+  // never breaks the panel. reload re-fetches the thread so the panel re-renders Shopify's truth.
+  if (window.OrderItemsEdit) {
+    window.OrderItemsEdit.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
 }
 
 // The 6 fixed stages of ExchangeStatus (app/core/exchange_models.py) -- no courier/QC
@@ -609,6 +618,7 @@ function renderOrderPanel(orders) {
     el("order-number").textContent = "";
     el("order-customer").innerHTML = "";
     el("order-products").innerHTML = "";
+    if (el("order-items-edit")) el("order-items-edit").innerHTML = "";
     if (el("order-tags")) el("order-tags").innerHTML = "";
     el("order-exchange").innerHTML = "";
     el("order-exchange").style.display = "none";

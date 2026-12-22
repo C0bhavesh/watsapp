@@ -1,0 +1,401 @@
+"""Admin editable Order Items panel (NEW feature): edit the products + amount on an order.
+
+Admin-only, no LLM, no automatic trigger. The HTTP wiring lives in ``admin/router.py``; this module
+holds the request models, the pure validation/plan-building helpers, and the two orchestration entry
+points ``build_order_items_dialog`` (read-only dialog data) and ``apply_order_items_edit`` (the one
+atomic write).
+
+Owner decisions (2026-12-22):
+- A line's variant may be swapped to ANY variant of the SAME product (size/colour change) with NO
+  stock check -- a merchant-disabled/out-of-stock variant is still swappable (the team handles a
+  stock-out afterwards, exactly as the customer size-change flow does). The quantity of a line may
+  be changed, and a line may be removed (quantity 0). A DIFFERENT product may be added (the admin
+  searches products, then picks a variant); again no stock check.
+- The admin may set a target order TOTAL. The server computes the delta against the post-item-edit
+  calculated total and applies the right edit: a lower target -> a fixed-amount line-item discount;
+  a higher target -> a custom "Price adjustment" line. The dialog pre-fills the field with the live
+  total and shows old -> new in the confirm step.
+- NO customer message or reminder is involved; ``orderEditCommit`` always runs with
+  ``notifyCustomer: false`` (handled in the client).
+
+Safety: the order is re-fetched LIVE and ownership-checked before anything (the browser's view is
+never trusted); a cancelled or already-dispatched order is refused; every variant id is validated
+against the order's own product (a swap) or the chosen product (an addition) read live from Shopify;
+quantities and the amount are bounded. The whole edit is applied atomically by
+``ShopifyClient.edit_order_items`` (begin -> ops -> commit): a failure at any step before commit
+leaves the order untouched. The local mirror is refreshed only after Shopify confirms.
+"""
+
+import asyncio
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+
+from pydantic import BaseModel, Field
+
+from app.core.size_change import live_lines
+from app.deps import Container
+from app.shopify.errors import ShopifyError
+from app.shopify.models import (
+    AuthorizedOrder,
+    LineAdd,
+    LineEdit,
+    LineItem,
+    Money,
+    Order,
+    ProductVariantInfo,
+)
+
+# conversations.id is a bigserial (bigint); bound thread_id to a positive signed-64-bit range so a
+# junk/overflowing id is a clean 422 at the edge, never a downstream 500 on the lookup.
+_MAX_THREAD_ID = 2**63 - 1
+# A single line's quantity cap -- generous for a boutique order, but far below anything that could
+# be used to inflate a response or abuse the edit. Removal is expressed as quantity 0.
+_MAX_QTY = 1000
+# Upper bound on a target order total (INR). Finite, non-negative and <= this, at most 2 decimals.
+_MAX_AMOUNT = Decimal("10000000")
+
+
+class LineEditRequest(BaseModel):
+    """One change to an existing order line. ``line_index`` is 1-based into the order's LIVE lines
+    (``core.size_change.live_lines``). ``new_variant_id`` set = swap the line to that variant;
+    omitted/None = keep the current variant. ``quantity`` is the desired final quantity (0 removes
+    the line); a swap requires quantity >= 1."""
+
+    line_index: int = Field(ge=1)
+    new_variant_id: str | None = Field(default=None, max_length=256)
+    quantity: int = Field(ge=0, le=_MAX_QTY)
+
+
+class LineAddRequest(BaseModel):
+    """A different product to add. ``product_id`` is the product chosen from search; ``variant_id``
+    must be one of that product's variants (validated live). ``quantity`` >= 1."""
+
+    product_id: str = Field(max_length=256)
+    variant_id: str = Field(max_length=256)
+    quantity: int = Field(ge=1, le=_MAX_QTY)
+
+
+class OrderItemsEditRequest(BaseModel):
+    """One admin save of the Order Items panel. Any of the three sections may be present; an empty
+    request (nothing changed) is a no-op success with no Shopify call. ``target_total`` is a plain
+    decimal string (e.g. ``"899.00"``); omitted/None leaves the amount to the item edits."""
+
+    thread_id: int = Field(ge=1, le=_MAX_THREAD_ID)
+    line_edits: list[LineEditRequest] = Field(default_factory=list, max_length=50)
+    additions: list[LineAddRequest] = Field(default_factory=list, max_length=50)
+    target_total: str | None = Field(default=None, max_length=32)
+
+
+class OrderItemsEditRefused(Exception):
+    """The edit is refused on a cancelled / already-dispatched order (-> 409)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class OrderItemsEditInvalid(Exception):
+    """The request is malformed for this order -- unknown line, foreign/unknown variant, a swap to
+    quantity 0, a duplicate target, or a bad target amount (-> 422)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+@dataclass(frozen=True)
+class OrderItemsEditOutcome:
+    """Result of an applied (or no-op) edit. ``changed`` is False for a true no-op (no Shopify
+    call). ``confirmed`` is True when Shopify was re-read and the mirror refreshed (``order`` is
+    then Shopify's truth); False when the commit succeeded but the read-back failed (the edit
+    stands; the panel must reload). ``old_total``/``new_total`` drive the before/after summary."""
+
+    order: Order
+    changed: bool
+    confirmed: bool
+    old_total: Money | None
+    new_total: Money | None
+
+
+REFUSAL_MESSAGES: dict[str, str] = {
+    "cancelled": "This order is cancelled; its items can no longer be edited.",
+    "dispatched": "This order is already dispatched; its items can no longer be edited.",
+}
+
+
+def items_refusal(order: Order) -> str | None:
+    """The reason an items edit would be refused, or ``None`` if it is currently editable."""
+    if order.is_cancelled():
+        return "cancelled"
+    if order.is_dispatched():
+        return "dispatched"
+    return None
+
+
+def parse_target_total(raw: str | None, currency: str) -> Money | None:
+    """Parse the admin's target-total string into a ``Money``, or ``None`` when not supplied.
+
+    Rejects (``OrderItemsEditInvalid``) anything that is not a finite, non-negative decimal with at
+    most two fractional digits and within ``_MAX_AMOUNT`` -- so NaN/Infinity, a negative, an
+    over-precise or oversized amount, or junk never reaches a Shopify money field."""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = Decimal(text)
+    except (InvalidOperation, ValueError) as exc:
+        raise OrderItemsEditInvalid("Enter a valid amount.") from exc
+    if not value.is_finite():
+        raise OrderItemsEditInvalid("Enter a valid amount.")
+    if value < 0:
+        raise OrderItemsEditInvalid("The amount cannot be negative.")
+    if value > _MAX_AMOUNT:
+        raise OrderItemsEditInvalid("That amount is too large.")
+    # value is finite (checked above), so its exponent is an int; narrow for mypy before negating.
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and -exponent > 2:
+        raise OrderItemsEditInvalid("The amount can have at most two decimal places.")
+    return Money(amount=str(value.quantize(Decimal("0.01"))), currency=currency)
+
+
+def variant_label(variant: ProductVariantInfo) -> str:
+    """A human label for the swap picker: the variant title, or its option values joined."""
+    if variant.title:
+        return variant.title
+    return " / ".join(value for _, value in variant.selected_options) or variant.gid
+
+
+def _variant_in(variants: list[ProductVariantInfo], gid: str) -> bool:
+    return any(v.gid == gid for v in variants)
+
+
+async def _variants_by_product(
+    c: Container, product_gids: list[str]
+) -> dict[str, list[ProductVariantInfo]]:
+    """Live variants for each DISTINCT product gid, fetched concurrently. A ``ShopifyError`` on any
+    fetch propagates (clean 5xx upstream) -- a half-read catalog must never validate an edit."""
+    distinct = list(dict.fromkeys(product_gids))
+    results = await asyncio.gather(*(c.shopify.get_product_variants(gid) for gid in distinct))
+    return dict(zip(distinct, results, strict=True))
+
+
+def line_dict(index: int, line: LineItem, variants: list[ProductVariantInfo]) -> dict[str, object]:
+    """The dialog shape for one editable line: current variant + quantity + the swap options."""
+    return {
+        "index": index,
+        "title": line.title,
+        "variant_title": line.variant_title,
+        "variant_id": line.variant_gid,
+        "quantity": line.live_quantity,
+        "price_amount": line.price.amount if line.price else None,
+        "price_currency": line.price.currency if line.price else None,
+        "product_id": line.product_gid,
+        "variants": [
+            {
+                "variant_id": v.gid,
+                "label": variant_label(v),
+                "price": v.price,
+                "available": v.available_for_sale,
+            }
+            for v in variants
+        ],
+    }
+
+
+async def build_product_search(
+    c: Container, query: str, limit: int = 8
+) -> dict[str, object]:
+    """Catalog search for the "Add product" picker: each matching active product with its sellable
+    variants inline (so the admin can pick a variant in one step). Reuses
+    ``ShopifyClient.search_products`` (query always AND-ed with ``status:active``, input sanitised
+    there) then one ``get_product_variants`` per hit, concurrently. ``None`` from search_products
+    (no searchable term) or an empty catalog match both yield an empty ``products`` list. A
+    ``ShopifyError`` propagates (clean 5xx upstream)."""
+    products = await c.shopify.search_products(query, limit)
+    if not products:
+        return {"products": []}
+    variants = await asyncio.gather(
+        *(c.shopify.get_product_variants(p.gid) for p in products)
+    )
+    return {
+        "products": [
+            {
+                "product_id": p.gid,
+                "title": p.title,
+                "variants": [
+                    {
+                        "variant_id": v.gid,
+                        "label": variant_label(v),
+                        "price": v.price,
+                        "available": v.available_for_sale,
+                    }
+                    for v in product_variants
+                ],
+            }
+            for p, product_variants in zip(products, variants, strict=True)
+        ]
+    }
+
+
+async def build_order_items_dialog(c: Container, auth: AuthorizedOrder) -> dict[str, object]:
+    """Read-only dialog data: each live line with its product's variants (for the swap picker), the
+    live total (pre-fill for "New total"), and whether the order is editable. One live order read
+    already happened (ownership check); this makes one ``get_product_variants`` per distinct product
+    on the order, concurrently. A ``ShopifyError`` on a variants read propagates (clean 5xx)."""
+    order = auth.order
+    lines = live_lines(order)
+    product_gids = [line.product_gid for line in lines if line.product_gid is not None]
+    variants_by_product = await _variants_by_product(c, product_gids)
+    return {
+        "order_name": order.name,
+        "editable": items_refusal(order) is None,
+        "total_amount": order.total.amount if order.total else None,
+        "total_currency": order.total.currency if order.total else None,
+        "lines": [
+            line_dict(
+                i,
+                line,
+                variants_by_product.get(line.product_gid, []) if line.product_gid else [],
+            )
+            for i, line in enumerate(lines, 1)
+        ],
+    }
+
+
+def _build_line_edits(
+    lines: list[LineItem],
+    requests: list[LineEditRequest],
+    variants_by_product: dict[str, list[ProductVariantInfo]],
+) -> list[LineEdit]:
+    """Validate and build the existing-line edits, dropping ones that change nothing.
+
+    Raises ``OrderItemsEditInvalid`` on an unknown line, a line with no variant, a swap to a variant
+    that is not on the line's product, a swap-and-remove (quantity 0), a duplicate target line, or
+    two edits that would resolve to the same variant (the atomic session could not tell them
+    apart)."""
+    seen_indexes: set[int] = set()
+    edits: list[LineEdit] = []
+    seen_variants: set[str] = set()
+    for req in requests:
+        if not 1 <= req.line_index <= len(lines):
+            raise OrderItemsEditInvalid("Choose a valid line to edit.")
+        if req.line_index in seen_indexes:
+            raise OrderItemsEditInvalid("The same line was edited twice.")
+        seen_indexes.add(req.line_index)
+        line = lines[req.line_index - 1]
+        if line.variant_gid is None:
+            raise OrderItemsEditInvalid("This line has no variant and cannot be edited.")
+        swap = req.new_variant_id is not None and req.new_variant_id != line.variant_gid
+        if swap:
+            if req.quantity == 0:
+                raise OrderItemsEditInvalid("Remove the line instead of swapping it to nothing.")
+            product_variants = variants_by_product.get(line.product_gid or "", [])
+            if req.new_variant_id is None or not _variant_in(
+                product_variants, req.new_variant_id
+            ):
+                raise OrderItemsEditInvalid("That variant is not available for this product.")
+        changed = swap or req.quantity != line.live_quantity
+        if not changed:
+            continue
+        if line.variant_gid in seen_variants:
+            raise OrderItemsEditInvalid(
+                "Two lines share the same variant and cannot both be edited here."
+            )
+        seen_variants.add(line.variant_gid)
+        edits.append(
+            LineEdit(
+                variant_gid=line.variant_gid,
+                new_variant_gid=req.new_variant_id if swap else None,
+                quantity=req.quantity,
+            )
+        )
+    return edits
+
+
+def _build_additions(
+    requests: list[LineAddRequest],
+    variants_by_product: dict[str, list[ProductVariantInfo]],
+) -> list[LineAdd]:
+    """Validate and build the product additions. Raises ``OrderItemsEditInvalid`` when a variant is
+    not one of its stated product's live variants."""
+    additions: list[LineAdd] = []
+    for req in requests:
+        product_variants = variants_by_product.get(req.product_id, [])
+        if not _variant_in(product_variants, req.variant_id):
+            raise OrderItemsEditInvalid("That variant is not available for the chosen product.")
+        additions.append(LineAdd(variant_gid=req.variant_id, quantity=req.quantity))
+    return additions
+
+
+async def apply_order_items_edit(
+    c: Container, auth: AuthorizedOrder, req: OrderItemsEditRequest
+) -> OrderItemsEditOutcome:
+    """Validate everything, apply the whole edit atomically, then refresh the mirror.
+
+    Raises (before any mutation) ``OrderItemsEditRefused`` (409) / ``OrderItemsEditInvalid`` (422).
+    A true no-op (no changing line edit, no addition, no effective total change) returns a confirmed
+    outcome on the live order with ``changed=False`` and no Shopify call. Otherwise the edit is
+    applied by ``ShopifyClient.edit_order_items`` as one atomic begin->commit; any failure there
+    propagates (a ``ShopifyError``/``SizeEditError`` with nothing committed). After a successful
+    commit the order is re-read and the mirror refreshed -- if THAT read/mirror write fails the edit
+    still stands, so the outcome is ``confirmed=False`` (not an error)."""
+    order = auth.order
+    reason = items_refusal(order)
+    if reason is not None:
+        raise OrderItemsEditRefused(reason)
+
+    currency = order.total.currency if order.total else "INR"
+    target = parse_target_total(req.target_total, currency)
+    # A target equal to the current live total is not a change (the pre-fill posted back unchanged).
+    if target is not None and order.total is not None:
+        try:
+            if Decimal(target.amount) == Decimal(order.total.amount):
+                target = None
+        except InvalidOperation:  # order.total.amount is Shopify-sourced; never trust it blindly
+            pass
+
+    lines = live_lines(order)
+    # Collect the products we must read live to validate swaps + additions (not the whole order).
+    product_gids: list[str] = []
+    for edit_req in req.line_edits:
+        if 1 <= edit_req.line_index <= len(lines):
+            line = lines[edit_req.line_index - 1]
+            if (
+                edit_req.new_variant_id is not None
+                and edit_req.new_variant_id != line.variant_gid
+                and line.product_gid is not None
+            ):
+                product_gids.append(line.product_gid)
+    product_gids.extend(add_req.product_id for add_req in req.additions)
+    variants_by_product = await _variants_by_product(c, product_gids) if product_gids else {}
+
+    line_edits = _build_line_edits(lines, req.line_edits, variants_by_product)
+    additions = _build_additions(req.additions, variants_by_product)
+
+    if not line_edits and not additions and target is None:
+        return OrderItemsEditOutcome(
+            order=order,
+            changed=False,
+            confirmed=True,
+            old_total=order.total,
+            new_total=order.total,
+        )
+
+    await c.shopify.edit_order_items(
+        auth, line_edits=line_edits, additions=additions, target_total=target
+    )
+
+    old_total = order.total
+    try:
+        fresh = await c.shopify.get_order(order.gid)
+    except ShopifyError:
+        return OrderItemsEditOutcome(order, True, False, old_total, target or old_total)
+    if fresh is None:
+        return OrderItemsEditOutcome(order, True, False, old_total, target or old_total)
+    try:
+        await c.ingest.upsert_order_mirror(fresh)
+    except ShopifyError:
+        return OrderItemsEditOutcome(fresh, True, False, old_total, fresh.total)
+    return OrderItemsEditOutcome(fresh, True, True, old_total, fresh.total)

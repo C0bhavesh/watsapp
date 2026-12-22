@@ -10,7 +10,7 @@ from app.channels.copy import EMPTY_PARAM_PLACEHOLDER
 from app.core.address_rules import address_line
 from app.core.language_pref import Lang
 from app.core.rto_reason import RtoReason
-from app.shopify.models import ShippingAddress
+from app.shopify.models import ShippingAddress, is_zero_amount
 
 V2_ADDRESS = "v2_address"
 V2_PINCODE_WARNING = "v2_pincode_warning"
@@ -93,7 +93,10 @@ def product_label(items: Sequence[ItemFacts], lang: Lang) -> str:
 
 def payment_line(is_cod: bool, amount: str, lang: Lang) -> str:
     shown = format_amount(amount)
-    if is_cod:
+    # A COD order whose outstanding is exactly zero (fully paid in advance yet COD-charged/tagged)
+    # is treated as non-COD-due: it gets the prepaid "already paid" line below, never a nonsensical
+    # "keep ₹0 cash ready" prompt (owner decision 2026-12-22).
+    if is_cod and not is_zero_amount(amount):
         if lang == "hi":
             return f"कृपया ₹{shown} कैश तैयार रखें (कैश ऑन डिलीवरी)"
         return f"Please keep ₹{shown} cash ready (Cash on Delivery)"

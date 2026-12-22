@@ -445,6 +445,23 @@ def test_order_from_webhook_payload_parses_full_order() -> None:
     assert order.billing_phone is None
 
 
+def test_order_from_webhook_payload_parses_total_outstanding() -> None:
+    # A partial-COD order: ₹99 advance paid online on a ₹1,049 order leaves ₹950 outstanding.
+    order = order_from_webhook_payload(
+        {**ORDER_WEBHOOK_PAYLOAD, "total_price": "1049.00", "total_outstanding": "950.00"}
+    )
+    assert order is not None
+    assert order.total_outstanding == "950.00"
+    assert order.cash_due_amount() == "950.00"
+
+
+def test_order_from_webhook_payload_missing_total_outstanding_is_none() -> None:
+    order = order_from_webhook_payload(ORDER_WEBHOOK_PAYLOAD)
+    assert order is not None
+    assert order.total_outstanding is None
+    assert order.cash_due_amount() == "949.00"
+
+
 def test_order_from_webhook_payload_parses_created_at() -> None:
     order = order_from_webhook_payload(ORDER_WEBHOOK_PAYLOAD)
     assert order is not None

@@ -30,6 +30,25 @@ def test_payment_line_cod_and_prepaid() -> None:
     assert payment_line(False, "1790.00", "hi") == "पेमेंट हो चुका है, डिलीवरी पर कुछ नहीं देना है"
 
 
+def test_payment_line_cod_zero_outstanding_reads_as_already_paid() -> None:
+    # A COD order fully paid in advance (₹0 still due) must not say "keep ₹0 cash ready" -- it gets
+    # the same already-paid line a prepaid order shows (owner decision 2026-12-22).
+    assert payment_line(True, "0", "en") == "Already paid, nothing to pay at delivery"
+    assert payment_line(True, "0.00", "en") == "Already paid, nothing to pay at delivery"
+    assert payment_line(True, "0.00", "hi") == "पेमेंट हो चुका है, डिलीवरी पर कुछ नहीं देना है"
+
+
+def test_out_for_delivery_params_cod_zero_outstanding_is_already_paid() -> None:
+    en, hi = out_for_delivery_params("Priya", "tavas1", True, "0.00")
+    assert en["payment_line"] == "Already paid, nothing to pay at delivery"
+    assert hi["payment_line"] == "पेमेंट हो चुका है, डिलीवरी पर कुछ नहीं देना है"
+
+
+def test_out_for_delivery_params_cod_non_zero_outstanding_unchanged() -> None:
+    en, _ = out_for_delivery_params("Priya", "tavas1", True, "950.00")
+    assert en["payment_line"] == "Please keep ₹950 cash ready (Cash on Delivery)"
+
+
 def test_new_order_params_quantity_is_total_and_missing_fields_are_dash() -> None:
     facts = OrderFacts(
         "Priya", "#TAVAS4012", True, "1790.00", (ITEM, ItemFacts("Dupatta", None, None, 2))

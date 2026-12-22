@@ -7,7 +7,9 @@ from app.shopify.models import (
     FulfillmentEvent,
     Money,
     Order,
+    is_zero_amount,
     normalize_order_name,
+    parse_amount,
 )
 
 
@@ -54,6 +56,96 @@ def test_is_cod_by_gateway_trusts_only_the_gateway_not_the_tag() -> None:
     assert make_order(payment_gateway_names=("Cash on Delivery (COD)",)).is_cod_by_gateway()
     assert not make_order(payment_gateway_names=(), tags=("COD", "Shopflo")).is_cod_by_gateway()
     assert not make_order(payment_gateway_names=("Razorpay",), tags=("online",)).is_cod_by_gateway()
+
+
+def test_order_total_outstanding_defaults_to_none() -> None:
+    assert make_order().total_outstanding is None
+
+
+def test_cash_due_amount_uses_outstanding_when_present() -> None:
+    # Partial-COD: a ₹99 advance paid online on a ₹1,049 order leaves ₹950 due on delivery.
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="950.00")
+    assert o.cash_due_amount() == "950.00"
+
+
+def test_cash_due_amount_falls_back_to_total_when_outstanding_missing() -> None:
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding=None)
+    assert o.cash_due_amount() == "1049.00"
+
+
+def test_cash_due_amount_falls_back_to_total_when_outstanding_unparseable() -> None:
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="not-a-number")
+    assert o.cash_due_amount() == "1049.00"
+
+
+def test_cash_due_amount_fully_unpaid_cod_equals_total() -> None:
+    # A fully-unpaid COD order reports total_outstanding == total_price -> unchanged figure.
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="1049.00")
+    assert o.cash_due_amount() == "1049.00"
+
+
+def test_cash_due_amount_empty_when_no_amounts_known() -> None:
+    o = make_order(total=None, total_outstanding=None)
+    assert o.cash_due_amount() == ""
+
+
+def test_cash_due_amount_rejects_nan_outstanding() -> None:
+    # A NaN outstanding figure must never surface as a "pay" amount; fall back to the total.
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="NaN")
+    assert o.cash_due_amount() == "1049.00"
+
+
+def test_cash_due_amount_rejects_negative_outstanding() -> None:
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="-5.00")
+    assert o.cash_due_amount() == "1049.00"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("950.00", "950.00"),  # valid
+        ("0.00", "0.00"),  # a zero balance stays as-is (owner decision pending)
+        ("  950.00  ", "950.00"),  # surrounding whitespace tolerated, returned trimmed
+        ("NaN", None),
+        ("Infinity", None),
+        ("-Infinity", None),
+        ("-5.00", None),  # negative rejected
+        ("", None),  # empty
+        ("   ", None),  # whitespace-only
+        (None, None),
+        ("not-a-number", None),  # garbage
+        ("1,049", None),  # comma is not a valid Decimal
+    ],
+)
+def test_parse_amount(raw: str | None, expected: str | None) -> None:
+    assert parse_amount(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0", True),
+        ("0.00", True),
+        ("  0.00  ", True),  # surrounding whitespace tolerated
+        ("-0.00", True),  # negative zero is still zero
+        ("950.00", False),
+        ("0.01", False),
+        (None, False),
+        ("", False),
+        ("not-a-number", False),
+        ("NaN", False),  # non-finite is not a zero amount
+        ("Infinity", False),
+    ],
+)
+def test_is_zero_amount(raw: str | None, expected: bool) -> None:
+    assert is_zero_amount(raw) is expected
+
+
+def test_cash_due_amount_zero_outstanding_reports_zero_figure() -> None:
+    # cash_due_amount reports the FIGURE (here the ₹0 balance); whether that ₹0 should read as
+    # "already paid" vs "keep ₹0 ready" is the payment_line's call, not this method's.
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="0.00")
+    assert o.cash_due_amount() == "0.00"
 
 
 def test_is_cancelled() -> None:

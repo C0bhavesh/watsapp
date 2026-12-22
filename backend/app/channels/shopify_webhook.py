@@ -42,7 +42,7 @@ from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
-from app.shopify.models import Customer, Fulfillment, Order
+from app.shopify.models import Customer, Fulfillment, Order, is_zero_amount, parse_amount
 from app.shopify.subscriptions import REQUIRED_TOPICS
 from app.store.base import MappingUpsert, OutboundDraft
 
@@ -356,7 +356,10 @@ async def _v2_out_for_delivery_payload(
             name,
             order.name,
             order.is_cod_by_gateway(),
-            order.total.amount if order.total else "",
+            # The balance still due on delivery, not the order total: a partial-COD order (an
+            # advance paid online) must show the remainder. Falls back to the full total when
+            # Shopify gave no parseable outstanding figure (see Order.cash_due_amount).
+            order.cash_due_amount(),
         ),
         awb=awb,
         header_image=True,
@@ -518,6 +521,32 @@ def _v1_order_payload(
             f"order:cancel:{incoming.gid}",
         ]
     return template_params
+
+
+def _order_confirmation_amount(
+    payload: dict[str, object],
+    incoming: IncomingOrder,
+) -> str:
+    """The rupee figure shown in the order-confirmation message.
+
+    A partially-prepaid COD order (e.g. a ₹99 advance paid online on a ₹1,049 order) must show the
+    ₹950 balance still due on delivery, not the full total — so for COD-by-gateway orders this reads
+    Shopify's ``total_outstanding`` (the REST ``orders/create`` analogue of GraphQL
+    ``totalOutstandingSet.shopMoney.amount``). Prepaid orders keep ``total_price`` (the message
+    states that figure as already paid). Falls back to ``total_price`` when ``total_outstanding`` is
+    absent or not a finite, non-negative amount, so a fully-unpaid COD order
+    (``total_outstanding == total_price``) is unchanged. A COD order whose outstanding is exactly
+    zero (fully paid in advance yet COD-charged) is treated as non-COD-due: it shows the full total
+    (the already-paid figure a prepaid order shows), never "₹0" (owner decision 2026-12-22).
+    """
+    total_price = clip(str(payload.get("total_price") or "")) or ""
+    if not incoming.is_cod_by_gateway():
+        return total_price
+    outstanding = clip(str(payload.get("total_outstanding") or "")) or ""
+    parsed = parse_amount(outstanding)
+    if parsed is None or is_zero_amount(parsed):
+        return total_price
+    return parsed
 
 
 async def _enqueue_and_send_fulfillment_notification(
@@ -761,7 +790,7 @@ async def shopify_webhook(request: Request) -> Response:
     order_name = clip(incoming.name) or ""
     customer_name = clip(incoming.customer_name)
     email = clip(incoming.email)
-    amount = clip(str(payload.get("total_price") or "")) or ""
+    amount = _order_confirmation_amount(payload, incoming)
     mapping = MappingUpsert(
         order_gid=incoming.gid,
         order_name=order_name,

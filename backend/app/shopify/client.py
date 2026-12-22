@@ -69,6 +69,9 @@ ORDER_FIELDS = (
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
     "totalPriceSet { shopMoney { amount currencyCode } } "
+    # The balance still unpaid -- below totalPriceSet on a partial-COD order (an advance paid
+    # online, the rest due on delivery). Read so the out-for-delivery cash-ready line can show it.
+    "totalOutstandingSet { shopMoney { amount currencyCode } } "
     "shippingAddress { firstName lastName company phone address1 address2 city province "
     "provinceCode zip country countryCodeV2 } "
     "billingAddress { phone } "
@@ -267,6 +270,10 @@ def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
 
 def _order_from_node(node: dict[str, Any]) -> Order:
     total_node = (node.get("totalPriceSet") or {}).get("shopMoney")
+    outstanding_node = (node.get("totalOutstandingSet") or {}).get("shopMoney")
+    outstanding = None
+    if outstanding_node is not None and outstanding_node.get("amount") is not None:
+        outstanding = str(outstanding_node["amount"])
     return Order(
         gid=str(node["id"]),
         name=str(node["name"]),
@@ -282,6 +289,7 @@ def _order_from_node(node: dict[str, Any]) -> Order:
         total=Money(str(total_node["amount"]), str(total_node["currencyCode"]))
         if total_node
         else None,
+        total_outstanding=outstanding,
         customer_locale=node.get("customerLocale"),
         line_items=_line_items_from_node(node),
         customer=_customer_from_node(node),

@@ -211,6 +211,14 @@ async def test_upsert_order_mirror_memory_persists_carried_fulfillments() -> Non
     assert [f.tracking_number for f in result.fulfillments] == ["AWB-BF"]
 
 
+async def test_upsert_order_mirror_memory_round_trips_total_outstanding() -> None:
+    store = InMemoryIngestStore()
+    await store.upsert_order_mirror(_order(total_outstanding="950.00"))
+    result = await store.get_mirrored_order("gid://shopify/Order/1")
+    assert result is not None
+    assert result.total_outstanding == "950.00"
+
+
 async def test_delete_by_phone_memory_clears_fulfillments() -> None:
     # DPDP erasure must not leave courier/AWB data for an "erased" customer in the in-memory store
     # (Postgres is safe via ON DELETE CASCADE).
@@ -900,6 +908,21 @@ async def test_upsert_order_mirror_pg_created_at_round_trips(pool: LazyPool) -> 
         assert datetime.fromisoformat(result.created_at) == datetime.fromisoformat(
             "2026-07-28T03:14:46-04:00"
         )
+    finally:
+        await _cleanup_orders(pool, [gid])
+
+
+@pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
+async def test_upsert_order_mirror_pg_total_outstanding_round_trips(pool: LazyPool) -> None:
+    store = PostgresIngestStore(pool)
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    try:
+        await store.upsert_order_mirror(
+            _order(gid=gid, customer=None, total_outstanding="950.00")
+        )
+        result = await store.get_mirrored_order(gid)
+        assert result is not None
+        assert result.total_outstanding == "950.00"
     finally:
         await _cleanup_orders(pool, [gid])
 

@@ -1560,6 +1560,116 @@ async def test_v2_uses_stored_hindi_language() -> None:
     assert params["body_params"]["order_amount"] == "949"
 
 
+async def test_v2_cod_partial_payment_shows_outstanding_balance() -> None:
+    # A partially-prepaid COD order (e.g. ₹99 Razorpay advance on a ₹1,049 order) must show the
+    # ₹950 balance still due on delivery, NOT the full total (bug: tavas6581 showed 1,049).
+    gid = "gid://shopify/Order/v2partial"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "950.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2partial"))
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_cod"
+    assert params["body_params"]["order_amount"] == "950"
+
+
+async def test_v2_cod_missing_outstanding_falls_back_to_total_price() -> None:
+    gid = "gid://shopify/Order/v2noout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"  # no total_outstanding key at all
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2noout"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v2_cod_unparseable_outstanding_falls_back_to_total_price() -> None:
+    gid = "gid://shopify/Order/v2badout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "not-a-number"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2badout"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v2_cod_nan_outstanding_falls_back_to_total_price() -> None:
+    # A NaN outstanding figure must never show as the amount to pay; fall back to the total.
+    gid = "gid://shopify/Order/v2nanout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "NaN"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2nanout"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v2_cod_negative_outstanding_falls_back_to_total_price() -> None:
+    gid = "gid://shopify/Order/v2negout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "-5.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2negout"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v2_cod_fully_unpaid_outstanding_equals_total_unchanged() -> None:
+    # A fully-unpaid COD order has total_outstanding == total_price, so the displayed figure is
+    # unchanged from before the fix.
+    gid = "gid://shopify/Order/v2fullcod"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "949.00"
+    body_dict["total_outstanding"] = "949.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2fullcod"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "949"
+
+
+async def test_v2_prepaid_partial_ignores_outstanding_and_shows_total() -> None:
+    # A prepaid message states the amount as already paid, so it keeps total_price even when a
+    # stray total_outstanding is present.
+    await get_container().config.set_plain("push_policy", "all")
+    gid = "gid://shopify/Order/v2prepartial"
+    body_dict = _payload_with_product(gid)
+    body_dict["tags"] = ""
+    body_dict["payment_gateway_names"] = ["Razorpay"]
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "950.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2prepartial"))
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_prepaid"
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v1_cod_partial_payment_carries_outstanding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Force the v1 fallback (v2 build raises) and confirm its product_amount reflects the ₹950
+    # balance, not the ₹1,049 total — the same amount feeds both the v2 and v1 payloads.
+    from app.channels import shopify_webhook
+
+    async def _raise(*args: object, **kwargs: object) -> dict:
+        raise ValueError("forced v1 fallback")
+
+    monkeypatch.setattr(shopify_webhook, "_v2_order_payload", _raise)
+    gid = "gid://shopify/Order/v1partial"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "950.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v1partial"))
+    params = await _queued_params(gid)
+    assert params["template"] == "cod_confirmation"
+    assert params["body_params"]["product_amount"] == "950.00"
+
+
 async def test_v2_prepaid_order_has_no_buttons() -> None:
     c = get_container()
     await c.config.set_plain("push_policy", "all")
@@ -1679,6 +1789,103 @@ async def test_v2_out_for_delivery_cod_uses_fallback_image_and_awb() -> None:
     assert params["url_suffix"] == "AWB0099887766"
     assert params["image_url"] == "https://cdn.example.com/fb.jpg"
     assert c.ingest._outbound_meta[key].state == "queued"  # type: ignore[attr-defined]
+
+
+async def _seed_ofd_order(
+    n: int,
+    *,
+    total_price: str,
+    outstanding: str | None,
+    gateways: list[str] | None = None,
+) -> str:
+    """Seed one orders/create (into the mirror) then fire its out_for_delivery event, so the
+    out-for-delivery payload is built from the mirrored order. ``outstanding`` is the Shopify
+    ``total_outstanding`` on the orders/create payload (omitted when None)."""
+    order_gid, fgid = f"gid://shopify/Order/{n}", f"gid://shopify/Fulfillment/{n}"
+    p = payload(order_gid)
+    p["total_price"] = total_price
+    if outstanding is not None:
+        p["total_outstanding"] = outstanding
+    if gateways is not None:
+        p["payment_gateway_names"] = gateways
+    body = json.dumps(p).encode()
+    await post(body, headers(body, webhook_id=f"wh-o-{n}"))
+    await _ofd_event(order_gid, fgid, f"wh-f-{n}")
+    return fgid
+
+
+async def test_v2_out_for_delivery_partial_cod_shows_outstanding_balance() -> None:
+    # tavas6581-style partial COD: a ₹99 advance paid online on a ₹1,049 order leaves ₹950 due.
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(730, total_price="1049.00", outstanding="950.00")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert (
+        params["body_params"]["payment_line"]
+        == "Please keep ₹950 cash ready (Cash on Delivery)"
+    )
+
+
+async def test_v2_out_for_delivery_cod_missing_outstanding_shows_total() -> None:
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(731, total_price="1049.00", outstanding=None)
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert (
+        params["body_params"]["payment_line"]
+        == "Please keep ₹1,049 cash ready (Cash on Delivery)"
+    )
+
+
+async def test_v2_out_for_delivery_cod_nan_outstanding_shows_total() -> None:
+    # A NaN mirror outstanding figure falls back to the full total on the cash-ready line.
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(734, total_price="1049.00", outstanding="NaN")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert (
+        params["body_params"]["payment_line"]
+        == "Please keep ₹1,049 cash ready (Cash on Delivery)"
+    )
+
+
+async def test_v2_out_for_delivery_cod_negative_outstanding_shows_total() -> None:
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(735, total_price="1049.00", outstanding="-5.00")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert (
+        params["body_params"]["payment_line"]
+        == "Please keep ₹1,049 cash ready (Cash on Delivery)"
+    )
+
+
+async def test_v2_out_for_delivery_fully_unpaid_cod_shows_total() -> None:
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(732, total_price="1049.00", outstanding="1049.00")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert (
+        params["body_params"]["payment_line"]
+        == "Please keep ₹1,049 cash ready (Cash on Delivery)"
+    )
+
+
+async def test_v2_out_for_delivery_prepaid_unaffected_by_outstanding() -> None:
+    # A prepaid order's cash-ready line never shows an amount, even if total_outstanding is set.
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(
+        733, total_price="1049.00", outstanding="950.00", gateways=["Razorpay"]
+    )
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["body_params"]["payment_line"] == "Already paid, nothing to pay at delivery"
 
 
 async def test_v2_out_for_delivery_reuses_image_stored_on_order_created_row(

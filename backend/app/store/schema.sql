@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_gateway_names  text[] NOT NULL DEFAULT '{}',
     total_amount           text,
     total_currency         text,
+    total_outstanding      text,
     customer_locale        text,
     order_created_at       timestamptz,
     synced_at              timestamptz NOT NULL DEFAULT now()
@@ -317,6 +318,16 @@ ALTER TABLE fulfillments ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
 -- always writable (backfill path / payloads without the field).
 ALTER TABLE orders    ADD COLUMN IF NOT EXISTS updated_at timestamptz;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+
+-- The balance still unpaid on the order (Shopify REST `total_outstanding` / GraphQL
+-- `totalOutstandingSet.shopMoney.amount`), a raw amount string in the order currency. BELOW
+-- total_amount on a partial-COD order (an advance paid online, the rest due on delivery); the
+-- out-for-delivery cash-ready line reads it (Order.cash_due_amount falls back to total_amount when
+-- NULL, so pre-migration rows and fully-unpaid COD are unchanged). Additive + idempotent, so it
+-- can be applied to a live table without a rewrite. NOTE: an OWNER-RUN manual migration
+-- (add_order_total_outstanding) -- nothing in the app executes schema.sql automatically; it must be
+-- applied to the DB BEFORE this code deploys (the mirror INSERT/SELECT now name the column).
+ALTER TABLE orders    ADD COLUMN IF NOT EXISTS total_outstanding text;
 
 -- Size-exchange requests (2026-08-20, exchange guide agent). App-owned state, no Shopify
 -- counterpart. status is a fixed set matching the store's 4-step process message, advanced

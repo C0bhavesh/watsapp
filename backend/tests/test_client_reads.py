@@ -124,6 +124,47 @@ async def test_get_order_query_selects_created_at(settings, master_key) -> None:
     assert "createdAt" in captured["query"]
 
 
+async def test_get_order_query_selects_total_outstanding(settings, master_key) -> None:
+    captured: dict[str, str] = {}
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        captured["query"] = json.loads(request.content)["query"]
+        return httpx.Response(200, json={"data": {"node": ORDER_NODE}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    await client.get_order("gid://shopify/Order/12187547894128")
+    assert "totalOutstandingSet" in captured["query"]
+
+
+async def test_get_order_parses_total_outstanding(settings, master_key) -> None:
+    node = {
+        **ORDER_NODE,
+        "totalOutstandingSet": {"shopMoney": {"amount": "950.00", "currencyCode": "INR"}},
+    }
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"node": node}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    order = await client.get_order("gid://shopify/Order/12187547894128")
+    assert order is not None
+    assert order.total_outstanding == "950.00"
+    assert order.cash_due_amount() == "950.00"
+
+
+async def test_get_order_missing_total_outstanding_is_none(settings, master_key) -> None:
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"node": ORDER_NODE}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    order = await client.get_order("gid://shopify/Order/12187547894128")
+    assert order is not None
+    assert order.total_outstanding is None
+
+
 _FULFILLMENTS_PAYLOAD = [
     {
         "id": "gid://shopify/Fulfillment/111",

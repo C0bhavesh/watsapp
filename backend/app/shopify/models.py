@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from app.core.phone import normalize_phone
 
@@ -7,6 +8,25 @@ from app.core.phone import normalize_phone
 class Money:
     amount: str
     currency: str
+
+
+def parse_amount(raw: str | None) -> str | None:
+    """Validate a Shopify money amount string, returning the trimmed amount when it parses to a
+    finite, non-negative ``Decimal`` and ``None`` otherwise, so a caller can fall back to the order
+    total. Surrounding whitespace is tolerated; NaN, Infinity and negative values are rejected -- a
+    corrupt outstanding figure must never surface to a customer as an amount to pay. ``"0.00"`` is a
+    valid amount and is returned unchanged (what a zero balance should DISPLAY is a separate open
+    owner decision, deliberately not handled here)."""
+    if raw is None:
+        return None
+    amount = raw.strip()
+    try:
+        value = Decimal(amount)
+    except InvalidOperation:
+        return None
+    if not (value.is_finite() and value >= 0):
+        return None
+    return amount
 
 
 @dataclass(frozen=True)
@@ -196,6 +216,12 @@ class Order:
     payment_gateway_names: tuple[str, ...]
     total: Money | None
     customer_locale: str | None
+    # The amount still unpaid on the order (Shopify REST `total_outstanding` / GraphQL
+    # `totalOutstandingSet.shopMoney.amount`), as a raw amount string in the order currency
+    # (`total.currency`). A partial-COD order -- an advance paid online, the balance due on
+    # delivery -- has this BELOW `total`. Defaulted None so every existing Order(...) construction
+    # and the webhook/live/mirror parsers that do not supply it keep working (fall back to `total`).
+    total_outstanding: str | None = None
     line_items: tuple[LineItem, ...] = ()
     customer: Customer | None = None
     # See Customer.updated_at — the mirror's out-of-order-delivery guard.
@@ -212,6 +238,19 @@ class Order:
 
     def best_phone(self) -> str | None:
         return self.phone or self.shipping_phone or self.billing_phone
+
+    def cash_due_amount(self) -> str:
+        """The rupee figure for the COD "cash ready" line on delivery messages: the amount still
+        OUTSTANDING (a partial-COD order where an advance was paid online shows the balance -- e.g.
+        ₹950 on a ₹1,049 order with a ₹99 advance), falling back to the full order total when
+        Shopify supplied no finite, non-negative ``total_outstanding``. Fully-unpaid COD reports
+        ``total_outstanding == total``, so its figure is unchanged. Returns "" when neither amount
+        is known. Prepaid callers do not use this (their line states the order is already paid)."""
+        for amount in (self.total_outstanding, self.total.amount if self.total else None):
+            parsed = parse_amount(amount)
+            if parsed is not None:
+                return parsed
+        return ""
 
     def is_cod(self) -> bool:
         if any("cash on delivery" in g.lower() for g in self.payment_gateway_names):

@@ -292,6 +292,9 @@ def order_from_webhook_payload(payload: dict) -> Order | None:  # type: ignore[t
         tags=tags,
         payment_gateway_names=gateways,
         total=Money(amount=total_price, currency=currency) if total_price else None,
+        # Carried into the mirror so the later out-for-delivery notification can show the balance
+        # still due on a partial-COD order (Order.cash_due_amount falls back to total when absent).
+        total_outstanding=_c(payload.get("total_outstanding")),
         customer_locale=_c(payload.get("customer_locale")),
         line_items=_line_items_from_webhook(payload.get("line_items")),
         customer=_customer_from_order_payload(payload),

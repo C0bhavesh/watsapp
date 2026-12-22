@@ -219,6 +219,25 @@ async def test_remove_line_sets_quantity_zero(settings, master_key) -> None:
     assert session.committed is True
 
 
+async def test_removal_without_target_adds_no_adjustment(settings, master_key) -> None:
+    # Owner option 2: with NO target sent, a cheaper edit (a line removed) must NOT hold the old
+    # total -- the server adds no discount / custom "Price adjustment" line; the total just follows
+    # the items. Server stays authoritative: no target in -> no adjustment out.
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=0)],
+        additions=[],
+        target_total=None,
+    )
+    names = _names(session)
+    assert "orderEditAddLineItemDiscount" not in names
+    assert "orderEditAddCustomItem" not in names
+    assert session.committed is True
+
+
 async def test_variant_swap_adds_new_then_zeroes_old(settings, master_key) -> None:
     session = _Session()
     client, config = make_client(settings, master_key, grant_or(session.handler))

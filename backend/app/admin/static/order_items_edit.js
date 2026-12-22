@@ -88,6 +88,10 @@
     }
 
     const lines = details.lines || [];
+    const currentTotalStr = details.total_amount != null ? String(details.total_amount) : "";
+    // True once the admin TYPES in the New-total field: from then on the field is theirs and the
+    // live option-2 default never overwrites it (owner 2026-12-22). Clearing it re-enables auto.
+    let totalManuallyEdited = false;
     // Per-line editing state: { select, qtyInput, line }.
     const lineControls = [];
     for (const line of lines) {
@@ -113,6 +117,7 @@
         opt.selected = true;
         select.insertBefore(opt, select.firstChild);
       }
+      select.addEventListener("change", refreshDefaultTotal);
       row.appendChild(select);
 
       const qty = oieEl("input", "oie-qty");
@@ -120,11 +125,12 @@
       qty.min = "0";
       qty.value = String(line.quantity);
       qty.setAttribute("aria-label", "Quantity for " + line.title);
+      qty.addEventListener("input", refreshDefaultTotal);
       row.appendChild(qty);
 
       const remove = oieEl("button", "oie-remove", "Remove");
       remove.type = "button";
-      remove.addEventListener("click", () => { qty.value = "0"; });
+      remove.addEventListener("click", () => { qty.value = "0"; refreshDefaultTotal(); });
       row.appendChild(remove);
 
       wrap.appendChild(row);
@@ -141,7 +147,7 @@
         const row = oieEl("div", "oie-added", a.quantity + "x " + a.label + " ");
         const x = oieEl("button", "oie-chip-x", "\u00D7");
         x.type = "button";
-        x.addEventListener("click", () => { added.splice(i, 1); renderAdded(); });
+        x.addEventListener("click", () => { added.splice(i, 1); renderAdded(); refreshDefaultTotal(); });
         row.appendChild(x);
         addedBox.appendChild(row);
       });
@@ -177,6 +183,7 @@
           row.addEventListener("click", () => {
             added.push({ product_id: p.product_id, variant_id: v.variant_id, label: p.title + " - " + v.label, quantity: 1, price: v.price });
             renderAdded();
+            refreshDefaultTotal();
             results.innerHTML = "";
             searchInput.value = "";
           });
@@ -198,8 +205,15 @@
     const totalInput = oieEl("input", "oie-qty");
     totalInput.type = "text";
     totalInput.style.width = "7rem";
-    totalInput.value = details.total_amount != null ? String(details.total_amount) : "";
+    totalInput.value = currentTotalStr;
     totalInput.setAttribute("aria-label", "New order total");
+    // Typing marks the field as the admin's own (auto-default stops). Clearing it re-enables the
+    // auto default and repopulates it (a programmatic value set never fires "input", so the live
+    // default below does not trip this flag).
+    totalInput.addEventListener("input", () => {
+      totalManuallyEdited = totalInput.value.trim() !== "";
+      if (!totalManuallyEdited) refreshDefaultTotal();
+    });
     totalRow.appendChild(totalInput);
     totalRow.appendChild(oieEl("span", "oe-muted", details.total_currency || ""));
     container.appendChild(totalRow);
@@ -225,6 +239,40 @@
       if (price == null) price = lc.line.price_amount;
       const n = parseFloat(price);
       return isNaN(n) ? null : n * qty;
+    }
+
+    // Net change the current item edits make to the order: sum over lines of (new subtotal - old
+    // subtotal) plus any added products. `known` is false if any price/qty could not be read.
+    function computeItemDelta() {
+      let delta = 0;
+      let known = true;
+      for (const lc of lineControls) {
+        const newQty = parseInt(lc.qty.value, 10);
+        if (isNaN(newQty) || newQty < 0) { known = false; continue; }
+        const newSub = lineProjected(lc, newQty);
+        const oldUnit = parseFloat(lc.line.price_amount);
+        const oldSub = isNaN(oldUnit) ? null : oldUnit * lc.line.quantity;
+        if (newSub == null || oldSub == null) known = false; else delta += newSub - oldSub;
+      }
+      for (const a of added) {
+        const n = parseFloat(a.price);
+        if (isNaN(n)) known = false; else delta += n * a.quantity;
+      }
+      return { delta: delta, known: known };
+    }
+
+    // Option 2 default (owner, 2026-12-22): keep the New-total field in step with the item edits.
+    // When the items get PRICIER the field holds the CURRENT total (the server absorbs the rise with
+    // a discount, so the customer is never silently charged more); when they get CHEAPER or stay
+    // equal the field FOLLOWS the projected total (current + net item delta) so no "Price
+    // adjustment" line is added. Never overwrites a total the admin typed themselves.
+    function refreshDefaultTotal() {
+      if (totalManuallyEdited) return;
+      const cur = parseFloat(currentTotalStr);
+      if (isNaN(cur)) return;
+      const d = computeItemDelta();
+      if (!d.known) return;
+      totalInput.value = d.delta > 0.005 ? currentTotalStr : (cur + d.delta).toFixed(2);
     }
 
     saveBtn.addEventListener("click", async () => {
@@ -271,57 +319,68 @@
       if (line_edits.length) payload.line_edits = line_edits;
       if (additions.length) payload.additions = additions;
 
-      const currentTotalStr = details.total_amount != null ? String(details.total_amount) : "";
       const newTotal = totalInput.value.trim();
-      const totalChanged = newTotal !== "" && newTotal !== currentTotalStr;
       const hasItemChanges = line_edits.length > 0 || additions.length > 0;
-      // Send the target whenever the field was touched AND there is something to apply it to. When
-      // it equals the current total but items changed, set keep_total so the server HOLDS the total
-      // (a discount absorbs a pricier swap) instead of letting it rise (fix E).
-      const sendTarget = newTotal !== "" && (totalChanged || hasItemChanges);
-      if (sendTarget) {
-        payload.target_total = newTotal;
-        if (!totalChanged) payload.keep_total = true;
-      }
-
-      if (!hasItemChanges && !sendTarget) { ctx.reload(); return; }
-
-      // Confirm step: show old total -> projected (after item changes) -> typed target, the delta,
-      // its direction and whether a discount or a "Price adjustment" line will be added (fix E).
       const currency = details.total_currency || "";
       const cur = parseFloat(currentTotalStr);
-      const tgt = sendTarget ? parseFloat(newTotal) : null;
       // Projected final total = the real current total (incl. shipping/tax) + the net item delta,
-      // so it is directly comparable to the current total and the typed target. (It used to be an
-      // items-only sum, which made the "->" line and the 25% guard misleading.)
+      // so it is directly comparable to the current total and the typed target.
       const projected = (itemDeltaKnown && !isNaN(cur)) ? +(cur + itemDelta).toFixed(2) : null;
-      let summary = "Apply these changes to Shopify?";
-      if (projected != null) {
-        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> " +
-          projected.toFixed(2) + (tgt != null ? " -> target " + newTotal : "") + " " + currency;
-      } else if (sendTarget) {
-        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> target " + newTotal + " " + currency;
+      const pricier = itemDeltaKnown && itemDelta > 0.005;
+
+      // Option 2 (owner, 2026-12-22). Decide the target the server receives:
+      //   manual  -> the admin typed their own total: honour it verbatim.
+      //   held    -> items got PRICIER: send the CURRENT total so the server HOLDS it with a
+      //              discount (the customer is never silently charged more).
+      //   follows -> items got CHEAPER / equal: send NO target so the server adds no adjustment and
+      //              the total simply follows the items (authoritative; no overcharge).
+      let rule;
+      let target = null;
+      if (totalManuallyEdited && newTotal !== "") {
+        rule = "manual"; target = newTotal;
+      } else if (pricier) {
+        rule = "held"; target = currentTotalStr;
+      } else {
+        rule = "follows"; target = null;
       }
-      let bigChange = false;
-      if (tgt != null && projected != null) {
-        const delta = +(tgt - projected).toFixed(2);
-        if (Math.abs(delta) >= 0.01) {
-          summary += "\nAdjustment: " + (delta < 0 ? "a discount of " : "a \"Price adjustment\" line of ") +
-            Math.abs(delta).toFixed(2) + " " + currency;
+      if (target != null && target !== "") {
+        payload.target_total = target;
+        if (target === currentTotalStr) payload.keep_total = true;
+      }
+
+      if (!hasItemChanges && payload.target_total == null) { ctx.reload(); return; }
+
+      // Confirm step: state WHICH rule applied, plus the adjustment a manual target implies.
+      const tgt = payload.target_total != null ? parseFloat(payload.target_total) : null;
+      let summary = "Apply these changes to Shopify?";
+      if (rule === "held") {
+        summary += "\n\nTotal held at " + (currentTotalStr || "?") + " " + currency +
+          " because the items got pricier (a discount absorbs the difference).";
+      } else if (rule === "follows") {
+        summary += "\n\nTotal follows the items: " +
+          (projected != null ? projected.toFixed(2) : "?") + " " + currency + ".";
+      } else {
+        summary += "\n\nTotal: " + (currentTotalStr || "?") +
+          (projected != null ? " -> items " + projected.toFixed(2) : "") +
+          " -> target " + newTotal + " " + currency;
+        if (tgt != null && projected != null) {
+          const adj = +(tgt - projected).toFixed(2);
+          if (Math.abs(adj) >= 0.01) {
+            summary += "\nAdjustment: " + (adj < 0 ? "a discount of " : "a \"Price adjustment\" line of ") +
+              Math.abs(adj).toFixed(2) + " " + currency;
+          }
         }
       }
-      // Big-change guard: compare the FINAL order total (the typed target if one was set, else the
-      // projected total after swaps/adds) against the current total, so a large swing from item
-      // changes alone trips the extra confirm even when no new target was typed (item 6).
-      const finalTotal = tgt != null
-        ? tgt
-        : (projected != null && hasItemChanges ? projected : null);
+      // Big-change guard against the FINAL total the CUSTOMER pays: current (held), projected
+      // (follows), or the typed target (manual). A >25% swing or a zero total needs an extra OK.
+      const finalTotal = rule === "held" ? cur : (rule === "manual" ? tgt : projected);
+      let bigChange = false;
       if (finalTotal != null && !isNaN(cur) && cur > 0 &&
           Math.abs(finalTotal - cur) > 0.25 * cur) bigChange = true;
-      if (tgt === 0) bigChange = true;
+      if (finalTotal === 0) bigChange = true;
       if (!window.confirm(summary)) return;
       if (bigChange && !window.confirm(
-          "This is a large change to the order total" + (tgt === 0 ? " (new total is 0)" : "") +
+          "This is a large change to the order total" + (finalTotal === 0 ? " (new total is 0)" : "") +
           ". Are you sure?")) return;
 
       saveBtn.disabled = true;

@@ -561,6 +561,22 @@ def test_keep_total_with_no_item_changes_is_noop(client: TestClient) -> None:
     assert fake.edit_calls == []
 
 
+def test_item_removal_without_target_does_not_hold_old_total(client: TestClient) -> None:
+    # Owner option 2 / server-authoritative: a cheaper edit (line removed) sent with NO target must
+    # reach Shopify with target_total=None, so the server adds no discount/custom line and the total
+    # just follows the items. The server must never inject a hold of the old total.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(
+        client,
+        tid,
+        line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 0}],
+    )
+    assert r.status_code == 200, r.text
+    assert fake.edit_calls[0]["target_total"] is None
+
+
 def test_equal_target_with_item_change_is_held_without_flag(client: TestClient) -> None:
     # Even without keep_total, an equal target alongside an item change is honoured (held), not
     # dropped -- otherwise a pricier swap would silently raise the total.

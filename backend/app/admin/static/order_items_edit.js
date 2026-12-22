@@ -232,8 +232,11 @@
       status.className = "oe-status";
 
       const line_edits = [];
-      let projected = 0;
-      let projectedKnown = true;
+      // Net change to the order from the item edits: sum of (new line subtotal - old line subtotal)
+      // plus added products. Added to the REAL current total below so the projection is comparable
+      // to the current total and the typed target (both include shipping/tax).
+      let itemDelta = 0;
+      let itemDeltaKnown = true;
       for (const lc of lineControls) {
         const newVariant = lc.select.value;
         const newQty = parseInt(lc.qty.value, 10);
@@ -242,8 +245,11 @@
           status.className = "oe-status oe-error";
           return;
         }
-        const sub = lineProjected(lc, newQty);
-        if (sub == null) projectedKnown = false; else projected += sub;
+        const newSub = lineProjected(lc, newQty);
+        const oldUnit = parseFloat(lc.line.price_amount);
+        const oldSub = isNaN(oldUnit) ? null : oldUnit * lc.line.quantity;
+        if (newSub == null || oldSub == null) itemDeltaKnown = false;
+        else itemDelta += newSub - oldSub;
         const swapped = newVariant && newVariant !== lc.line.variant_id;
         const qtyChanged = newQty !== lc.line.quantity;
         if (!swapped && !qtyChanged) continue;
@@ -258,7 +264,7 @@
       }));
       for (const a of added) {
         const n = parseFloat(a.price);
-        if (isNaN(n)) projectedKnown = false; else projected += n * a.quantity;
+        if (isNaN(n)) itemDeltaKnown = false; else itemDelta += n * a.quantity;
       }
 
       const payload = { thread_id: ctx.threadId };
@@ -285,15 +291,19 @@
       const currency = details.total_currency || "";
       const cur = parseFloat(currentTotalStr);
       const tgt = sendTarget ? parseFloat(newTotal) : null;
+      // Projected final total = the real current total (incl. shipping/tax) + the net item delta,
+      // so it is directly comparable to the current total and the typed target. (It used to be an
+      // items-only sum, which made the "->" line and the 25% guard misleading.)
+      const projected = (itemDeltaKnown && !isNaN(cur)) ? +(cur + itemDelta).toFixed(2) : null;
       let summary = "Apply these changes to Shopify?";
-      if (projectedKnown) {
-        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> items " +
+      if (projected != null) {
+        summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> " +
           projected.toFixed(2) + (tgt != null ? " -> target " + newTotal : "") + " " + currency;
       } else if (sendTarget) {
         summary += "\n\nTotal: " + (currentTotalStr || "?") + " -> target " + newTotal + " " + currency;
       }
       let bigChange = false;
-      if (tgt != null && projectedKnown) {
+      if (tgt != null && projected != null) {
         const delta = +(tgt - projected).toFixed(2);
         if (Math.abs(delta) >= 0.01) {
           summary += "\nAdjustment: " + (delta < 0 ? "a discount of " : "a \"Price adjustment\" line of ") +
@@ -301,11 +311,11 @@
         }
       }
       // Big-change guard: compare the FINAL order total (the typed target if one was set, else the
-      // projected items total after swaps/adds) against the current total, so a large swing from
-      // item changes alone trips the extra confirm even when no new target was typed (item 6).
+      // projected total after swaps/adds) against the current total, so a large swing from item
+      // changes alone trips the extra confirm even when no new target was typed (item 6).
       const finalTotal = tgt != null
         ? tgt
-        : (projectedKnown && hasItemChanges ? projected : null);
+        : (projected != null && hasItemChanges ? projected : null);
       if (finalTotal != null && !isNaN(cur) && cur > 0 &&
           Math.abs(finalTotal - cur) > 0.25 * cur) bigChange = true;
       if (tgt === 0) bigChange = true;

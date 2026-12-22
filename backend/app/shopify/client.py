@@ -1095,37 +1095,39 @@ class ShopifyClient:
             swap = edit.new_variant_gid is not None and edit.new_variant_gid != edit.variant_gid
             if swap:
                 current_total = await self._items_add_variant(
-                    calc_id, str(edit.new_variant_gid), edit.quantity, current_total
+                    calc_id, str(edit.new_variant_gid), edit.quantity
                 )
-                current_total = await self._items_set_quantity(
-                    calc_id, calc_line_id, 0, current_total
-                )
+                current_total = await self._items_set_quantity(calc_id, calc_line_id, 0)
                 resulting[calc_line_id] = 0
             else:
                 current_total = await self._items_set_quantity(
-                    calc_id, calc_line_id, edit.quantity, current_total
+                    calc_id, calc_line_id, edit.quantity
                 )
                 resulting[calc_line_id] = edit.quantity
 
         for add_op in additions:
             current_total = await self._items_add_variant(
-                calc_id, add_op.variant_gid, add_op.quantity, current_total
+                calc_id, add_op.variant_gid, add_op.quantity
             )
 
-        if target_total is not None and current_total is None:
-            # A target was requested but Shopify returned no running total to compute the delta
-            # from, so the target cannot be applied OR verified. Abort before commit rather than
-            # commit the item ops WITHOUT the target the admin asked for.
-            raise SizeEditError("total_unknown")
-
-        if target_total is not None and current_total is not None:
+        if target_total is not None:
+            # A target needs a KNOWN running total to compute the delta from AND to verify against.
+            # ``current_total is None`` means Shopify's latest step returned no total -- the figure
+            # is unknown, so the target can neither be applied nor verified. Abort before commit
+            # rather than apply/verify a target against a stale or absent total (item 1).
+            if current_total is None:
+                raise SizeEditError("total_unknown")
             # The target must be stated in the SAME currency as the calculated order -- a mismatch
             # would silently compare/raise across currencies. Abort before any adjustment.
             if target_total.currency != current_total.currency:
                 raise SizeEditError("currency_mismatch")
-            delta = (Decimal(target_total.amount) - Decimal(current_total.amount)).quantize(
-                Decimal("0.01")
-            )
+            # A malformed amount (bad decimal string) is a total we cannot reason about -> a clean
+            # total_unknown (router -> 422), never an uncaught InvalidOperation 500 (item 2).
+            try:
+                wanted = Decimal(target_total.amount)
+                delta = (wanted - Decimal(current_total.amount)).quantize(Decimal("0.01"))
+            except InvalidOperation as exc:
+                raise SizeEditError("total_unknown") from exc
             if delta < 0:
                 host = _discount_host(resulting, unit_price)
                 if host is None:
@@ -1139,29 +1141,33 @@ class ShopifyClient:
                 if -delta > host_subtotal:
                     raise SizeEditError("discount_exceeds_line")
                 current_total = await self._items_add_discount(
-                    calc_id, host, -delta, target_total.currency, current_total
+                    calc_id, host, -delta, target_total.currency
                 )
             elif delta > 0:
                 current_total = await self._items_add_custom(
-                    calc_id, delta, target_total.currency, current_total
+                    calc_id, delta, target_total.currency
                 )
             # Verify the staged total now lands on the target BEFORE committing. Tax/shipping
             # recomputed on top of a discount or custom line can shift the total off target; only
-            # a sub-paisa rounding drift (<= 0.01) is tolerated. Otherwise abort nothing-committed
-            # (the uncommitted session is abandoned) and name the staged vs target amounts so the
-            # admin sees WHY, rather than silently committing a total they did not ask for.
-            if current_total is not None:
+            # a sub-paisa rounding drift (<= 0.01) is tolerated. If the adjustment step returned no
+            # total the staged figure is unknown -> total_unknown (never commit unverified). A
+            # mismatch aborts nothing-committed (the session is abandoned) and names the staged vs
+            # target amounts so the admin sees WHY, rather than committing a total they did not ask.
+            if current_total is None:
+                raise SizeEditError("total_unknown")
+            try:
                 staged = Decimal(current_total.amount)
-                wanted = Decimal(target_total.amount)
-                if current_total.currency != target_total.currency or abs(
-                    staged - wanted
-                ) > Decimal("0.01"):
-                    raise SizeEditError(
-                        "total_mismatch",
-                        f"(the order would total {current_total.amount} "
-                        f"{current_total.currency}, not {target_total.amount} "
-                        f"{target_total.currency})",
-                    )
+            except InvalidOperation as exc:
+                raise SizeEditError("total_unknown") from exc
+            if current_total.currency != target_total.currency or abs(staged - wanted) > Decimal(
+                "0.01"
+            ):
+                raise SizeEditError(
+                    "total_mismatch",
+                    f"(the order would total {current_total.amount} "
+                    f"{current_total.currency}, not {target_total.amount} "
+                    f"{target_total.currency})",
+                )
 
         commit = await self._graphql(
             _EDIT_COMMIT, {"id": calc_id, "notify": False, "note": note}
@@ -1169,8 +1175,13 @@ class ShopifyClient:
         _raise_on_user_errors(commit.get("orderEditCommit") or {})
         return current_total
 
+    # Each step returns the calculated order's running total AFTER its mutation, or None when
+    # Shopify's response carried no totalPriceSet. It is deliberately NOT falling back to the prior
+    # total: a missing total means the latest figure is UNKNOWN, and the caller must treat it as
+    # such (abort a targeted edit with total_unknown) rather than verify a target against a stale
+    # figure and commit the wrong amount.
     async def _items_add_variant(
-        self, calc_id: str, variant_gid: str, quantity: int, current_total: Money | None
+        self, calc_id: str, variant_gid: str, quantity: int
     ) -> Money | None:
         data = await self._graphql(
             _ITEMS_EDIT_ADD_VARIANT,
@@ -1178,12 +1189,10 @@ class ShopifyClient:
         )
         node = data.get("orderEditAddVariant") or {}
         _raise_on_user_errors(node)
-        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
-            current_total
-        )
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
 
     async def _items_set_quantity(
-        self, calc_id: str, line_item_id: str, quantity: int, current_total: Money | None
+        self, calc_id: str, line_item_id: str, quantity: int
     ) -> Money | None:
         data = await self._graphql(
             _ITEMS_EDIT_SET_QTY,
@@ -1191,17 +1200,10 @@ class ShopifyClient:
         )
         node = data.get("orderEditSetQuantity") or {}
         _raise_on_user_errors(node)
-        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
-            current_total
-        )
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
 
     async def _items_add_discount(
-        self,
-        calc_id: str,
-        line_item_id: str,
-        amount: Decimal,
-        currency: str,
-        current_total: Money | None,
+        self, calc_id: str, line_item_id: str, amount: Decimal, currency: str
     ) -> Money | None:
         data = await self._graphql(
             _ITEMS_EDIT_ADD_DISCOUNT,
@@ -1216,12 +1218,10 @@ class ShopifyClient:
         )
         node = data.get("orderEditAddLineItemDiscount") or {}
         _raise_on_user_errors(node)
-        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
-            current_total
-        )
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
 
     async def _items_add_custom(
-        self, calc_id: str, amount: Decimal, currency: str, current_total: Money | None
+        self, calc_id: str, amount: Decimal, currency: str
     ) -> Money | None:
         data = await self._graphql(
             _ITEMS_EDIT_ADD_CUSTOM,
@@ -1239,6 +1239,4 @@ class ShopifyClient:
         )
         node = data.get("orderEditAddCustomItem") or {}
         _raise_on_user_errors(node)
-        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
-            current_total
-        )
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))

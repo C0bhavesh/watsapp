@@ -1907,12 +1907,16 @@ async def cancel_order_action(
         result["saved_unconfirmed"] = True
         result["note"] = _SAVED_UNCONFIRMED_NOTE
     if not outcome.reason_stored:
-        # The cancel committed; only the customer-facing reason note failed to write. Surface it so
-        # the admin knows the bot will not be able to relay their exact wording.
-        result["note"] = (
-            "Order cancelled, but the customer-facing reason could not be saved to Shopify. "
-            "The bot will give a general reason if asked."
+        # The cancel committed, but recording the customer-facing reason (our authoritative
+        # order_actions provenance row, which the bot reads back -- NOT the Shopify note) failed, so
+        # the bot cannot relay the admin's exact wording and will give a general reason instead.
+        # Combine with any saved_unconfirmed note already set above rather than clobbering it.
+        reason_note = (
+            "The customer-facing reason could not be recorded, so the bot will give a "
+            "general reason if asked."
         )
+        existing = result.get("note")
+        result["note"] = f"{existing} {reason_note}" if isinstance(existing, str) else reason_note
     return result
 
 

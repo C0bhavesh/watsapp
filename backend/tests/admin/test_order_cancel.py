@@ -62,11 +62,16 @@ class FakeShopify:
         cancel_error: Exception | None = None,
         note_error: Exception | None = None,
         get_order_error: Exception | None = None,
+        refresh_error: Exception | None = None,
     ) -> None:
         self._order = order
         self.cancel_error = cancel_error
         self.note_error = note_error
         self.get_order_error = get_order_error
+        # Raised by get_order ONLY after the cancel has committed (i.e. the post-cancel mirror
+        # re-read), to model a read-back failure -> confirmed=False without breaking the pre-cancel
+        # ownership resolve.
+        self.refresh_error = refresh_error
         self.cancel_call: dict | None = None
         self.note_written: str | None = None
         self.tags_added: list[str] = []
@@ -75,6 +80,8 @@ class FakeShopify:
     async def get_order(self, gid: str) -> Order | None:
         if self.get_order_error is not None:
             raise self.get_order_error
+        if self.refresh_error is not None and self.cancel_call is not None:
+            raise self.refresh_error
         return self._order if self._order is not None and self._order.gid == gid else None
 
     async def add_tags(self, auth, tags) -> None:
@@ -291,6 +298,34 @@ def test_note_copy_write_failure_still_cancels_and_stores_provenance(client: Tes
     assert read_admin_cancel_reason(entries) is not None
 
 
+def test_reason_unstored_notice_is_accurate_and_combines_with_unconfirmed(
+    client: TestClient, monkeypatch
+) -> None:
+    # When the AUTHORITATIVE provenance write fails (reason_stored False) AND the mirror read-back
+    # fails (saved_unconfirmed), both notices must be surfaced -- the reason notice must not clobber
+    # the saved_unconfirmed note -- and the wording must be accurate (the reason record failed; the
+    # bot gives a general reason), NOT "could not be saved to Shopify" (item 5).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(), refresh_error=ShopifyUnavailable("readback boom"))
+    ingest = get_container().ingest
+
+    async def _boom(*args: object, **kwargs: object) -> None:
+        raise ShopifyUnavailable("provenance boom")
+
+    monkeypatch.setattr(ingest, "record_order_action", _boom)
+    r = _post(client, tid)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert fake.cancel_call is not None  # the cancel DID commit
+    assert body["reason_stored"] is False
+    assert body["saved_unconfirmed"] is True
+    note = body["note"].lower()
+    assert "reload" in note  # the saved_unconfirmed note survived (not clobbered)
+    assert "general reason" in note  # the reason-not-recorded notice is present
+    assert "could not be saved to shopify" not in note  # inaccurate old wording is gone
+
+
 # --------------------------------------------------------------- double-click / second-tab guard
 
 
@@ -333,12 +368,31 @@ def test_admin_cancel_is_silent_not_enrolled_in_reconcile(client: TestClient) ->
     # jobs/reconcile.run_reconcile_cancels scans mapping status 'cancel_requested' and WhatsApps the
     # customer cod_cancel. An admin cancel must be SILENT: it must never leave the order in that
     # state. On success the mapping goes terminally to 'cancelled' (reconcile ignores it).
+    from app.store.base import MappingUpsert
+
     login(client)
     tid = _thread_for(THREAD_PHONE)
+    ingest = get_container().ingest
+    # Seed a mapping row for this order (as the order-created webhook would have), so the terminal
+    # status transition is observable via get_mapping_status.
+    ingest.mappings[ORDER_GID] = MappingUpsert(  # type: ignore[attr-defined]
+        order_gid=ORDER_GID,
+        order_name=ORDER_NAME,
+        order_number_int=9001,
+        phone_e164=THREAD_PHONE,
+        customer_name=None,
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
     _install(_order())
     r = _post(client, tid)
     assert r.status_code == 200, r.text
-    ingest = get_container().ingest
+    # On success the mapping is set terminally to 'cancelled' -- never the reconcile-triggering
+    # 'cancel_requested' (that status is what WhatsApps the customer cod_cancel).
+    assert asyncio.run(ingest.get_mapping_status(ORDER_GID)) == "cancelled"
+    assert asyncio.run(ingest.get_mapping_status(ORDER_GID)) != "cancel_requested"
     # The order must NOT be claimable by the cancel-reconcile sweep (that sweep is the only path
     # that WhatsApps the customer cod_cancel). With the old 'cancel_requested' status it WOULD be.
     claimed = asyncio.run(ingest.orders_awaiting_cancel_reconcile())

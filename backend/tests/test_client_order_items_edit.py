@@ -62,11 +62,16 @@ class _Session:
         fail_on: str | None = None,
         fail_user_errors: list[str] | None = None,
         adjusted_total: str | None = None,
+        drop_total_on: str | None = None,
     ) -> None:
         # The total the discount/custom step reports back. Defaulting it to the target (per test)
         # models the realistic case where the adjustment lands the total exactly on the target; a
         # test can override it to simulate tax/shipping pushing the staged total off the target.
         self.adjusted_total = adjusted_total
+        # Name of a step whose response OMITS the running total (Shopify returned no totalPriceSet),
+        # so the client must treat the latest total as UNKNOWN rather than silently reusing a stale
+        # one (item 1). The dropped step's ``calculatedOrder`` has no ``totalPriceSet``.
+        self.drop_total_on = drop_total_on
         self.begin_lines = (
             begin_lines
             if begin_lines is not None
@@ -87,6 +92,11 @@ class _Session:
 
     def _total(self, amount: str) -> dict:
         return {"totalPriceSet": {"shopMoney": {"amount": amount, "currencyCode": "INR"}}}
+
+    def _calc(self, name: str, amount: str) -> dict:
+        """The ``calculatedOrder`` payload for a step -- its running total, UNLESS this step is the
+        one scripted to drop its total, in which case it has no ``totalPriceSet`` (unknown)."""
+        return {} if name == self.drop_total_on else self._total(amount)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -122,7 +132,7 @@ class _Session:
                     "data": {
                         "orderEditAddVariant": {
                             "calculatedLineItem": {"id": ADDED_LINE},
-                            **self._total("1200.00"),
+                            "calculatedOrder": self._calc(name, "1200.00"),
                             "userErrors": ue,
                         }
                     }
@@ -133,7 +143,10 @@ class _Session:
                 200,
                 json={
                     "data": {
-                        "orderEditSetQuantity": {**self._total("900.00"), "userErrors": ue}
+                        "orderEditSetQuantity": {
+                            "calculatedOrder": self._calc(name, "900.00"),
+                            "userErrors": ue,
+                        }
                     }
                 },
             )
@@ -143,7 +156,7 @@ class _Session:
                 json={
                     "data": {
                         "orderEditAddLineItemDiscount": {
-                            "calculatedOrder": self._total(self.adjusted_total or "800.00"),
+                            "calculatedOrder": self._calc(name, self.adjusted_total or "800.00"),
                             "userErrors": ue,
                         }
                     }
@@ -155,7 +168,7 @@ class _Session:
                 json={
                     "data": {
                         "orderEditAddCustomItem": {
-                            "calculatedOrder": self._total(self.adjusted_total or "1100.00"),
+                            "calculatedOrder": self._calc(name, self.adjusted_total or "1100.00"),
                             "userErrors": ue,
                         }
                     }
@@ -352,6 +365,99 @@ async def test_target_with_no_running_total_aborts_total_unknown(settings, maste
     assert e.value.reason == "total_unknown"
     assert session.committed is False
     assert "orderEditCommit" not in _names(session)
+
+
+async def test_adjustment_step_without_running_total_aborts_total_unknown(
+    settings, master_key
+) -> None:
+    # The discount step reports back NO running total -> the latest total is UNKNOWN, so the
+    # pre-commit target check cannot be trusted. Must abort total_unknown, nothing committed (item
+    # 1) -- never silently reuse the stale pre-adjustment total and commit.
+    session = _Session(drop_total_on="orderEditAddLineItemDiscount")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="700.00", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_custom_item_step_without_running_total_aborts_total_unknown(
+    settings, master_key
+) -> None:
+    # Same for the raising path: the custom-item step drops its total -> total_unknown, no commit.
+    session = _Session(drop_total_on="orderEditAddCustomItem")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="1250.00", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_intermediate_step_without_running_total_aborts_total_unknown(
+    settings, master_key
+) -> None:
+    # An ADDITION step drops its total, with a target set -> after the item ops the latest total
+    # is unknown, so the target can't be applied or verified -> total_unknown, nothing committed.
+    session = _Session(drop_total_on="orderEditAddVariant")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[LineAdd(variant_gid=OTHER_VARIANT, quantity=1)],
+            target_total=Money(amount="700.00", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_non_numeric_staged_total_maps_to_total_unknown(settings, master_key) -> None:
+    # A malformed amount from Shopify (not a decimal) must become SizeEditError("total_unknown")
+    # (-> 422), never an uncaught InvalidOperation 500 (item 2).
+    session = _Session(begin_total="not-a-number")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="700.00", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
+
+
+async def test_non_numeric_target_total_maps_to_total_unknown(settings, master_key) -> None:
+    # A malformed TARGET amount is likewise a clean total_unknown (-> 422), not a 500 (item 2).
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="not-a-number", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
 
 
 async def test_sub_paisa_total_drift_is_tolerated_and_commits(settings, master_key) -> None:

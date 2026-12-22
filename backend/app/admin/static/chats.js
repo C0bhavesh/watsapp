@@ -484,6 +484,17 @@ function renderOrderDetail(order) {
       reload: () => loadThread(currentThreadId, currentPhone),
     });
   }
+
+  // Admin Order Details write actions (order_fulfil.js / order_paid.js / order_cancel.js). Each is
+  // guarded like OrderEdit so a missing script never breaks the rest of the panel; each re-fetches
+  // + ownership-checks + re-validates the order server-side and reloads the thread on success.
+  const actionCtx = {
+    threadId: currentThreadId,
+    reload: () => loadThread(currentThreadId, currentPhone),
+  };
+  if (window.OrderFulfil) window.OrderFulfil.render(order, actionCtx);
+  if (window.OrderPaid) window.OrderPaid.render(order, actionCtx);
+  if (window.OrderCancel) window.OrderCancel.render(order, actionCtx);
 }
 
 // The 6 fixed stages of ExchangeStatus (app/core/exchange_models.py) -- no courier/QC

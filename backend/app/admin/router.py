@@ -31,6 +31,11 @@ from app.admin.exchange_start import (
     start_exchange,
 )
 from app.admin.knowledge_models import validate_and_serialize
+from app.admin.order_cancel import (
+    CancelAlreadyCancelled,
+    CancelRequest,
+    apply_cancel,
+)
 from app.admin.order_edit import (
     REFUSAL_MESSAGES,
     OrderDetailsRequest,
@@ -43,6 +48,18 @@ from app.admin.order_edit import (
     is_system_tag,
     shipping_address_dict,
     system_tags,
+)
+from app.admin.order_fulfil import REFUSAL_MESSAGES as DISPATCH_REFUSAL_MESSAGES
+from app.admin.order_fulfil import (
+    DispatchRefused,
+    DispatchRequest,
+    apply_dispatch,
+)
+from app.admin.order_paid import REFUSAL_MESSAGES as MARK_PAID_REFUSAL_MESSAGES
+from app.admin.order_paid import (
+    MarkPaidRefused,
+    MarkPaidRequest,
+    apply_mark_paid,
 )
 from app.admin.template_cache import (
     WhatsAppNotConfigured,
@@ -1761,6 +1778,157 @@ async def create_exchange_start(
         "override_used": outcome.override_used,
         "exchange": exchange_dict(outcome.exchange),
     }
+
+
+def _shopify_action_error(
+    action: str, res: str, exc: ShopifyError, response: Response
+) -> dict[str, object]:
+    """Map a Shopify failure from an admin Order-action write to a {"ok": false, ...} body + status.
+
+    Shared by the Dispatch / Cancel / Mark-as-paid endpoints: a field-level ``userErrors`` message
+    is safe to show; a throttle is a distinct 503; a top-level GraphQL error may carry internal
+    detail, so only its codes are logged and the panel gets a generic message. Audited per call."""
+    if isinstance(exc, ShopifyThrottled):
+        _audit(action, "throttled", resource=res)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    if isinstance(exc, ShopifyUserError):
+        _audit(action, "shopify_error", resource=res)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    if isinstance(exc, ShopifyGraphQLError):
+        logger.warning("%s top-level graphql error codes=%s", action, exc.codes)
+        _audit(action, "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change."}
+    _audit(action, "shopify_error", resource=res)
+    response.status_code = 502
+    return {"ok": False, "error": "Could not reach Shopify. Please try again."}
+
+
+_SAVED_UNCONFIRMED_NOTE = (
+    "Saved to Shopify, but the read-back failed. Reload to confirm the new values."
+)
+
+
+@admin_router.post("/orders/{order_name}/dispatch", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def dispatch_order(
+    request: Request, order_name: str, body: DispatchRequest, response: Response
+) -> dict[str, object]:
+    """Create (or update the tracking of) the order's Shopify fulfillment, never notifying the
+    customer. Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404) before
+    any mutation; refuses a cancelled order or one with nothing left to dispatch (409). Shows
+    success only after Shopify confirms; a committed write whose mirror read-back failed returns
+    ``saved_unconfirmed``."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_dispatch", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_dispatch(c, auth, body)
+    except DispatchRefused as exc:
+        _audit("order_dispatch", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=DISPATCH_REFUSAL_MESSAGES.get(exc.reason, "This order cannot be dispatched."),
+        ) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_dispatch", res, exc, response)
+    result: dict[str, object] = {"ok": True, "action": outcome.action}
+    if outcome.confirmed:
+        _audit("order_dispatch", "success", resource=res, detail=f"action={outcome.action}")
+    else:
+        _audit("order_dispatch", "saved_unconfirmed", resource=res)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    return result
+
+
+@admin_router.post("/orders/{order_name}/cancel", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def cancel_order_action(
+    request: Request, order_name: str, body: CancelRequest, response: Response
+) -> dict[str, object]:
+    """Cancel the order (notifyCustomer pinned false) and store a customer-facing cancellation
+    reason on the order note so the bot can relay it. Re-fetches the order LIVE and ownership-checks
+    it (single non-enumerable 404); refuses an already-cancelled order (409). ``refund`` is honoured
+    only for a paid order. Shows success only after Shopify confirms."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_cancel", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_cancel(c, auth, body)
+    except CancelAlreadyCancelled as exc:
+        _audit("order_cancel", "refused", resource=res, detail="reason=already_cancelled")
+        raise HTTPException(
+            status_code=409, detail="This order is already cancelled."
+        ) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_cancel", res, exc, response)
+    refund_flag = "true" if outcome.refund_applied else "false"
+    detail = f"category={body.reason_category} refund={refund_flag}"
+    result: dict[str, object] = {
+        "ok": True,
+        "refund_applied": outcome.refund_applied,
+        "reason_stored": outcome.reason_stored,
+    }
+    if outcome.confirmed:
+        _audit("order_cancel", "success", resource=res, detail=detail)
+    else:
+        _audit("order_cancel", "saved_unconfirmed", resource=res, detail=detail)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    if not outcome.reason_stored:
+        # The cancel committed; only the customer-facing reason note failed to write. Surface it so
+        # the admin knows the bot will not be able to relay their exact wording.
+        result["note"] = (
+            "Order cancelled, but the customer-facing reason could not be saved to Shopify. "
+            "The bot will give a general reason if asked."
+        )
+    return result
+
+
+@admin_router.post("/orders/{order_name}/mark-paid", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def mark_order_paid_action(
+    request: Request, order_name: str, body: MarkPaidRequest, response: Response
+) -> dict[str, object]:
+    """Mark a COD / payment-pending order as paid (IRREVERSIBLE). Re-fetches the order LIVE and
+    ownership-checks it (single non-enumerable 404); refuses a cancelled or already-settled order
+    (409). Shows success only after Shopify confirms."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_mark_paid", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_mark_paid(c, auth)
+    except MarkPaidRefused as exc:
+        _audit("order_mark_paid", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=MARK_PAID_REFUSAL_MESSAGES.get(
+                exc.reason, "This order cannot be marked as paid."
+            ),
+        ) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_mark_paid", res, exc, response)
+    result: dict[str, object] = {"ok": True}
+    if outcome.confirmed:
+        _audit("order_mark_paid", "success", resource=res)
+    else:
+        _audit("order_mark_paid", "saved_unconfirmed", resource=res)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    return result
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

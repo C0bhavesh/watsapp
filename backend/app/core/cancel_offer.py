@@ -11,6 +11,7 @@ import logging
 import unicodedata
 from collections.abc import Awaitable, Callable
 
+from app.admin.controls import AdminControls
 from app.channels.copy import copy_for
 from app.channels.whatsapp_config import WhatsAppConfig
 from app.core.case_triage import is_strong_threat_language, is_threat_language
@@ -62,26 +63,85 @@ def _newest_first(orders: list[AuthorizedOrder]) -> list[AuthorizedOrder]:
     return sorted(orders, key=lambda a: a.order.created_at or "", reverse=True)
 
 
+def _prepaid_cancel_alert(order_name: str) -> str:
+    """Owner page for a prepaid typed-cancel hand-over (B2). Names the order by its internal Shopify
+    name ONLY -- no customer address, phone or email -- so the owner knows which order to cancel
+    manually."""
+    return (
+        f"Prepaid cancel request for order {order_name}. The bot cannot cancel a prepaid order; "
+        "please review and cancel it manually."
+    )
+
+
+def _prepaid_dispatched_alert(order_name: str) -> str:
+    """Owner page for a DISPATCHED prepaid order where the customer insists on cancelling (owner
+    decision 2026-12-22). Names the order by its internal Shopify name ONLY -- no customer address,
+    phone or email."""
+    return (
+        f"Prepaid order {order_name} already dispatched, customer insists on cancel. "
+        "Please review."
+    )
+
+
+# Audit action recorded on the FIRST typed cancel of an already-dispatched prepaid order. Its
+# presence on a later typed cancel for the same order is the "customer insists" signal (owner
+# decision 2026-12-22) -- no new state, reusing the durable order_actions audit keyed on the gid,
+# so it survives interleaved messages and is read back across turns.
+_PREPAID_DISPATCHED_REFUSAL_ACTION = "cancel_prepaid_dispatched"
+
+
+async def _prepaid_dispatched_insisted(c: Container, order_gid: str) -> bool:
+    """True when this dispatched prepaid order was already refused once (so a repeat typed cancel is
+    the customer insisting). Reads the order_actions audit by gid. A store read failure returns
+    False -- fail to the plain refusal, never a spurious hand-over on a read error."""
+    try:
+        actions = await c.ingest.find_order_actions_by_order_gid(
+            order_gid, _PREPAID_DISPATCHED_REFUSAL_ACTION
+        )
+    except Exception as exc:
+        logger.warning("prepaid dispatched insist lookup failed type=%s", type(exc).__name__)
+        return False
+    return len(actions) > 0
+
+
+async def _record_prepaid_dispatched_refusal(c: Container, order_gid: str, wa_id: str) -> None:
+    """Record the first dispatched-prepaid refusal so a later typed cancel for the same order is
+    seen as an insist. Best-effort: a write failure only means a repeat may refuse again (safe),
+    never a crash -- and it is NOT re-recorded on the insist path, so no per-message growth."""
+    try:
+        await c.ingest.record_order_action(
+            order_gid, _PREPAID_DISPATCHED_REFUSAL_ACTION, wa_id, None, "refused", None
+        )
+    except Exception as exc:
+        logger.warning("prepaid dispatched refusal record failed type=%s", type(exc).__name__)
+
+
 async def offer_cancel(
     c: Container,
     cfg: WhatsAppConfig,
     wa_id: str,
     lang: str,
     *,
+    controls: AdminControls | None = None,
     before_send: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
-    """Answer a typed cancel request with buttons or a refusal. Never mutates.
+    """Answer a typed cancel request with buttons, a human hand-over, or a refusal. Never mutates.
 
     One eligible (COD, not dispatched, not cancelled) order -> the two-phase "are you sure?"
     buttons naming the order; several -> one pick button per order (``order:cancel:{gid}``,
-    newest three), whose tap runs the normal two-phase flow; none -> the newest order's named
-    refusal (prepaid / dispatched / already cancelled), or not_found when the sender owns no order.
+    newest three), whose tap runs the normal two-phase flow; an UNDISPATCHED prepaid order -> the
+    request is handed to a human (``hand_over_to_team``) who cancels it manually, with a fixed ack
+    (the bot never cancels a prepaid order itself, B2); a DISPATCHED prepaid order -> the first
+    request only refuses (naming the order), and a repeat (the customer insisting) hands the case
+    to a human with a 48-hour-reply ack (owner decision 2026-12-22); other non-eligible -> the
+    newest order's named refusal (dispatched / already cancelled), or not_found when none owned.
 
     Returns True when it answered the turn (the agent does not run). Returns False -- having sent
     nothing and without calling ``before_send`` -- when Shopify failed during resolution (full or
     partial outage), so the caller lets the agent answer instead of deciding on missing orders.
-    ``before_send`` runs once, after resolution and before the first send (the caller marks the
-    batch answered there).
+    ``controls`` (always supplied by the live conversation caller) is required only for the prepaid
+    hand-over; ``before_send`` runs once, after resolution and before the first send (the caller
+    marks the batch answered there).
     """
     # Imported here, not at module top: order_actions -> case_handover -> conversation, and
     # conversation imports this module, so a top-level import is a circular import.
@@ -115,5 +175,56 @@ async def offer_cancel(
     # gets its exact refusal. ask_cancel_confirmation re-checks eligibility itself either way.
     live = [a for a in orders if not a.order.is_cancelled()]
     target = eligible[0] if eligible else (live or orders)[0]
+    if (
+        controls is not None
+        and not target.order.is_cancelled()
+        and not target.order.is_cod_by_gateway()
+    ):
+        # A prepaid order is never cancellable by the bot and its template has no Cancel button, so
+        # a typed cancel is NEVER an LLM/bot mutation (Critical Rule 2). Imported here for the same
+        # circular-import reason as the order_actions import above (case_handover -> conversation
+        # -> this module).
+        from app.core.case_handover import hand_over_to_team
+
+        order = target.order
+        if order.is_dispatched():
+            # A dispatched prepaid order (owner decision 2026-12-22): the FIRST typed cancel only
+            # refuses (naming the order) and records that refusal; a later typed cancel for the
+            # same order is the customer INSISTING, which hands the case to a human who replies
+            # within 48 h. The insist signal is the durable order_actions refusal row (keyed on the
+            # gid), so interleaved messages don't matter and hand_over_to_team pages the owner only
+            # on the first (newly-opened) case -- not on every repeat.
+            if await _prepaid_dispatched_insisted(c, order.gid):
+                await hand_over_to_team(
+                    c,
+                    cfg,
+                    controls,
+                    wa_id,
+                    lang,
+                    owner_alert_text=_prepaid_dispatched_alert(order.name),
+                )
+                await safe_send_text(
+                    c,
+                    cfg,
+                    wa_id,
+                    copy_for("cancel_dispatched_handoff", lang).format(order_name=order.name),
+                )
+            else:
+                await _record_prepaid_dispatched_refusal(c, order.gid, wa_id)
+                await safe_send_text(
+                    c,
+                    cfg,
+                    wa_id,
+                    copy_for("cancel_too_late_named", lang).format(order_name=order.name),
+                )
+            return True
+        # B2: an undispatched prepaid order is handed to a human to cancel manually, with the fixed
+        # ack. hand_over_to_team opens/reuses a support case and pages the owner; it sends nothing
+        # to the customer, so we send the ack ourselves.
+        await hand_over_to_team(
+            c, cfg, controls, wa_id, lang, owner_alert_text=_prepaid_cancel_alert(order.name)
+        )
+        await safe_send_text(c, cfg, wa_id, copy_for("cancel_prepaid_handoff", lang))
+        return True
     await ask_cancel_confirmation(c, cfg, wa_id, target, lang, target.order.gid, named=True)
     return True

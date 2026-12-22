@@ -751,7 +751,9 @@ async def _answer_typed_cancel(
         await _mark_silently(c, conversation_id, batch, "typed cancel answered with buttons")
 
     try:
-        handled = await offer_cancel(c, wa_cfg, event.wa_id, language, before_send=mark_answered)
+        handled = await offer_cancel(
+            c, wa_cfg, event.wa_id, language, controls=fresh, before_send=mark_answered
+        )
     except _BatchMarkFailedError:
         raise
     except Exception as exc:

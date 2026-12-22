@@ -24,6 +24,7 @@ def offers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         wa_id: str,
         lang: str,
         *,
+        controls: object | None = None,
         before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         calls.append((wa_id, lang))

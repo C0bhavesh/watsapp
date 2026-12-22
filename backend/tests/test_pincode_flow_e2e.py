@@ -26,8 +26,11 @@ from app.core.address_payloads import encode_correct_payload
 from app.core.address_rules import ADDRESS_CONFIRMED_TAG, ADDRESS_UPDATED_TAG, AddressChanges
 from app.core.pincode_check import (
     ADDRESS_FAILED_TAG,
+    PINCODE_INVALID_TAG,
     PINCODE_MISMATCH_TAG,
     PINCODE_REVIEW_TAG,
+    PINCODE_UNLISTED_TAG,
+    PincodeRow,
 )
 from app.core.pincode_payloads import encode_review_payload
 from app.jobs import outbox_drain
@@ -71,6 +74,11 @@ ADDRESS = ShippingAddress(
 )
 WRONG_STATE = replace(ADDRESS, province="Maharashtra", province_code="MH")
 SOFT_CITY = replace(ADDRESS, city="Mumbai")
+# 600079 (Sowcarpet, Chennai) is a real pincode missing from every public directory (prod case).
+SOWCARPET = replace(
+    ADDRESS, city="Chennai", province="Tamil Nadu", province_code="TN", zip="600079"
+)
+CHENNAI_ROW = PincodeRow("600001", "Chennai G.P.O.", "Chennai", "TN", "Tamil Nadu")
 
 PLUS_1H, PLUS_2H15, PLUS_3H = 60, 135, 180  # minutes after the flagging drain
 
@@ -594,3 +602,95 @@ async def test_drain_with_nothing_due_keeps_the_pre_change_result_shape(world: W
         )
     )
     assert await world.drain(PLUS_3H) == {**NOTHING_DUE, "drained": 1, "sent": 1}
+
+
+# --- a real pincode missing from the directory (deviation #13: soft ``unlisted``) ---
+
+
+async def _with_chennai_prefix(world: World) -> None:
+    """Add one Tamil Nadu 600xxx row so the 600 prefix is known; 600079 itself stays absent."""
+    rows = [PincodeRow(z, "Adajan S.O", "Surat", "GJ", "Gujarat") for z in ("395001", "395007")]
+    await world.h.c.ingest.replace_pincode_directory([*rows, CHENNAI_ROW])
+
+
+async def test_cod_unlisted_pincode_tags_and_alerts_the_owner_but_never_the_customer(
+    world: World, sends: Sends
+) -> None:
+    await _with_chennai_prefix(world)
+    await world.seed(_order(address=SOWCARPET))
+
+    flagged = await world.drain(0)
+    assert flagged["pincode_checks"] == FLAGGED_ONE
+    assert world.shopify.added == [(GID, [PINCODE_UNLISTED_TAG])]
+    assert len(world.h.ops_alerts) == 1
+    to, text = world.h.ops_alerts[0]
+    assert to == OWNER and NAME in text and "600079" in text
+    assert "not in the postal directory" in text
+    assert world.pincode_state().status == "unlisted"
+    assert world.pincode_state().warn_due_at is None
+
+    assert await world.drain(PLUS_2H15) == NOTHING_DUE
+    assert await world.drain(PLUS_3H) == NOTHING_DUE
+    assert world.sender.calls == []  # never a template 9
+    assert len(world.h.ops_alerts) == 1
+
+    # "Address is Correct" confirms as usual: no prompt, no review button.
+    await order_actions.dispatch_button(
+        world.h.c, _button(encode_correct_payload(GID), wa_id=WA_ID, mid="m-ok")
+    )
+    assert sends.buttons == []
+    assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=NAME)
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert world.shopify.order.tags == (PINCODE_UNLISTED_TAG, ADDRESS_CONFIRMED_TAG, "confirmed")
+
+
+async def test_absent_pincode_whose_prefix_is_another_states_stays_a_hard_flag(
+    world: World,
+) -> None:
+    await _with_chennai_prefix(world)
+    await world.seed(_order(address=replace(ADDRESS, zip="600079")))  # 6xxxxx on a Gujarat address
+
+    await world.drain(0)
+    assert world.shopify.added == [(GID, [PINCODE_INVALID_TAG])]
+    assert world.pincode_state().status == "invalid"
+    due = await world.drain(PLUS_2H15)
+    assert due["sent"] == 1
+    assert world.templates == ["v2_pincode_warning"]
+
+
+async def test_chat_change_to_an_unlisted_pincode_is_allowed(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    readbacks: list[tuple[str, str, list[tuple[str, str]]]],
+    sends: Sends,
+) -> None:
+    await _with_chennai_prefix(world)
+    await world.seed(_order())
+
+    changes = AddressChanges(city="Chennai", state="Tamil Nadu", pincode="600079")
+    await _typed_change(world, monkeypatch, changes, "wamid.unlisted1")
+    assert len(readbacks) == 1 and "600079" in readbacks[0][1]
+    await order_actions.dispatch_button(world.h.c, _button(readbacks[0][2][0][0], wa_id=WA_ID))
+
+    (updated,) = world.shopify.update_calls
+    assert (updated.city, updated.province_code, updated.zip) == ("Chennai", "TN", "600079")
+    assert sends.last_text == copy_for("address_updated", "en").format(order_name=NAME)
+    assert world.pincode_state().status == "unlisted"
+    assert world.pincode_state().warn_due_at is None
+    assert world.shopify.order.tags == (ADDRESS_UPDATED_TAG, PINCODE_UNLISTED_TAG)
+    assert await world.drain(PLUS_3H) == NOTHING_DUE
+    assert world.sender.calls == []
+
+
+async def test_chat_change_to_an_absent_pincode_of_another_state_is_refused(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    readbacks: list[tuple[str, str, list[tuple[str, str]]]],
+) -> None:
+    await _with_chennai_prefix(world)
+    await world.seed(_order())
+
+    await _typed_change(world, monkeypatch, AddressChanges(pincode="600079"), "wamid.hard2")
+    assert readbacks == []
+    assert world.h.sent[-1] == copy_for("address_problem_pincode", "en")
+    assert world.shopify.update_calls == [] and world.shopify.added == []

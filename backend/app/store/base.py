@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -469,6 +469,14 @@ class IngestStore(Protocol):
 
     async def set_mapping_status(self, order_gid: str, status: str) -> None: ...
 
+    # Conditional status write: set status = new_status ONLY when the current status is one of
+    # allowed_from (and a mapping row exists). Returns True when it changed a row. Lets a confirm
+    # (tap or post-send) advance pending/template_sent -> confirmed without ever clobbering an
+    # already-answered status (confirmed / cancel_requested / cancel_reconciling / cancelled).
+    async def advance_mapping_status_from(
+        self, order_gid: str, new_status: str, allowed_from: Collection[str]
+    ) -> bool: ...
+
     # Sets the order's address-prompt due time to the EARLIER of the stored and given time (a COD
     # Confirm tap pulls it forward, nothing ever pushes it back). Inert once the prompt was sent or
     # skipped, and for an order with no mapping. Deliberately does NOT touch updated_at: the
@@ -493,7 +501,7 @@ class IngestStore(Protocol):
 
     # Stamps pincode_status / pincode_checked_at. For a hard status (invalid, state_mismatch) the
     # warning due time keeps an existing value else takes ``warn_due_at`` (a re-check never pushes
-    # it back); every other status (ok, city_mismatch, skipped, gave_up) clears it. Deliberately
+    # it back); every other status (ok, city_mismatch, unlisted, skipped, gave_up) clears it. Deliberately
     # does NOT touch updated_at: the reminder sweep ages off that column.
     async def record_pincode_check(
         self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
@@ -544,6 +552,10 @@ class IngestStore(Protocol):
     # The directory's post-office rows for one 6-digit pincode; [] when the pincode is unknown.
     async def pincode_rows(self, pincode: str) -> list[PincodeRow]: ...
 
+    # State codes of the directory pincodes starting with ``prefix`` (as stored, not canonicalised);
+    # empty when none does, or when ``prefix`` is not exactly three ASCII digits (never queried).
+    async def pincode_prefix_state_codes(self, prefix: str) -> frozenset[str]: ...
+
     # True when the directory holds at least one row. False means "never loaded" (or emptied):
     # an unknown pincode is then NO evidence, so callers must not flag on it.
     async def pincode_directory_loaded(self) -> bool: ...
@@ -575,6 +587,17 @@ class IngestStore(Protocol):
     ) -> None: ...
 
     async def get_mapping_phone(self, order_gid: str) -> str | None: ...
+
+    # The order's COD flag as stored at ingest (order_mappings.is_cod). None when there is no
+    # mapping row. The drain uses it to pick a sent order's mapping status: a prepaid order
+    # (False) has a button-less template, so it is marked 'confirmed' straight away, while a COD
+    # order (True) stays 'template_sent' until a Confirm/Cancel tap.
+    async def get_mapping_is_cod(self, order_gid: str) -> bool | None: ...
+
+    # The order's current mapping status (order_mappings.status), or None when there is no mapping
+    # row. The drain uses it to suppress an already-answered order's reminder (C2): a reminder is
+    # dropped when the status is past 'template_sent' (confirmed / cancel_requested / cancelled).
+    async def get_mapping_status(self, order_gid: str) -> str | None: ...
 
     async def find_outbound_by_phone(
         self, phone_e164: str, limit: int = 100

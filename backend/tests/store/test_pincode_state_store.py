@@ -68,7 +68,7 @@ async def test_hard_status_sets_due_and_recheck_keeps_the_existing_one() -> None
 
 
 async def test_non_hard_status_clears_the_due_time() -> None:
-    for status in ("ok", "city_mismatch", "skipped", "gave_up"):
+    for status in ("ok", "city_mismatch", "unlisted", "skipped", "gave_up"):
         store = await _store("g1")
         await store.record_pincode_check("g1", "invalid", NOW, NOW)
         await store.record_pincode_check("g1", status, NOW, NOW)

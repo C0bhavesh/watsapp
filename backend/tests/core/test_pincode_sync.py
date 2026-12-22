@@ -345,3 +345,110 @@ def test_pincode_alert_text_sanitises_a_hostile_invalid_zip() -> None:
     text = pincode_alert_text("tavas6220", PincodeResult("invalid", None, None), raw)
     assert "pincode httpevilex is not a valid or known pincode" in text
     assert "\n" not in text and "://" not in text and "98765" not in text and "+91" not in text
+
+
+# --- unlisted: absent pincode whose 3-digit prefix is the customer's own state (#13) ---
+
+UNLISTED_ADDRESS = _addr(zip="395099")  # absent, but 395xxx is a Gujarat prefix (SURAT rows)
+
+
+async def test_check_address_absent_pincode_with_own_state_prefix_is_unlisted() -> None:
+    result = await check_address(await _store(), UNLISTED_ADDRESS)
+    assert result == PincodeResult("unlisted", None, None)
+
+
+async def test_check_address_absent_pincode_with_other_state_prefix_is_invalid() -> None:
+    other = _addr(zip="395099", province="Maharashtra", province_code="MH")
+    assert (await check_address(await _store(), other)).status == "invalid"
+
+
+async def test_check_address_found_pincode_never_runs_the_prefix_query() -> None:
+    store = await _store()
+    calls: list[str] = []
+
+    async def spy(prefix: str) -> frozenset[str]:
+        calls.append(prefix)
+        return frozenset()
+
+    store.pincode_prefix_state_codes = spy  # type: ignore[method-assign]
+    assert (await check_address(store, ADDRESS)).status == "ok"
+    assert (await check_address(store, _addr(zip="12"))).status == "invalid"
+    assert calls == []
+    assert (await check_address(store, UNLISTED_ADDRESS)).status == "invalid"
+    assert calls == ["395"]
+
+
+async def test_check_address_empty_directory_stays_unknown_without_a_prefix_query() -> None:
+    store = InMemoryIngestStore()
+    calls: list[str] = []
+
+    async def spy(prefix: str) -> frozenset[str]:
+        calls.append(prefix)
+        return frozenset({"GJ"})
+
+    store.pincode_prefix_state_codes = spy  # type: ignore[method-assign]
+    assert (await check_address(store, UNLISTED_ADDRESS)).status == "unknown"
+    assert calls == []
+
+
+async def test_unlisted_adds_the_unlisted_tag() -> None:
+    shop = FakeShopify()
+    await apply_pincode_tags(shop, _auth(), PincodeResult("unlisted", None, None))
+    assert shop.added == [["pincode-unlisted"]]
+    assert shop.removed == []
+
+
+async def test_unlisted_swaps_out_a_stale_invalid_tag() -> None:
+    shop = FakeShopify()
+    await apply_pincode_tags(
+        shop, _auth(tags=("Pincode-Invalid",)), PincodeResult("unlisted", None, None)
+    )
+    assert shop.added == [["pincode-unlisted"]]
+    assert shop.removed == [["Pincode-Invalid"]]
+
+
+async def test_invalid_swaps_out_a_stale_unlisted_tag() -> None:
+    shop = FakeShopify()
+    await apply_pincode_tags(shop, _auth(tags=("pincode-unlisted",)), _result("invalid"))
+    assert shop.added == [["pincode-invalid"]]
+    assert shop.removed == [["pincode-unlisted"]]
+
+
+async def test_ok_removes_a_stale_unlisted_tag() -> None:
+    shop = FakeShopify()
+    await apply_pincode_tags(shop, _auth(tags=("pincode-unlisted",)), _result("ok"))
+    assert shop.added == []
+    assert shop.removed == [["pincode-unlisted"]]
+
+
+async def test_sync_unlisted_cod_order_gets_no_warning() -> None:
+    auth = _auth()
+    store = await _seeded(auth.order)
+    shop = FakeShopify()
+    result = await sync_pincode_state(
+        shop, store, auth, UNLISTED_ADDRESS, NOW, warn_due_at=NOW + timedelta(hours=2)
+    )
+    assert result.status == "unlisted"
+    assert shop.added == [["pincode-unlisted"]]
+    assert store._pincode[GID].status == "unlisted"
+    assert store._pincode[GID].warn_due_at is None
+
+
+async def test_store_records_unlisted_without_a_warn_due_time() -> None:
+    auth = _auth()
+    store = await _seeded(auth.order)
+    await store.record_pincode_check(GID, "invalid", NOW, NOW + timedelta(hours=2))
+    await store.record_pincode_check(GID, "unlisted", NOW, NOW + timedelta(hours=2))
+    assert store._pincode[GID].warn_due_at is None
+
+
+async def test_pincode_gate_lets_an_unlisted_pincode_through() -> None:
+    assert await pincode_gate(await _store(), UNLISTED_ADDRESS) == ()
+
+
+def test_pincode_alert_text_for_unlisted() -> None:
+    raw = "600079\n+91 98765"
+    text = pincode_alert_text("tavas6220", PincodeResult("unlisted", None, None), raw)
+    assert "order tavas6220 flagged, pincode 6000799198 is not in the postal directory" in text
+    assert "check the address" in text
+    assert "\n" not in text and "98765" not in text and "+91" not in text

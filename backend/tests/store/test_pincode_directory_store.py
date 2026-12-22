@@ -1,6 +1,8 @@
 """Pincode directory + alias store (memory). The Postgres twin lives in
 test_pincode_directory_store_pg.py (gated on TEST_DATABASE_URL)."""
 
+import pytest
+
 from app.core.pincode_check import PincodeRow
 from app.store.memory import InMemoryIngestStore
 
@@ -69,3 +71,25 @@ async def test_directory_loaded_is_false_when_empty_and_true_after_a_load() -> N
     assert await store.pincode_directory_loaded() is True
     await store.replace_pincode_directory([])
     assert await store.pincode_directory_loaded() is False
+
+
+async def test_prefix_state_codes_collect_every_state_sharing_the_first_three_digits() -> None:
+    store = InMemoryIngestStore()
+    await store.replace_pincode_directory(
+        [
+            _row("395007"),
+            _row("395009", "Vesu"),
+            PincodeRow("395999", "Odd", "Elsewhere", "MH", "Maharashtra"),
+            PincodeRow("396210", "Silvassa S.O", "Silvassa", "DN", "Dadra And Nagar Haveli"),
+        ]
+    )
+    assert await store.pincode_prefix_state_codes("395") == frozenset({"GJ", "MH"})
+    assert await store.pincode_prefix_state_codes("396") == frozenset({"DN"})
+    assert await store.pincode_prefix_state_codes("600") == frozenset()
+
+
+@pytest.mark.parametrize("prefix", ["", "39", "3950", "39a", "३९५", "39%", "3_5"])
+async def test_prefix_state_codes_reject_anything_but_three_ascii_digits(prefix: str) -> None:
+    store = InMemoryIngestStore()
+    await store.replace_pincode_directory([_row("395007")])
+    assert await store.pincode_prefix_state_codes(prefix) == frozenset()

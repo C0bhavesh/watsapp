@@ -771,7 +771,13 @@ async def shopify_webhook(request: Request) -> Response:
         email=email,
         language=language,
         financial_status_at_create=incoming.financial_status,
-        is_cod=incoming.is_cod(),
+        # The stored flag trusts ONLY Shopify's payment gateway (is_cod_by_gateway), the SAME
+        # source as the template/button choice below -- so the two never diverge. A prepaid-by-
+        # gateway order carrying a stray external "cod" tag is stored is_cod=False: it gets the
+        # button-less prepaid template AND is marked 'confirmed' on send + never reminder-swept
+        # (owner decision 2026-12-22). Push-at-all eligibility is a separate decision that keeps
+        # the tag-inclusive is_cod() and reads the incoming order directly, not this stored flag.
+        is_cod=incoming.is_cod_by_gateway(),
     )
 
     outbound: OutboundDraft | None = None

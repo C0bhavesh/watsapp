@@ -56,6 +56,17 @@ async def test_replace_directory_counts_filters_and_replaces(pool: LazyPool) -> 
         assert await store.pincode_rows("395007") == []
         assert len(await store.pincode_rows("395009")) == 1
         assert await store.pincode_directory_loaded() is True
+        await store.replace_pincode_directory(
+            [
+                _row("395007"),
+                _row("395009", "Vesu"),
+                PincodeRow("395999", "Odd", "Elsewhere", "MH", "Maharashtra"),
+            ]
+        )
+        assert await store.pincode_prefix_state_codes("395") == frozenset({"GJ", "MH"})
+        assert await store.pincode_prefix_state_codes("600") == frozenset()
+        for bad in ("", "39", "3950", "39%", "3_5", "३९५"):
+            assert await store.pincode_prefix_state_codes(bad) == frozenset()
         await store.replace_pincode_directory([])
         assert await store.pincode_directory_loaded() is False
     finally:

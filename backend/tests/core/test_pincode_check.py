@@ -3,8 +3,11 @@ from dataclasses import replace
 import pytest
 
 from app.core.pincode_check import (
+    PINCODE_HARD_TAGS,
     PINCODE_INVALID_TAG,
     PINCODE_MISMATCH_TAG,
+    PINCODE_TAGS,
+    PINCODE_UNLISTED_TAG,
     PincodeRow,
     accepted_names,
     check_pincode,
@@ -122,3 +125,76 @@ def test_merged_union_territory_codes_are_one_state(code: str) -> None:
 def test_other_state_against_merged_union_territory_is_still_state_mismatch() -> None:
     result = check_pincode(_addr(city="Silvassa", province_code="MH"), DNHDD, [])
     assert result.status == "state_mismatch"
+
+
+# --- unlisted: a well-formed pincode absent from the directory (deviation #13) ---
+# 600079 (Sowcarpet, Chennai) is real but missing from every public source.
+
+CHENNAI = _addr(city="Chennai", province="Tamil Nadu", province_code="TN", zip="600079")
+
+
+def test_absent_pincode_whose_prefix_belongs_to_the_state_is_soft_unlisted() -> None:
+    result = check_pincode(CHENNAI, [], [], prefix_states=frozenset({"TN"}))
+    assert (result.status, result.expected_state, result.expected_place) == (
+        "unlisted",
+        None,
+        None,
+    )
+    assert not is_hard(result.status)
+
+
+def test_absent_pincode_whose_prefix_is_another_states_stays_invalid() -> None:
+    gujarat = _addr(zip="600079")  # a 6xxxxx pincode on a Gujarat address
+    assert check_pincode(gujarat, [], [], prefix_states=frozenset({"TN"})).status == "invalid"
+
+
+def test_absent_pincode_whose_prefix_no_pincode_uses_stays_invalid() -> None:
+    assert check_pincode(CHENNAI, [], [], prefix_states=frozenset()).status == "invalid"
+
+
+def test_prefix_shared_by_several_states_counts_if_one_is_the_customers() -> None:
+    states = frozenset({"KA", "TN"})
+    assert check_pincode(CHENNAI, [], [], prefix_states=states).status == "unlisted"
+
+
+def test_absent_pincode_without_prefix_evidence_stays_invalid() -> None:
+    assert check_pincode(CHENNAI, [], []).status == "invalid"
+
+
+def test_absent_pincode_with_unmappable_state_stays_invalid() -> None:
+    nowhere = replace(CHENNAI, province="Atlantis", province_code=None)
+    assert check_pincode(nowhere, [], [], prefix_states=frozenset({"TN"})).status == "invalid"
+
+
+def test_absent_pincode_state_taken_from_name_when_code_missing() -> None:
+    by_name = replace(CHENNAI, province_code=None)
+    assert check_pincode(by_name, [], [], prefix_states=frozenset({"TN"})).status == "unlisted"
+
+
+@pytest.mark.parametrize("zip_", ["", "60007", "060079", "६००७९०"])
+def test_malformed_pincode_stays_invalid_even_with_prefix_evidence(zip_: str) -> None:
+    result = check_pincode(replace(CHENNAI, zip=zip_), [], [], prefix_states=frozenset({"TN"}))
+    assert result.status == "invalid"
+
+
+@pytest.mark.parametrize("code", ["DN", "DD", "DH"])
+@pytest.mark.parametrize("directory_code", ["DN", "DD", "DH"])
+def test_merged_union_territory_codes_match_the_prefix_states(
+    code: str, directory_code: str
+) -> None:
+    silvassa = _addr(city="Silvassa", province_code=code, zip="396299")
+    result = check_pincode(silvassa, [], [], prefix_states=frozenset({directory_code}))
+    assert result.status == "unlisted"
+
+
+def test_prefix_evidence_is_ignored_when_the_pincode_is_found() -> None:
+    result = check_pincode(_addr(province_code="MH"), SURAT, [], prefix_states=frozenset({"MH"}))
+    assert result.status == "state_mismatch"
+
+
+def test_unlisted_tag() -> None:
+    assert tags_for("unlisted") == (PINCODE_UNLISTED_TAG,)
+    assert PINCODE_UNLISTED_TAG == "pincode-unlisted"
+    assert PINCODE_UNLISTED_TAG in PINCODE_TAGS
+    assert PINCODE_UNLISTED_TAG not in PINCODE_HARD_TAGS
+    assert set(PINCODE_HARD_TAGS) == {PINCODE_INVALID_TAG, PINCODE_MISMATCH_TAG}

@@ -453,6 +453,26 @@ def test_chats_js_template_filter_combines_with_chips(client: TestClient) -> Non
     assert 'templateFilterValue === ""' in js
 
 
+def test_chats_js_template_filter_is_v2_only(client: TestClient) -> None:
+    # The Template dropdown lists only v2 templates (owner decision 2026-12-22): the v2_ prefix
+    # allowlist gates the options and every old v1 label key was dropped, so no readable label
+    # (e.g. "COD confirmation") appears twice from a v1 + v2 pair.
+    js = client.get("/admin/ui/chats.js").text
+    assert "isV2TemplateName" in js
+    assert 'startsWith("v2_")' in js
+    for v1_label_key in (
+        "cod_confirmation:",
+        "cod_confirmmsg:",
+        "cod_cancel:",
+        "prepaid_order:",
+        "order_shipped:",
+        "order_delivered:",
+        "order_out_for_delivery:",
+        "order_delayed_in_transit:",
+    ):
+        assert v1_label_key not in js
+
+
 def test_chats_html_has_template_filter_css(client: TestClient) -> None:
     html = client.get("/admin/ui/chats.html").text
     assert ".template-filter" in html

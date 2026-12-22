@@ -1025,6 +1025,17 @@ async def list_conversations(
         logger.warning("failed to batch exchanges for thread list: type=%s", type(exc).__name__)
         exchanges_by_phone = {}
 
+    # Distinct template names actually sent to each phone, for the Template dropdown filter. Same
+    # degrade-to-empty guard as the exchanges lookup above: a failure here must drop the template
+    # badges, never 500 the whole thread list.
+    try:
+        templates_by_phone = await c.ingest.templates_sent_by_phones(page_phones)
+    except Exception as exc:
+        logger.warning(
+            "failed to batch templates_sent for thread list: type=%s", type(exc).__name__
+        )
+        templates_by_phone = {}
+
     # One query for the whole page. A missing support_cases table degrades to "no open cases".
     try:
         open_case_ids = await c.cases.open_case_conversation_ids()
@@ -1081,6 +1092,7 @@ async def list_conversations(
                 "case_open": thread_id in open_case_ids,
                 "exchange_unprocessed": exchange_unprocessed,
                 "exchange_processed": exchange_processed,
+                "templates_sent": templates_by_phone.get(norm, []),
             }
         )
 

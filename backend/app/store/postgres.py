@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from collections.abc import Sequence
@@ -1009,6 +1010,34 @@ class PostgresIngestStore:
             )
             for r in rows
         ]
+
+    async def templates_sent_by_phones(self, phones: list[str]) -> dict[str, list[str]]:
+        # Batched sibling of find_outbound_by_phone for the admin thread-list Template filter (see
+        # the IngestStore protocol docstring). Only rows that ACTUALLY went out count -- state =
+        # 'sent' (a queued/suppressed/failed/undeliverable row never reached the customer), the same
+        # "went out" definition find_last_v2_outbound uses. ONE round trip (phone_e164 = ANY($1),
+        # like ExchangeStore.list_for_phones). payload_json is parsed in Python (not a SQL ::jsonb
+        # cast) so one malformed legacy payload degrades to "no template" for that row instead of
+        # failing the whole page query.
+        if not phones:
+            return {}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT phone_e164, payload_json FROM outbound_messages"
+                " WHERE phone_e164 = ANY($1) AND state = 'sent'",
+                phones,
+            )
+        grouped: dict[str, set[str]] = {}
+        for r in rows:
+            try:
+                data = json.loads(str(r["payload_json"]))
+            except (ValueError, TypeError):
+                continue
+            name = data.get("template") if isinstance(data, dict) else None
+            if not isinstance(name, str):
+                continue
+            grouped.setdefault(str(r["phone_e164"]), set()).add(name)
+        return {phone: sorted(names) for phone, names in grouped.items()}
 
     async def save_inbound_image(
         self, phone_e164: str, wamid: str, mime_type: str, image_bytes: bytes

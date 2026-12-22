@@ -903,3 +903,57 @@ async def test_exchange_list_for_phones_and_latest_activity_pg(pool: LazyPool, k
     before = await store.latest_activity_for_phone(phone)
     assert before is not None
     assert await store.list_for_phones([]) == {}
+
+
+# --- IngestStore.templates_sent_by_phones (admin thread-list Template filter) ---
+
+
+async def _send_template_pg(
+    store: PostgresIngestStore, phone: str, template: str, keys: _Keys, *, sent: bool
+) -> None:
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    webhook_id = f"wh-{uuid.uuid4()}"
+    keys.order_gids.append(gid)
+    keys.webhook_ids.append(webhook_id)
+    mapping = MappingUpsert(
+        order_gid=gid,
+        order_name="tavastmpl",
+        order_number_int=1,
+        phone_e164=phone,
+        customer_name="A",
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
+    draft = OutboundDraft(
+        dedupe_key=f"order_created:{gid}",
+        kind="order_confirmation",
+        phone_e164=phone,
+        payload_json=f'{{"template": "{template}"}}',
+    )
+    result = await store.ingest_order_created(webhook_id, "orders/create", mapping, draft)
+    assert result.outbound_id is not None
+    if sent:
+        await store.mark_outbound_sent(result.outbound_id, f"wamid.{uuid.uuid4()}")
+
+
+async def test_templates_sent_by_phones_pg(pool: LazyPool, keys: _Keys) -> None:
+    store = PostgresIngestStore(pool)
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    other = f"+91{uuid.uuid4().int % 10**10:010d}"
+    # two SENT templates + one QUEUED (never went out) for `phone`; one SENT for `other`.
+    await _send_template_pg(store, phone, "cod_confirmation", keys, sent=True)
+    await _send_template_pg(store, phone, "prepaid_order", keys, sent=True)
+    await _send_template_pg(store, phone, "order_shipped", keys, sent=False)
+    await _send_template_pg(store, other, "cod_confirmation", keys, sent=True)
+
+    by_phone = await store.templates_sent_by_phones([phone, other])
+
+    assert by_phone[phone] == ["cod_confirmation", "prepaid_order"]  # sorted, queued excluded
+    assert by_phone[other] == ["cod_confirmation"]
+
+
+async def test_templates_sent_by_phones_empty_pg(pool: LazyPool) -> None:
+    store = PostgresIngestStore(pool)
+    assert await store.templates_sent_by_phones([]) == {}

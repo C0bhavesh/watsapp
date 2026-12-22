@@ -3596,3 +3596,24 @@ def test_conversations_list_reports_templates_sent(client: TestClient) -> None:
 
     assert by_phone[phone]["templates_sent"] == ["cod_confirmation", "prepaid_order"]
     assert by_phone[phone_none]["templates_sent"] == []
+
+
+def test_conversations_list_degrades_when_templates_lookup_raises(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The batched templates_sent lookup touches outbound_messages, which can be mid-migration in
+    # some environments. A failure there must drop the template badges (templates_sent == []), never
+    # 500 the whole thread list -- same degrade-to-empty guard as exchanges / open cases.
+    login(client)
+    phone = "+919000000301"
+    _seed_sent_template(phone, "gid://o/degrade1", "cod_confirmation")
+
+    async def _boom(_phones: list[str]) -> dict[str, list[str]]:
+        raise RuntimeError("outbound_messages unavailable")
+
+    monkeypatch.setattr(get_container().ingest, "templates_sent_by_phones", _boom)
+
+    resp = client.get("/admin/conversations")
+    assert resp.status_code == 200
+    by_phone = {r["phone"]: r for r in resp.json()["threads"]}
+    assert by_phone[phone]["templates_sent"] == []

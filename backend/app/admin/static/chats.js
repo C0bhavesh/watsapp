@@ -708,6 +708,7 @@ let templateFilterValue = "";
 // Readable labels for the known templates (Meta's approved copy isn't exposed to this page); any
 // other name falls back to underscores -> spaces, first letter capitalized.
 const TEMPLATE_LABELS = {
+  // v1 templates.
   cod_confirmation: "COD confirmation",
   cod_confirmmsg: "COD confirmed",
   cod_cancel: "COD cancelled",
@@ -716,6 +717,18 @@ const TEMPLATE_LABELS = {
   order_delivered: "Order delivered",
   order_out_for_delivery: "Out for delivery",
   order_delayed_in_transit: "Delayed in transit",
+  // v2 templates (app/channels/v2_templates.py). Kept in sync by test_template_filter_js.py, which
+  // fails if any V2_* constant has no label here.
+  v2_address: "Address confirmation",
+  v2_pincode_warning: "Pincode warning",
+  v2_prepaid: "Prepaid order",
+  v2_cod: "COD confirmation",
+  v2_dispatched: "Dispatched",
+  v2_out_for_delivery: "Out for delivery",
+  v2_delivered: "Delivered",
+  v2_delayed: "Delayed in transit",
+  v2_in_city: "In your city",
+  v2_rto: "Returned (RTO)",
 };
 
 function templateLabel(name) {
@@ -734,11 +747,13 @@ function distinctTemplateNames(threads) {
 
 function renderTemplateFilter(container) {
   // Appended after the chips so it wraps onto its own line with them at the narrow (~400px) pane
-  // width. Options are the distinct template names seen across all loaded threads; selection is
-  // restored from templateFilterValue, falling back to "All templates" if the previously-chosen
-  // template is no longer present among the loaded set.
+  // width. Like the chips, this filter is purely client-side: it narrows the LOADED threads (see
+  // applyThreadFilters), it does not re-query the server. Options are the distinct template names
+  // seen across all loaded threads PLUS the current selection even when no loaded thread carries it
+  // right now (a poll refreshing only newer rows must never drop the chosen option and silently
+  // widen the view back to "All templates"); selection is restored from templateFilterValue.
   const names = distinctTemplateNames(allThreads);
-  if (templateFilterValue && !names.includes(templateFilterValue)) templateFilterValue = "";
+  if (templateFilterValue && !names.includes(templateFilterValue)) names.push(templateFilterValue);
   const select = document.createElement("select");
   select.id = "template-filter";
   select.className = "template-filter";

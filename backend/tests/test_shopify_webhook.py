@@ -139,6 +139,20 @@ async def test_prepaid_order_with_cod_tag_gets_prepaid_template_no_buttons() -> 
     params = json.loads(draft.payload_json)
     assert params["template"] == "v2_prepaid"
     assert "buttons" not in params
+    # Owner decision 2026-12-22: the STORED mapping flag uses the SAME gateway-only source as the
+    # template choice, so a prepaid-by-gateway order with a stray "cod" tag is stored is_cod=False.
+    # That keeps it OUT of the reminder sweep (which filters is_cod=true) and makes _mark_sent mark
+    # it 'confirmed' on send -- a button-less prepaid template is never chased by a reminder.
+    assert await store.get_mapping_is_cod("gid://shopify/Order/1") is False
+
+
+async def test_cod_by_gateway_order_stores_is_cod_true() -> None:
+    # The genuine COD path is unchanged: a COD-by-gateway order stores is_cod=True, so it stays
+    # 'template_sent' until a Confirm/Cancel tap and IS eligible for the 1-hour reminder sweep.
+    body = json.dumps(payload()).encode()  # default payload is COD by gateway + "COD" tag
+    resp = await post(body, headers(body))
+    assert resp.status_code == 200
+    assert await get_container().ingest.get_mapping_is_cod("gid://shopify/Order/1") is True
 
 
 def _payload_with_product(gid: str = "gid://shopify/Order/img1") -> dict:

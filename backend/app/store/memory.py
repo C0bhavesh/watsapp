@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,7 +16,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import validate_e164
-from app.core.pincode_check import PincodeRow
+from app.core.pincode_check import PincodeRow, is_pincode_prefix
 from app.shopify.models import (
     LADDER_TERMINAL_STATES,
     Customer,
@@ -830,6 +830,11 @@ class InMemoryIngestStore:
         for gid, m in self.mappings.items():
             if self._mapping_status.get(gid, "pending") != "template_sent":
                 continue
+            if not m.is_cod:
+                # Prepaid orders get a button-less template, so no Confirm/Cancel tap can ever
+                # arrive -- a reminder would be pointless. Skip them (mirrors the Postgres
+                # `AND is_cod = true` filter).
+                continue
             updated = self._mapping_updated_at.get(gid)
             if updated is None or updated > min_cutoff or updated <= max_cutoff:
                 continue
@@ -1282,6 +1287,19 @@ class InMemoryIngestStore:
         # the reminder sweep ages off, so it must move the clock here too.
         self._mapping_updated_at[order_gid] = datetime.now(UTC)
 
+    async def advance_mapping_status_from(
+        self, order_gid: str, new_status: str, allowed_from: Collection[str]
+    ) -> bool:
+        if order_gid not in self.mappings:
+            return False
+        # Default 'pending' mirrors the Postgres NOT-NULL default (an existing mapping with no
+        # explicit status entry is 'pending').
+        if self._mapping_status.get(order_gid, "pending") not in allowed_from:
+            return False
+        self._mapping_status[order_gid] = new_status
+        self._mapping_updated_at[order_gid] = datetime.now(UTC)
+        return True
+
     async def set_address_due(self, order_gid: str, due_at: datetime) -> None:
         if order_gid not in self.mappings or order_gid in self._address_finished:
             return
@@ -1433,6 +1451,16 @@ class InMemoryIngestStore:
     async def pincode_rows(self, pincode: str) -> list[PincodeRow]:
         return list(self._pincode_dir.get(pincode, []))
 
+    async def pincode_prefix_state_codes(self, prefix: str) -> frozenset[str]:
+        if not is_pincode_prefix(prefix):
+            return frozenset()
+        return frozenset(
+            r.state_code
+            for pincode, rows in self._pincode_dir.items()
+            if pincode.startswith(prefix)
+            for r in rows
+        )
+
     async def pincode_directory_loaded(self) -> bool:
         return bool(self._pincode_dir)
 
@@ -1490,6 +1518,17 @@ class InMemoryIngestStore:
     async def get_mapping_phone(self, order_gid: str) -> str | None:
         mapping = self.mappings.get(order_gid)
         return mapping.phone_e164 if mapping is not None else None
+
+    async def get_mapping_is_cod(self, order_gid: str) -> bool | None:
+        mapping = self.mappings.get(order_gid)
+        return mapping.is_cod if mapping is not None else None
+
+    async def get_mapping_status(self, order_gid: str) -> str | None:
+        if order_gid not in self.mappings:
+            return None
+        # Mirror the Postgres NOT-NULL default: an existing mapping with no explicit status is
+        # 'pending' (same default find_stale_template_sent uses).
+        return self._mapping_status.get(order_gid, "pending")
 
     async def orders_awaiting_cancel_reconcile(self, limit: int = 50) -> list[str]:
         # Atomic-claim parity with the Postgres impl: flip each returned order out of

@@ -62,7 +62,9 @@ async def _fresh(master_key: str, monkeypatch: pytest.MonkeyPatch):
     reset_container()
 
 
-async def _seed_template_sent(gid: str, age_minutes: int, status: str = "template_sent") -> None:
+async def _seed_template_sent(
+    gid: str, age_minutes: int, status: str = "template_sent", *, is_cod: bool = True
+) -> None:
     c = get_container()
     mapping = MappingUpsert(
         order_gid=gid,
@@ -73,7 +75,7 @@ async def _seed_template_sent(gid: str, age_minutes: int, status: str = "templat
         email=None,
         language="hi",
         financial_status_at_create="PENDING",
-        is_cod=True,
+        is_cod=is_cod,
     )
     draft = OutboundDraft(
         dedupe_key=f"order_created:{gid}",
@@ -183,6 +185,19 @@ async def test_tapped_order_never_reminded(status: str) -> None:
     assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is None
 
 
+async def test_prepaid_order_never_reminded() -> None:
+    # A prepaid order (is_cod=False) sits at template_sent with a button-less template -- no tap can
+    # ever arrive, so the sweep must skip it even though it is well inside the reminder window.
+    c = get_container()
+    gid = "gid://shopify/Order/prepaid"
+    await _seed_template_sent(gid, age_minutes=90, is_cod=False)
+
+    result = await run_send_reminders(c)
+
+    assert result == {"swept": 0, "queued": 0}
+    assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is None
+
+
 async def test_sweep_twice_queues_exactly_one_reminder_row() -> None:
     c = get_container()
     gid = "gid://shopify/Order/4"
@@ -240,6 +255,37 @@ async def test_queued_reminder_flows_through_existing_drain(
     assert last["button_payloads"] == [f"order:confirm:{gid}", f"order:cancel:{gid}"]
     views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
     assert views[f"order_reminder:{gid}"].state == "sent"
+
+
+async def test_queued_reminder_is_suppressed_if_order_already_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # C2: a reminder row already QUEUED by the sweep but not yet sent must NOT go out once the order
+    # has been answered -- e.g. a Confirm tap, or the implicit confirm via the address-ok tap (C1),
+    # landing in the queued->drain race window. The drain re-checks the live mapping status and
+    # suppresses the reminder terminally instead of sending it.
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/race"
+    await _seed_template_sent(gid, age_minutes=0)
+    # Drain the ORIGINAL push first so only the reminder is left queued.
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="wamid.orig", error=None))
+    monkeypatch.setattr("app.jobs.outbox_drain.send_template", sender)
+    await run_outbox_drain(c)
+    assert not await c.ingest.claim_queued_outbound()
+    # Age it past the 1-hour threshold so the sweep queues a reminder while still 'template_sent'.
+    c.ingest._mapping_updated_at[gid] = datetime.now(UTC) - timedelta(minutes=90)
+    await run_send_reminders(c)
+    # The customer answers (Confirm tap / implicit confirm) BEFORE the reminder drains.
+    await c.ingest.set_mapping_status(gid, "confirmed")
+
+    before = len(sender.calls)
+    drain = await run_outbox_drain(c)
+
+    assert drain["sent"] == 0
+    assert len(sender.calls) == before  # the reminder was never sent to Meta
+    views = {v.dedupe_key: v for v in await c.ingest.recent_outbound(10)}
+    assert views[f"order_reminder:{gid}"].state == "suppressed"
 
 
 async def _seed_v2(gid: str, payload: dict[str, object]) -> None:

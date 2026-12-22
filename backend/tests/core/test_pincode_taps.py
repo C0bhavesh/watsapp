@@ -20,6 +20,7 @@ from app.core.pincode_check import (
     PINCODE_MISMATCH_TAG,
     PINCODE_REVIEW_ACTION,
     PINCODE_REVIEW_TAG,
+    PINCODE_UNLISTED_TAG,
 )
 from app.core.pincode_payloads import encode_review_payload
 from app.shopify.errors import ShopifyGraphQLError
@@ -48,6 +49,7 @@ OTHER_GID = "gid://shopify/Order/2"
 STATE_MISMATCH_ADDRESS = replace(ADDRESS, province="Maharashtra", province_code="MH")
 INVALID_ADDRESS = replace(ADDRESS, zip="000000")
 SOFT_ADDRESS = replace(ADDRESS, city="Mumbai")
+UNLISTED_ADDRESS = replace(ADDRESS, zip="395099")  # absent, but 395xxx is a Gujarat prefix
 
 
 def _addressed(address: ShippingAddress, **kw: object) -> Order:
@@ -211,7 +213,20 @@ async def test_soft_city_mismatch_still_confirms(master_key: str, sends: Sends) 
     shopify = FakeShopify(order=_addressed(SOFT_ADDRESS))
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(OK_PAYLOAD))
-    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
+    assert sends.buttons == []
+    assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
+    rows = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_CONFIRM_ACTION]
+    assert len(rows) == 1 and rows[0]["result"] == "ok"
+
+
+async def test_soft_unlisted_pincode_still_confirms(master_key: str, sends: Sends) -> None:
+    shopify = FakeShopify(order=_addressed(UNLISTED_ADDRESS, tags=(PINCODE_UNLISTED_TAG,)))
+    c = await _container(master_key, shopify)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
     assert sends.buttons == []
     assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
     rows = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_CONFIRM_ACTION]
@@ -222,7 +237,8 @@ async def test_passing_address_confirms_as_before(master_key: str, sends: Sends)
     shopify = FakeShopify(order=_with_address(_order()))
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(OK_PAYLOAD))
-    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
     assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
 
 
@@ -233,7 +249,8 @@ async def test_empty_directory_never_blocks_address_is_correct(
     c = await _container(master_key, shopify)
     await c.ingest.replace_pincode_directory([])
     await dispatch_button(c, _button(OK_PAYLOAD))
-    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
     assert sends.buttons == []
     assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
 
@@ -249,7 +266,8 @@ async def test_a_store_error_in_the_pincode_check_fails_open_on_address_is_corre
 
     c.ingest.pincode_rows = boom  # type: ignore[method-assign]
     await dispatch_button(c, _button(OK_PAYLOAD))
-    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    # C1: a COD address-ok tap also implicitly confirms the order (adds the confirmed tag).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
     assert sends.last_text == copy_for("address_confirmed", "en").format(order_name=ORDER_NAME)
     assert "RuntimeError" in caplog.text
     assert "does not exist" not in caplog.text
@@ -283,6 +301,7 @@ async def test_review_retap_on_a_tagged_order_still_stamps_the_review(
         {"tags": ()},
         {"tags": ("vip",)},
         {"tags": (PINCODE_INVALID_TAG,), "fulfillment_status": "FULFILLED"},
+        {"tags": (PINCODE_UNLISTED_TAG,)},  # a soft flag never gets the review flow
     ],
 )
 async def test_review_tap_without_a_standing_hard_flag_replies_done_without_mutating(

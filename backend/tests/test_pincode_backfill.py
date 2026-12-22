@@ -349,3 +349,18 @@ def test_script_says_clearly_when_the_directory_is_empty() -> None:
     assert line.startswith("pincode directory is empty")
     assert "nothing was checked" in line
     assert format_counts({"checked": 2, "errors": 0}) == "checked=2, errors=0"
+
+
+async def test_an_unlisted_pincode_counts_as_flagged_without_a_warning(alerts: Alerts) -> None:
+    # 395099 is absent from the directory but 395xxx is a Gujarat prefix: soft ``unlisted``.
+    unlisted = {"shipping_address": _address(zip="395099")}
+    shopify = FakeShopify({GID: _named(GID, "#1001", **unlisted), GID2: _named(GID2, "#1002")})
+    c = await _seed(GID, GID2, shopify=shopify)
+    _age(c, GID, GID2)
+    result = await run_pincode_backfill(c, NOW, pause=0)
+    assert result == {"checked": 2, "ok": 1, "flagged": 1, "skipped": 0, "errors": 0}
+    assert shopify.added == [(GID, ["pincode-unlisted"])]
+    assert _state(c).status == "unlisted"
+    assert _state(c).warn_due_at is None
+    assert _state(c).alerted_at == NOW  # claimed, so the sweep can never alert it later
+    assert len(alerts.texts) == 1 and "#1001" in alerts.texts[0] and "#1002" not in alerts.texts[0]

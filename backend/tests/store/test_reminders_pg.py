@@ -45,7 +45,7 @@ async def tracked(pool: LazyPool) -> AsyncIterator[_Tracker]:
         )
 
 
-def _mapping(gid: str, phone: str) -> MappingUpsert:
+def _mapping(gid: str, phone: str, *, is_cod: bool = True) -> MappingUpsert:
     return MappingUpsert(
         order_gid=gid,
         order_name="tavas1",
@@ -55,12 +55,18 @@ def _mapping(gid: str, phone: str) -> MappingUpsert:
         email="a@b.c",
         language="hi",
         financial_status_at_create="PENDING",
-        is_cod=True,
+        is_cod=is_cod,
     )
 
 
 async def _seed(
-    store: PostgresIngestStore, gid: str, phone: str, payload: dict[str, str], tracked: _Tracker
+    store: PostgresIngestStore,
+    gid: str,
+    phone: str,
+    payload: dict[str, str],
+    tracked: _Tracker,
+    *,
+    is_cod: bool = True,
 ) -> None:
     webhook_id = f"wh-{uuid.uuid4()}"
     tracked.order_gids.append(gid)
@@ -71,7 +77,9 @@ async def _seed(
         phone_e164=phone,
         payload_json=json.dumps(payload),
     )
-    await store.ingest_order_created(webhook_id, "orders/create", _mapping(gid, phone), draft)
+    await store.ingest_order_created(
+        webhook_id, "orders/create", _mapping(gid, phone, is_cod=is_cod), draft
+    )
 
 
 _CEILING = 24 * 60  # 24h, matching the reminder job's ceiling
@@ -152,6 +160,63 @@ async def test_find_stale_anchors_on_template_sent_not_created_at(
     }
 
     assert gid not in stale_gids
+
+
+async def test_find_stale_excludes_prepaid(pool: LazyPool, tracked: _Tracker) -> None:
+    # Prepaid orders (is_cod=false) have a button-less template, so no tap will ever arrive and a
+    # reminder is pointless -- the sweep must skip them while still returning an identically-aged
+    # COD order.
+    store = PostgresIngestStore(pool)
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    payload = {"template": "order_confirmation_cod"}
+    cod = f"gid://shopify/Order/{uuid.uuid4()}"
+    prepaid = f"gid://shopify/Order/{uuid.uuid4()}"
+    await _seed(store, cod, phone, payload, tracked, is_cod=True)
+    await _seed(store, prepaid, phone, payload, tracked, is_cod=False)
+    for gid in (cod, prepaid):
+        await store.set_mapping_status(gid, "template_sent")
+        await _age_updated(pool, gid, minutes=120)
+
+    stale_gids = {
+        m.order_gid
+        for m in await store.find_stale_template_sent(
+            older_than_minutes=60, max_age_minutes=_CEILING
+        )
+    }
+
+    assert cod in stale_gids
+    assert prepaid not in stale_gids
+
+
+async def test_get_mapping_is_cod_roundtrips(pool: LazyPool, tracked: _Tracker) -> None:
+    # Accessor the drain uses to pick a sent order's mapping status (prepaid -> confirmed,
+    # COD -> template_sent). None for an unknown gid.
+    store = PostgresIngestStore(pool)
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    payload = {"template": "order_confirmation_cod"}
+    cod = f"gid://shopify/Order/{uuid.uuid4()}"
+    prepaid = f"gid://shopify/Order/{uuid.uuid4()}"
+    await _seed(store, cod, phone, payload, tracked, is_cod=True)
+    await _seed(store, prepaid, phone, payload, tracked, is_cod=False)
+
+    assert await store.get_mapping_is_cod(cod) is True
+    assert await store.get_mapping_is_cod(prepaid) is False
+    assert await store.get_mapping_is_cod(f"gid://shopify/Order/{uuid.uuid4()}") is None
+
+
+async def test_get_mapping_status_roundtrips(pool: LazyPool, tracked: _Tracker) -> None:
+    # Accessor the drain's C2 gate uses to drop a reminder once the order was answered. A fresh
+    # ingest is 'pending'; after a status write it reflects the new status; None for an unknown gid.
+    store = PostgresIngestStore(pool)
+    phone = f"+91{uuid.uuid4().int % 10**10:010d}"
+    payload = {"template": "order_confirmation_cod"}
+    gid = f"gid://shopify/Order/{uuid.uuid4()}"
+    await _seed(store, gid, phone, payload, tracked, is_cod=True)
+
+    assert await store.get_mapping_status(gid) == "pending"
+    await store.set_mapping_status(gid, "confirmed")
+    assert await store.get_mapping_status(gid) == "confirmed"
+    assert await store.get_mapping_status(f"gid://shopify/Order/{uuid.uuid4()}") is None
 
 
 async def test_find_outbound_by_dedupe_key_roundtrips_payload(

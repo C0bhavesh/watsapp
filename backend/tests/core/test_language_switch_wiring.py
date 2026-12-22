@@ -190,6 +190,7 @@ async def test_typed_cancel_uses_the_customer_preference(
         wa_id: str,
         lang: str,
         *,
+        controls: object | None = None,
         before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         calls.append(lang)
@@ -286,6 +287,7 @@ async def test_typed_devanagari_cancel_queues_no_hindi_resend(
         wa_id: str,
         lang: str,
         *,
+        controls: object | None = None,
         before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         offers.append(lang)

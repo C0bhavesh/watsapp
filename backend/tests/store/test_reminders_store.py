@@ -15,7 +15,7 @@ from app.store.memory import InMemoryIngestStore
 _CEILING = 24 * 60  # 24h, matching the reminder job's ceiling
 
 
-def _mapping(gid: str, phone: str = "+911111111111") -> MappingUpsert:
+def _mapping(gid: str, phone: str = "+911111111111", *, is_cod: bool = True) -> MappingUpsert:
     return MappingUpsert(
         order_gid=gid,
         order_name="tavas1",
@@ -25,7 +25,7 @@ def _mapping(gid: str, phone: str = "+911111111111") -> MappingUpsert:
         email="a@b.c",
         language="en",
         financial_status_at_create="PENDING",
-        is_cod=True,
+        is_cod=is_cod,
     )
 
 
@@ -38,9 +38,11 @@ def _draft(gid: str, phone: str = "+911111111111") -> OutboundDraft:
     )
 
 
-async def _seed(store: InMemoryIngestStore, gid: str, phone: str = "+911111111111") -> None:
+async def _seed(
+    store: InMemoryIngestStore, gid: str, phone: str = "+911111111111", *, is_cod: bool = True
+) -> None:
     await store.ingest_order_created(
-        f"wh-{gid}", "orders/create", _mapping(gid, phone), _draft(gid, phone)
+        f"wh-{gid}", "orders/create", _mapping(gid, phone, is_cod=is_cod), _draft(gid, phone)
     )
 
 
@@ -115,6 +117,52 @@ async def test_tapped_mapping_excluded_even_when_old() -> None:
     assert (
         await store.find_stale_template_sent(older_than_minutes=60, max_age_minutes=_CEILING) == []
     )
+
+
+async def test_prepaid_mapping_excluded_even_when_stale() -> None:
+    # Prepaid orders get a button-less template, so no Confirm/Cancel tap will ever arrive and a
+    # reminder would be pointless -- the sweep must skip them (is_cod=False), while an
+    # identically-aged COD order is still returned.
+    store = InMemoryIngestStore()
+    prepaid = "gid://shopify/Order/prepaid"
+    cod = "gid://shopify/Order/cod"
+    await _seed(store, prepaid, is_cod=False)
+    await _seed(store, cod, is_cod=True)
+    for gid in (prepaid, cod):
+        await store.set_mapping_status(gid, "template_sent")
+        _age_updated(store, gid, minutes=90)
+    stale = {
+        m.order_gid
+        for m in await store.find_stale_template_sent(
+            older_than_minutes=60, max_age_minutes=_CEILING
+        )
+    }
+    assert stale == {cod}
+
+
+async def test_get_mapping_is_cod_returns_stored_flag() -> None:
+    # Accessor used by the drain to decide a sent order's mapping status (prepaid -> confirmed,
+    # COD -> template_sent). None for an unknown gid.
+    store = InMemoryIngestStore()
+    cod = "gid://shopify/Order/cod"
+    prepaid = "gid://shopify/Order/prepaid"
+    await _seed(store, cod, is_cod=True)
+    await _seed(store, prepaid, is_cod=False)
+    assert await store.get_mapping_is_cod(cod) is True
+    assert await store.get_mapping_is_cod(prepaid) is False
+    assert await store.get_mapping_is_cod("gid://shopify/Order/missing") is None
+
+
+async def test_get_mapping_status_returns_current_status_or_none() -> None:
+    # Accessor used by the drain's C2 gate to drop a reminder once the order was answered. A fresh
+    # ingest sits at 'pending'; after a status write it reflects that; None for an unknown gid.
+    store = InMemoryIngestStore()
+    gid = "gid://shopify/Order/status"
+    await _seed(store, gid)
+    assert await store.get_mapping_status(gid) == "pending"
+    await store.set_mapping_status(gid, "confirmed")
+    assert await store.get_mapping_status(gid) == "confirmed"
+    assert await store.get_mapping_status("gid://shopify/Order/missing") is None
 
 
 async def test_find_outbound_by_dedupe_key_returns_original_payload() -> None:

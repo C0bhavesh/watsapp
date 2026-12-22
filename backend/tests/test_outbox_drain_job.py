@@ -88,6 +88,7 @@ async def _seed_row(
     phone: str = PHONE,
     payload: dict[str, object] | None = None,
     dedupe_key: str | None = None,
+    is_cod: bool = True,
 ) -> int | None:
     c = get_container()
     payload = payload or {
@@ -113,7 +114,7 @@ async def _seed_row(
         email=None,
         language="hi",
         financial_status_at_create="PENDING",
-        is_cod=True,
+        is_cod=is_cod,
     )
     draft = OutboundDraft(
         dedupe_key=dedupe_key or f"order_created:{gid}",
@@ -278,6 +279,7 @@ async def test_prepaid_order_row_sends_with_no_buttons(monkeypatch: pytest.Monke
     gid = "gid://shopify/Order/2"
     await _seed_row(
         gid,
+        is_cod=False,
         payload={
             "template": "prepaid_order",
             "language": "en",
@@ -305,6 +307,82 @@ async def test_prepaid_order_row_sends_with_no_buttons(monkeypatch: pytest.Monke
     assert outcome == "sent"
     assert sender.calls[0]["template"] == "prepaid_order"
     assert sender.calls[0]["button_payloads"] == []
+    # B1: a prepaid order's template is button-less, so no Confirm/Cancel tap will ever arrive --
+    # the mapping is marked 'confirmed' straight away rather than left at 'template_sent'.
+    mappings = {m.order_gid: m for m in await c.ingest.recent_mappings(10)}
+    assert mappings[gid].status == "confirmed"
+
+
+async def test_mark_sent_leaves_template_sent_when_is_cod_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fix 6: when the mapping's is_cod is unknown (None -- no mapping row / legacy), _mark_sent
+    # treats the order as NOT-known-prepaid and leaves it at 'template_sent' (only an explicit
+    # is_cod False marks 'confirmed'). Fail safe: never auto-confirm an order unproven prepaid.
+    from app.jobs.outbox_drain import _mark_sent
+
+    c = get_container()
+    gid = "gid://shopify/Order/unknowncod"
+    await _seed_row(gid)
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    async def unknown(_gid: str) -> None:
+        return None
+
+    monkeypatch.setattr(c.ingest, "get_mapping_is_cod", unknown)
+    await _mark_sent(c, row, gid, "wamid.x")
+
+    mappings = {m.order_gid: m for m in await c.ingest.recent_mappings(10)}
+    assert mappings[gid].status == "template_sent"
+
+
+async def test_mark_sent_never_overwrites_an_already_answered_status() -> None:
+    # Fix 4: the post-send status write is the CONDITIONAL advance (allowed only from
+    # pending/template_sent), so a Confirm/Cancel tap that lands between a reminder's status check
+    # and _mark_sent can never be clobbered back. Here a COD order already 'confirmed' stays so.
+    from app.jobs.outbox_drain import _mark_sent
+
+    c = get_container()
+    gid = "gid://shopify/Order/answered"
+    await _seed_row(gid)  # COD (is_cod=True) -> _mark_sent would otherwise write 'template_sent'
+    (row,) = await c.ingest.claim_queued_outbound()
+    await c.ingest.set_mapping_status(gid, "confirmed")
+
+    await _mark_sent(c, row, gid, "wamid.y")
+
+    mappings = {m.order_gid: m for m in await c.ingest.recent_mappings(10)}
+    assert mappings[gid].status == "confirmed"
+
+
+async def test_reminder_row_retries_when_the_status_check_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # C2 safety: if the order_reminder: status re-check raises (store error), the row is retried
+    # (bumped), never sent and never suppressed -- a transient read error must not drop a reminder.
+    from app.admin.controls import load_controls
+    from app.channels.whatsapp_config import load_whatsapp_config
+    from app.jobs.outbox_drain import send_one_outbound
+
+    c = get_container()
+    await save_controls(c.config, AdminControls(send_mode="live"))
+    gid = "gid://shopify/Order/reminder-stale"
+    await _seed_row(gid, dedupe_key=f"order_reminder:{gid}")
+    sender = FakeSender(SendResult(ok=True, status_code=200, wamid="never", error=None))
+    _install_sender(monkeypatch, sender)
+
+    async def boom(_gid: str) -> None:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(c.ingest, "get_mapping_status", boom)
+    controls = await load_controls(c.config)
+    cfg = await load_whatsapp_config(c.config)
+    assert cfg is not None
+    (row,) = await c.ingest.claim_queued_outbound()
+
+    outcome = await send_one_outbound(c, cfg, controls, row)
+
+    assert outcome == "retry"
+    assert sender.calls == []
 
 
 async def test_send_one_outbound_default_timeout_is_the_send_default(

@@ -20,6 +20,7 @@ from app.core import order_actions
 from app.core.order_actions import dispatch_button
 from app.shopify.errors import ShopifyGraphQLError, ShopifyUnavailable
 from app.shopify.models import CancelRequested, Order
+from app.store.base import MappingUpsert
 from app.store.memory import (
     InMemoryConfigRepo,
     InMemoryConversationStore,
@@ -176,6 +177,24 @@ async def _container(
     )
 
 
+def _seed_mapping(c: FakeContainer, *, status: str = "pending", gid: str = GID) -> None:
+    # A confirm now advances the mapping status CONDITIONALLY (advance_mapping_status_from), which
+    # is a no-op without a mapping row (parity with Postgres). Tests that assert the confirmed
+    # status must seed the mapping the order ingest would have created.
+    c.ingest.mappings[gid] = MappingUpsert(
+        order_gid=gid,
+        order_name=ORDER_NAME,
+        order_number_int=1,
+        phone_e164=OWNER_E164,
+        customer_name=None,
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
+    c.ingest._mapping_status[gid] = status
+
+
 def _button(
     payload: str, wa_id: str = OWNER, mid: str = "m1", button_text: str = ""
 ) -> InboundButton:
@@ -289,6 +308,7 @@ async def test_allowlist_miss_suppressed_no_mutation_no_send(master_key: str, se
 async def test_allowlist_hit_full_confirm_behavior(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order())
     c = await _container(master_key, shopify, send_mode="allowlist", allowlist=[OWNER_E164])
+    _seed_mapping(c)
     await dispatch_button(c, _button(f"order:confirm:{GID}"))
     assert shopify.add_tags_calls == [(GID, ["confirmed"])]
     assert c.ingest._mapping_status[GID] == "confirmed"
@@ -301,6 +321,7 @@ async def test_allowlist_hit_full_confirm_behavior(master_key: str, sends: Sends
 async def test_confirm_tags_records_and_status(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_order())
     c = await _container(master_key, shopify)
+    _seed_mapping(c)
     await dispatch_button(c, _button(f"order:confirm:{GID}"))
     assert shopify.add_tags_calls == [(GID, ["confirmed"])]
     action = c.ingest.order_actions[-1]
@@ -329,6 +350,51 @@ async def test_confirm_on_cancelled_order_says_already_cancelled(
     await dispatch_button(c, _button(f"order:confirm:{GID}"))
     assert shopify.add_tags_calls == []
     assert sends.last_text == copy_for("already_cancelled", "en")
+
+
+async def test_confirm_on_cancel_requested_order_does_not_confirm(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 1: a Confirm tap on an order that already carries the cancel_requested tag must NOT
+    # confirm it (no confirmed tag, no status write, no audit) -- never confirm an order the
+    # customer asked to cancel. Reply with the accurate cancel-requested message.
+    shopify = FakeShopify(order=_order(tags=("bot-cancel-requested",)))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c, status="cancel_requested")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert shopify.add_tags_calls == []
+    assert c.ingest.order_actions == []
+    assert c.ingest._mapping_status[GID] == "cancel_requested"
+    assert sends.last_text == copy_for("cancel_requested", "en").format(order_name=ORDER_NAME)
+
+
+async def test_confirm_retap_self_heals_status_when_tag_present(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 2: a prior confirm added the tag but the status write did not stick (status still
+    # template_sent). A re-tap must advance the mapping status to 'confirmed' WITHOUT a second
+    # tagsAdd (self-heal), and only while still awaiting an answer.
+    shopify = FakeShopify(order=_order(tags=("confirmed",)))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c, status="template_sent")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    assert shopify.add_tags_calls == []  # tag already present -> no second mutation
+    assert c.ingest._mapping_status[GID] == "confirmed"  # status self-healed
+    assert sends.last_text == copy_for("order_confirmed", "en").format(order_name=ORDER_NAME)
+
+
+async def test_confirm_does_not_clobber_already_cancel_requested_status(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 2/4: even if the live order does NOT yet show the cancel_requested tag, the conditional
+    # status advance must never move an already-answered mapping status back to confirmed.
+    shopify = FakeShopify(order=_order())  # clean tags
+    c = await _container(master_key, shopify)
+    _seed_mapping(c, status="cancel_requested")
+    await dispatch_button(c, _button(f"order:confirm:{GID}"))
+    # The confirmed tag is still added (no cancel tag on the live order) but the status is NOT
+    # overwritten -- the conditional advance only moves pending/template_sent.
+    assert c.ingest._mapping_status[GID] == "cancel_requested"
 
 
 # --- cancel: two-phase ---
@@ -725,6 +791,7 @@ async def test_persist_failure_never_breaks_dispatch(master_key: str, sends: Sen
     # still completes -- persistence is strictly best-effort, never on the critical path.
     shopify = FakeShopify(order=_order())
     c = await _container(master_key, shopify)
+    _seed_mapping(c)
 
     async def _boom(user_id: str) -> int:
         raise RuntimeError("store down")

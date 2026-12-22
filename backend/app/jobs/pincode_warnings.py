@@ -28,7 +28,7 @@ from typing import Final
 from app.channels.v2_templates import V2_PINCODE_WARNING, build_payload, pincode_warning_params
 from app.core.language_switch import stored_language
 from app.core.order_resolver import resolve_by_gid
-from app.core.pincode_check import PINCODE_REVIEW_TAG, PINCODE_TAGS, UNKNOWN, is_hard
+from app.core.pincode_check import PINCODE_HARD_TAGS, PINCODE_REVIEW_TAG, UNKNOWN, is_hard
 from app.core.pincode_payloads import encode_review_payload
 from app.core.pincode_sync import check_address
 from app.deps import Container
@@ -68,7 +68,7 @@ async def _eligible(c: Container, order: Order | None) -> tuple[Order, ShippingA
     if not is_hard(status):
         return "fixed"
     tags = {t.strip().lower() for t in order.tags}
-    if not tags & set(PINCODE_TAGS):
+    if not tags & set(PINCODE_HARD_TAGS):
         return "tag_removed"
     if PINCODE_REVIEW_TAG in tags:
         return "in_review"

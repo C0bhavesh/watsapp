@@ -620,3 +620,31 @@ async def test_a_transport_fetch_error_stops_the_tick_and_never_gives_up(
     for _ in range(2):
         assert await run_pincode_sweep(c, NOW) == _counts(due=1, retry=1)
     assert GID not in c.ingest._pincode and GID2 not in c.ingest._pincode  # type: ignore[attr-defined]
+
+
+async def test_unlisted_cod_pincode_tags_alerts_once_and_never_schedules_a_warning(
+    alerts: Alerts,
+) -> None:
+    # 395099 is absent from the directory but 395xxx is a Gujarat prefix: soft, owner-only.
+    shopify = FakeShopify({GID: _order(shipping_address=_address(zip="395099"))})
+    c = await _seed(shopify=shopify)
+    result = await run_pincode_sweep(c, NOW)
+    assert result == _counts(due=1, flagged=1)
+    assert shopify.added == [(GID, ["pincode-unlisted"])]
+    assert len(alerts.texts) == 1
+    assert "tavas1" in alerts.texts[0] and "395099" in alerts.texts[0]
+    assert "not in the postal directory" in alerts.texts[0]
+    assert _state(c).status == "unlisted"
+    assert _state(c).warn_due_at is None
+    assert await c.ingest.find_due_pincode_warnings(NOW + timedelta(days=1)) == []
+    assert (await run_pincode_sweep(c, NOW))["due"] == 0  # checked once, alerted once
+    assert len(alerts.texts) == 1
+
+
+async def test_absent_pincode_with_another_states_prefix_stays_invalid(alerts: Alerts) -> None:
+    shopify = FakeShopify({GID: _order(shipping_address=_address(zip="600079"))})
+    c = await _seed(shopify=shopify)
+    await run_pincode_sweep(c, NOW)
+    assert shopify.added == [(GID, ["pincode-invalid"])]
+    assert _state(c).status == "invalid"
+    assert _state(c).warn_due_at == NOW + PINCODE_WARNING_DELAY

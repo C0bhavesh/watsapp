@@ -275,6 +275,37 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "કૃપા કરીને મદદ માટે અમારી ટીમનો સંપર્ક કરો."
         ),
     },
+    # Typed-cancel on a PREPAID order (B2): the bot never cancels a prepaid order itself, so the
+    # request is handed to a human who cancels it manually. This is the customer-facing ack sent
+    # alongside the hand-over.
+    "cancel_prepaid_handoff": {
+        "en": "Our team will cancel your order for you.",
+        "hi": "हमारी टीम आपका ऑर्डर आपके लिए कैंसल कर देगी।",
+        "hinglish": "Hamari team aapka order aapke liye cancel kar degi.",
+        "gu": "અમારી ટીમ તમારો ઓર્ડર તમારા માટે કેન્સલ કરી આપશે.",
+    },
+    # Typed-cancel on an already-DISPATCHED prepaid order where the customer INSISTS after the first
+    # refusal (owner decision 2026-12-22): the case is handed to a human and the customer is told
+    # they will get a reply within 48 hours. {order_name} is interpolated at the call site.
+    "cancel_dispatched_handoff": {
+        "en": (
+            "Order {order_name} has already been dispatched, so we cannot cancel it here. "
+            "We have shared your request with our team and they will reply here within 48 hours."
+        ),
+        "hi": (
+            "ऑर्डर {order_name} पहले ही भेजा जा चुका है, इसलिए इसे यहां कैंसल नहीं किया जा सकता। "
+            "हमने आपका अनुरोध हमारी टीम को दे दिया है और वह 48 घंटे के भीतर यहीं जवाब देगी।"
+        ),
+        "hinglish": (
+            "Order {order_name} pehle se dispatch ho chuka hai, isliye ise yahan cancel nahi kar "
+            "sakte. Humne aapka request hamari team ko de diya hai aur woh 48 ghante ke andar "
+            "yahin reply karegi."
+        ),
+        "gu": (
+            "ઓર્ડર {order_name} પહેલેથી જ મોકલાઈ ગયો છે, તેથી તેને અહીં કેન્સલ કરી શકાતો નથી. "
+            "અમે તમારી વિનંતી અમારી ટીમને આપી દીધી છે અને તે 48 કલાકની અંદર અહીં જ જવાબ આપશે."
+        ),
+    },
     "cancel_failed": {
         "en": (
             "We could not cancel your order just now. "

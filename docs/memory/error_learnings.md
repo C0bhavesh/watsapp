@@ -11,6 +11,11 @@
 ---
 <!-- entries below -->
 
+## [2026-12-22] Order-edit panel: prefilling every field then always posting it rewrote untouched data
+**Mistake/Issue:** The editable Order Details panel prefilled Name as "first last" and posted every address field on every save. The server re-split the Name on the first space, so a multi-word first name ("Mary Ann" / "Smith") became first="Mary", last="Ann Smith"; and an odd legacy State the admin never touched was re-mapped/re-validated and could 422 a city-only edit. Reporting was also wrong: if a write succeeded but a later write or the read-back failed, the router said "nothing changed" (502) on an order that HAD been changed.
+**Correct:** treat a field as edited only when the submitted value differs (whitespace-normalised) from the live one — do not re-split/re-map/re-validate an unchanged field (JS also sends only changed fields). Track which mutations committed: a first-op failure propagates (nothing written), a later-op failure is reported as partial, and a read-back/mirror failure after successful writes is `confirmed=False` ("saved, reload to confirm"), never "nothing changed".
+**Pattern:** an edit surface that prefills live values must compare-before-write (diff, don't overwrite) and must report outcomes by what actually reached the system of record, distinguishing "nothing written" from "written but unconfirmed" from "partially written".
+
 ## [2026-12-21] Address change: a stated phone is an ownership key; the brief's "replace the shipping phone" silently widened access
 **Mistake/Issue:** The Plan 3 brief said a phone typed in a chat address change replaces the order's shipping phone. The order resolver treats `Order.best_phone()` / the shipping phone as one of the numbers that proves ownership, so a typo (or a hostile number) in chat can make a stranger match the order, and on a COD order whose only chat-matching number was the shipping phone the real customer is locked out. Found by the security review (M3), not by the plan or code review.
 **Correct:** owner decision 2026-12-21: keep the behaviour, the stated phone goes into the shipping address only, residual risk accepted and recorded in `_pipeline_status.md`. If revisited: confirm the phone separately, or never overwrite the phone that currently proves ownership.

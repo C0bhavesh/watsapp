@@ -12,7 +12,7 @@ from dataclasses import replace
 from fastapi.testclient import TestClient
 
 from app.deps import get_container
-from app.shopify.errors import ShopifyGraphQLError, ShopifyUnavailable
+from app.shopify.errors import ShopifyGraphQLError, ShopifyThrottled, ShopifyUnavailable
 from app.shopify.models import Money, Order, ShippingAddress
 
 ADMIN_PW = "test-admin-pass"
@@ -79,10 +79,14 @@ class FakeShopify:
         *,
         update_error: Exception | None = None,
         add_error: Exception | None = None,
+        remove_error: Exception | None = None,
+        get_order_error: Exception | None = None,
     ) -> None:
         self._order = order
         self.update_error = update_error
         self.add_error = add_error
+        self.remove_error = remove_error
+        self.get_order_error = get_order_error
         self.updated_address: ShippingAddress | None = None
         self.added: list[str] = []
         self.removed: list[str] = []
@@ -90,6 +94,8 @@ class FakeShopify:
 
     async def get_order(self, gid: str) -> Order | None:
         self.get_order_calls += 1
+        if self.get_order_error is not None:
+            raise self.get_order_error
         return self._order if self._order is not None and self._order.gid == gid else None
 
     async def find_order_by_name(self, raw_name: str) -> Order | None:
@@ -117,6 +123,8 @@ class FakeShopify:
         self._order = replace(self._order, tags=tuple(list(self._order.tags) + list(tags)))
 
     async def remove_tags(self, auth: object, tags: list[str]) -> None:
+        if self.remove_error is not None:
+            raise self.remove_error
         self.removed.extend(tags)
         assert self._order is not None
         self._order = replace(
@@ -396,3 +404,211 @@ def test_system_tags_includes_static_and_config_driven() -> None:
     assert "cancelled" in locked
     assert "cod pending" in locked
     assert "bot-cancel-requested" in locked
+
+
+# --------------------------------------------------------- finding 1: unchanged name not rewritten
+
+
+def test_unchanged_multiword_name_survives_address_only_edit(client: TestClient) -> None:
+    """The panel prefills Name as "first last" and may post it back verbatim. A multi-word first
+    name + multi-word last name must NOT be re-split on the first space by an address-only edit."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(shipping=_address(first_name="Mary Ann", last_name="Van Der Berg")))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={
+            "thread_id": tid,
+            "name": "Mary Ann Van Der Berg",  # posted unchanged, as the old panel did
+            "city": "Pune",  # the only real change
+        },
+    )
+    assert r.status_code == 200, r.text
+    addr = fake.updated_address
+    assert addr is not None
+    assert addr.city == "Pune"
+    assert addr.first_name == "Mary Ann"  # untouched, NOT re-split to "Mary"
+    assert addr.last_name == "Van Der Berg"  # NOT collapsed to "Ann Van Der Berg"
+
+
+def test_posting_only_unchanged_fields_writes_nothing(client: TestClient) -> None:
+    """If every submitted field equals the live value, no Shopify mutation fires."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "city": "Mumbai", "name": "Asha Rao"},  # both already live
+    )
+    assert r.status_code == 200, r.text
+    assert fake.updated_address is None  # nothing written
+
+
+# ------------------------------------------------- finding 3: odd legacy state does not block edits
+
+
+def test_city_only_edit_keeps_unmapped_legacy_state(client: TestClient) -> None:
+    """A legacy order whose State would not re-map (province_code already set, name not in the
+    India map) must stay editable in its other fields: State is neither re-mapped nor re-validated
+    when the admin did not touch it, and its live provinceCode is preserved."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(shipping=_address(province="Oddland", province_code="OD")))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "city": "Pune", "state": "Oddland"},  # state posted unchanged
+    )
+    assert r.status_code == 200, r.text
+    addr = fake.updated_address
+    assert addr is not None
+    assert addr.city == "Pune"
+    assert addr.province == "Oddland"
+    assert addr.province_code == "OD"  # live code preserved, not blanked by a failed re-map
+
+
+# ----------------------------------------------- finding 2: read-back / partial failure reporting
+
+
+def test_writes_succeed_but_readback_fails_reports_saved_unconfirmed(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(), get_order_error=ShopifyUnavailable("read timeout"))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details", json={"thread_id": tid, "city": "Pune"}
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert body["saved_unconfirmed"] is True
+    assert "reload" in body["note"].lower()
+    assert fake.updated_address is not None  # the write DID happen
+
+
+def test_partial_failure_reports_what_succeeded(client: TestClient) -> None:
+    """Address write commits, then the tag add fails: the admin must be told it was half-applied,
+    never "nothing changed"."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        _order(), add_error=ShopifyGraphQLError(["tags add failed"])
+    )
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "city": "Pune", "add_tags": ["gift"]},
+    )
+    assert r.status_code == 502, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["partial"] is True
+    assert "address" in body["applied"]
+    assert fake.updated_address is not None  # address DID commit
+    assert fake.added == []  # the tag add never committed
+
+
+def test_throttle_on_first_write_reports_busy(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), update_error=ShopifyThrottled("cost throttle"))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details", json={"thread_id": tid, "city": "Pune"}
+    )
+    assert r.status_code == 503, r.text
+    assert r.json()["ok"] is False
+    assert "busy" in r.json()["error"].lower()
+
+
+# --------------------------------------------------- finding 5: order name with '#' through route
+
+
+def test_order_name_with_hash_resolves(client: TestClient) -> None:
+    """The UI sends order names; a leading '#' arrives URL-encoded (%23) and must resolve."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    r = client.get(f"/admin/orders/%23{ORDER_NAME}/details?thread_id={tid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["order_name"] == ORDER_NAME
+
+
+# ----------------------------------------------------------- finding 7: tag add/remove validation
+
+
+def test_tag_in_both_add_and_remove_is_rejected(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(tags=("vip", "gift")))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "add_tags": ["gift"], "remove_tags": ["gift"]},
+    )
+    assert r.status_code == 422, r.text
+    assert fake.added == []
+    assert fake.removed == []
+
+
+def test_tag_with_comma_is_rejected(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "add_tags": ["gift,wholesale"]},
+    )
+    assert r.status_code == 422, r.text
+    assert fake.added == []
+
+
+def test_duplicate_add_tags_are_deduped(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "add_tags": ["gift", "Gift", "gift"]},
+    )
+    assert r.status_code == 200, r.text
+    assert fake.added == ["gift"]  # deduped case-insensitively, first spelling kept
+
+
+# ---------------------------------------------- finding 9: no-shipping-address + cancelled tag edit
+
+
+def test_no_shipping_address_order_refuses_address_change_409(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        Order(
+            gid=ORDER_GID,
+            name=ORDER_NAME,
+            email=None,
+            phone=THREAD_PHONE,
+            shipping_phone=None,
+            billing_phone=None,
+            financial_status="pending",
+            fulfillment_status=None,
+            cancelled_at=None,
+            tags=("vip",),
+            payment_gateway_names=("Cash on Delivery (COD)",),
+            total=Money(amount="999.00", currency="INR"),
+            customer_locale="en",
+            shipping_address=None,
+        )
+    )
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details", json={"thread_id": tid, "city": "Pune"}
+    )
+    assert r.status_code == 409, r.text
+    assert fake.updated_address is None
+
+
+def test_tag_only_edit_allowed_on_cancelled_order(client: TestClient) -> None:
+    """A cancelled order blocks an ADDRESS change but not a tag-only edit (current behaviour)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(tags=("vip",), cancelled_at="2026-12-01T00:00:00Z"))
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "add_tags": ["gift"]},
+    )
+    assert r.status_code == 200, r.text
+    assert fake.added == ["gift"]

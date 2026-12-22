@@ -72,6 +72,11 @@
       row.appendChild(document.createTextNode(value));
       container.appendChild(row);
     }
+    // These read-only rows come from the last-synced mirror (the Shopify Customer record), which
+    // can differ from the order's shipping address that Edit actually changes. Say so, so the
+    // Name/address shown here is never mistaken for the live shipping values the form edits.
+    container.appendChild(oeEl("div", "oe-muted oe-source-note",
+      "Shown from the last sync; click Edit to load the live shipping details from Shopify."));
     editBtn.addEventListener("click", () => enterCustomerEdit(container, ctx));
   }
 
@@ -144,13 +149,26 @@
       status.className = "oe-status";
       if (!window.confirm("Save these address changes to Shopify?")) return;
       const payload = { thread_id: ctx.threadId };
-      // Send every address field (the server overlays only changed values onto the live address;
-      // sending the current value for an untouched field is a harmless no-op).
-      for (const f of ADDRESS_FIELDS) payload[f.key] = inputs[f.key].value;
+      // Send ONLY fields whose value differs from the live prefill. A field posted back unchanged
+      // (e.g. the prefilled multi-word Name) must not be rewritten -- the server also guards this,
+      // but omitting it here keeps the request honest about what the admin actually changed.
+      let changedCount = 0;
+      for (const f of ADDRESS_FIELDS) {
+        const live = addr[f.key] != null ? String(addr[f.key]) : "";
+        const now = inputs[f.key].value;
+        if (now.trim() !== live.trim()) { payload[f.key] = now; changedCount++; }
+      }
+      if (changedCount === 0) { ctx.reload(); return; }
       saveBtn.disabled = true;
       try {
         const resp = await oeRequest(detailsPath(ctx), "POST", payload);
         if (resp.ok) {
+          if (resp.data && resp.data.saved_unconfirmed) {
+            status.textContent = resp.data.note || "Saved to Shopify. Reload to confirm.";
+            status.className = "oe-status oe-ok";
+            saveBtn.disabled = false;
+            return;
+          }
           status.textContent = "Saved to Shopify.";
           status.className = "oe-status oe-ok";
           ctx.reload();
@@ -327,7 +345,15 @@
       try {
         const resp = await oeRequest(detailsPath(ctx), "POST",
           { thread_id: ctx.threadId, add_tags: added, remove_tags: removeList });
-        if (resp.ok) { status.textContent = "Saved to Shopify."; status.className = "oe-status oe-ok"; ctx.reload(); return; }
+        if (resp.ok) {
+          if (resp.data && resp.data.saved_unconfirmed) {
+            status.textContent = resp.data.note || "Saved to Shopify. Reload to confirm.";
+            status.className = "oe-status oe-ok";
+            saveBtn.disabled = false;
+            return;
+          }
+          status.textContent = "Saved to Shopify."; status.className = "oe-status oe-ok"; ctx.reload(); return;
+        }
         const d = resp.data || {};
         const msg = d.error || (d.detail && (d.detail.error || d.detail)) || ("Request failed (" + resp.status + ").");
         status.textContent = typeof msg === "string" ? msg : JSON.stringify(msg);

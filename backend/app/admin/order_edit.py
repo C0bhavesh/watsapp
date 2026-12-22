@@ -9,17 +9,27 @@ Design notes:
   state -> ``provinceCode`` map) and ``ShopifyClient.update_shipping_address`` (``orderUpdate``
   replaces the WHOLE shipping object, so the merge starts from the LIVE address and overlays only
   the edited fields -- untouched fields such as phone/company/country are preserved verbatim).
+- An address field is treated as edited ONLY when the submitted value differs from the LIVE one
+  (whitespace-normalised). A field posted back unchanged -- e.g. the prefilled Name, or an odd
+  legacy State the admin never touched -- is left exactly as Shopify holds it: it is neither
+  re-split, re-mapped, nor re-validated, so it can never block or corrupt an unrelated edit.
 - Name edits write the shipping address ``firstName``/``lastName``: the value is split on the
   FIRST space (everything before -> first name, everything after -> last name; a single word ->
-  first name only, last name cleared).
+  first name only, last name cleared). An unchanged Name keeps the live first/last verbatim
+  (so a multi-word first name is never re-split into first + last).
 - System tags (address-confirmed/updated/failed, the pincode flags, size-changed, cod, and the
   config-driven pending/confirmed/cancelled/cancel_requested tags) drive bot state, so they can
-  neither be added nor removed through this surface. They are checked case-insensitively.
+  neither be added nor removed through this surface. They are checked case-insensitively. Free
+  tags are de-duplicated (case-insensitively), may not contain a comma (Shopify's tag delimiter),
+  and the same tag may not be both added and removed.
 - All validation runs BEFORE any Shopify mutation; the local mirror is refreshed from a fresh
-  Shopify read only AFTER the write(s) confirm.
+  Shopify read only AFTER the write(s) confirm. Pincode-* tags are NOT re-synced here after an
+  address write -- the hourly pincode sweep (``jobs/pincode_warnings.py``) re-flags them (owner
+  decision 2026-12-22), so this surface never re-runs the pincode check.
 """
 
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints
@@ -27,6 +37,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.admin.controls import AdminControls
 from app.core.address_rules import AddressChanges, merge_address, validate_address
 from app.deps import Container
+from app.shopify.errors import ShopifyError
 from app.shopify.models import AuthorizedOrder, Order, ShippingAddress
 
 # Every bot-managed tag the bot itself reads or writes, besides the config-driven state tags
@@ -63,6 +74,10 @@ REFUSAL_MESSAGES: dict[str, str] = {
 }
 
 _Tag = Annotated[str, StringConstraints(max_length=64)]
+
+# A single Shopify mutation, deferred so the orchestrator can run them in order and track which
+# ones committed (used to tell a partial write apart from "nothing changed").
+_Mutation = Callable[[], Awaitable[None]]
 
 
 class OrderDetailsRequest(BaseModel):
@@ -111,6 +126,40 @@ class SystemTagForbidden(Exception):
         self.tags = tags
 
 
+class TagEditInvalid(Exception):
+    """A tag add/remove request was malformed -- a comma in a tag, or the same tag both added
+    and removed (-> 422). Distinct from ``SystemTagForbidden`` (a locked bot tag)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class OrderEditPartiallyApplied(Exception):
+    """At least one mutation succeeded and a LATER one failed, so the edit is half-written to
+    Shopify. Raised only after the first success -- a failure on the very first mutation
+    propagates as the underlying ``ShopifyError`` (nothing was written). ``applied`` lists the
+    mutations that committed; ``failed`` names the one that did not."""
+
+    def __init__(self, applied: list[str], failed: str, cause: ShopifyError) -> None:
+        super().__init__("order edit partially applied")
+        self.applied = applied
+        self.failed = failed
+        self.cause = cause
+
+
+@dataclass(frozen=True)
+class OrderDetailsOutcome:
+    """Result of a fully-applied edit. ``confirmed`` is True when Shopify was successfully
+    re-read and the mirror refreshed (``order`` is then Shopify's truth); False when every
+    mutation committed but the read-back/mirror refresh failed (``order`` is the pre-write
+    snapshot and the panel must reload to confirm the new values)."""
+
+    order: Order
+    applied: list[str]
+    confirmed: bool
+
+
 def system_tags(controls: AdminControls) -> frozenset[str]:
     """All locked tags, casefolded: the static bot tags plus the config-driven state tags."""
     dynamic: set[str] = set()
@@ -137,45 +186,94 @@ def split_name(name: str) -> tuple[str | None, str | None]:
     return first, (rest or None)
 
 
+def _norm(value: str | None) -> str:
+    """Whitespace-collapsed strip, used to decide whether a submitted value differs from the live
+    one. Matches ``address_rules._clean`` so "no change" means the same thing on both sides."""
+    return " ".join((value or "").split()).strip()
+
+
+def _live_name(current: ShippingAddress) -> str:
+    return _norm(" ".join(p for p in (current.first_name, current.last_name) if p))
+
+
 def build_merged_address(
     current: ShippingAddress, req: OrderDetailsRequest
 ) -> tuple[ShippingAddress, set[str]]:
-    """Overlay the edited fields on the LIVE address and return it with the set of edited keys."""
+    """Overlay the CHANGED fields on the LIVE address and return it with the set of edited keys.
+
+    A submitted field equal (whitespace-normalised) to the live value is treated as untouched:
+    it is not added to ``changes`` (so State is not re-mapped and keeps its live ``provinceCode``)
+    and not added to ``edited`` (so it is not re-validated). The panel prefills every field and
+    may post them all back, so this is what keeps an address-only edit from re-splitting an
+    unchanged multi-word Name or choking on an odd legacy State the admin never touched."""
     edited: set[str] = set()
     changes = AddressChanges()
-    if req.address1 is not None:
+    if req.address1 is not None and _norm(req.address1) != _norm(current.address1):
         changes = replace(changes, address1=req.address1)
         edited.add("address1")
-    if req.address2 is not None:
+    if req.address2 is not None and _norm(req.address2) != _norm(current.address2):
         changes = replace(changes, address2=req.address2)
         edited.add("address2")
-    if req.city is not None:
+    if req.city is not None and _norm(req.city) != _norm(current.city):
         changes = replace(changes, city=req.city)
         edited.add("city")
-    if req.state is not None:
+    if req.state is not None and _norm(req.state) != _norm(current.province):
         changes = replace(changes, state=req.state)
         edited.add("state")
-    if req.pincode is not None:
+    if req.pincode is not None and _norm(req.pincode) != _norm(current.zip):
         changes = replace(changes, pincode=req.pincode)
         edited.add("pincode")
     # merge_address leaves the phone untouched when changes.phone is None and the current phone is
     # non-blank (we never edit the phone here); it maps state -> provinceCode via INDIA_STATE_CODES.
     merged = merge_address(current, changes)
-    if req.name is not None:
+    if req.name is not None and _norm(req.name) != _live_name(current):
         first, last = split_name(req.name)
         merged = replace(merged, first_name=first, last_name=last)
         edited.add("name")
     return merged, edited
 
 
-def validate_edit(merged: ShippingAddress) -> dict[str, str]:
-    """Field-level errors for the merged address, limited to the editable address fields.
+def validate_edit(merged: ShippingAddress, edited: set[str]) -> dict[str, str]:
+    """Field-level errors for the merged address, limited to the fields the admin ACTUALLY edited.
 
     ``orderUpdate`` replaces the whole shipping object, so the merged result must be coherent;
     ``validate_address`` also checks the phone, but phone is not editable in this surface, so that
-    problem is dropped (a pre-existing bad phone must not block a city/state edit)."""
+    problem is dropped (a pre-existing bad phone must not block a city/state edit). An unchanged
+    field is never reported either -- a legacy order with an odd State or a blank line must stay
+    editable in its other fields (finding: unrelated edits must not be blocked by stale data)."""
     problems = validate_address(merged)
-    return {p: _FIELD_MESSAGES[p] for p in problems if p in _REPORTABLE}
+    return {p: _FIELD_MESSAGES[p] for p in problems if p in _REPORTABLE and p in edited}
+
+
+def _dedupe_tags(tags: list[str]) -> list[str]:
+    """Strip, drop blanks, and de-duplicate case-insensitively, preserving first-seen order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for tag in tags:
+        cleaned = tag.strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(cleaned)
+    return out
+
+
+def clean_tag_edits(
+    add_tags: list[str], remove_tags: list[str]
+) -> tuple[list[str], list[str]]:
+    """De-duplicate and validate the free-tag add/remove lists (shape only; the bot-managed lock
+    is checked separately). Raises ``TagEditInvalid`` on a comma (Shopify's tag delimiter, which
+    would silently split one tag into several) or when a tag is both added and removed."""
+    adds = _dedupe_tags(add_tags)
+    removes = _dedupe_tags(remove_tags)
+    if any("," in tag for tag in (*adds, *removes)):
+        raise TagEditInvalid("A tag cannot contain a comma.")
+    overlap = {t.casefold() for t in adds} & {t.casefold() for t in removes}
+    if overlap:
+        raise TagEditInvalid("A tag cannot be both added and removed in the same save.")
+    return adds, removes
 
 
 def shipping_address_dict(order: Order) -> dict[str, object] | None:
@@ -211,12 +309,17 @@ def address_refusal(order: Order) -> str | None:
 
 async def apply_order_details(
     c: Container, auth: AuthorizedOrder, controls: AdminControls, req: OrderDetailsRequest
-) -> Order:
+) -> OrderDetailsOutcome:
     """Validate everything, then mutate Shopify, then refresh the mirror from Shopify's truth.
 
-    Raises ``OrderEditRefused``/``OrderEditInvalid``/``SystemTagForbidden`` (before any mutation)
-    or propagates a ``ShopifyError`` (the write itself failed). Returns the fresh order read back
-    after the write(s) confirmed (falls back to the pre-write order if the read-back is empty)."""
+    Raises (before any mutation) ``OrderEditRefused``/``OrderEditInvalid``/``SystemTagForbidden``/
+    ``TagEditInvalid``. During the writes: a failure on the FIRST mutation propagates as the
+    underlying ``ShopifyError`` (nothing committed); a failure on a LATER one raises
+    ``OrderEditPartiallyApplied`` (some writes committed, caller must surface the partial state).
+    After every mutation commits, the order is re-read and the mirror refreshed -- if THAT read or
+    the mirror write fails, the writes still stand, so the outcome is ``confirmed=False`` (not an
+    error) and the caller tells the admin to reload. A no-op (no field actually changed, no tags)
+    is a confirmed success on the live order."""
     order = auth.order
 
     # ---- validate (no mutation yet) ----
@@ -225,30 +328,53 @@ async def apply_order_details(
         reason = address_refusal(order)
         if reason is not None:
             raise OrderEditRefused(reason)
-        assert order.shipping_address is not None  # guaranteed by address_refusal
-        merged, _ = build_merged_address(order.shipping_address, req)
-        errors = validate_edit(merged)
-        if errors:
-            raise OrderEditInvalid(errors)
+        if order.shipping_address is None:  # guaranteed by address_refusal; explicit for safety
+            raise OrderEditRefused("no_shipping_address")
+        candidate, edited = build_merged_address(order.shipping_address, req)
+        if edited:
+            errors = validate_edit(candidate, edited)
+            if errors:
+                raise OrderEditInvalid(errors)
+            merged = candidate  # only write when a field actually changed
 
-    adds = [t.strip() for t in req.add_tags if t.strip()]
-    removes = [t.strip() for t in req.remove_tags if t.strip()]
+    adds, removes = clean_tag_edits(req.add_tags, req.remove_tags)
     locked = system_tags(controls)
     forbidden = sorted({t for t in (*adds, *removes) if is_system_tag(t, locked)})
     if forbidden:
         raise SystemTagForbidden(forbidden)
 
-    # ---- mutate Shopify (errors propagate; nothing refreshed on failure) ----
+    # ---- mutate Shopify, tracking what committed so a partial failure is never mis-reported as
+    #      "nothing changed" (the first failure, with nothing yet committed, still propagates). ----
+    applied: list[str] = []
+    operations: list[tuple[str, _Mutation]] = []
     if merged is not None:
-        await c.shopify.update_shipping_address(auth, merged)
+        address = merged
+        operations.append(("address", lambda: c.shopify.update_shipping_address(auth, address)))
     if adds:
-        await c.shopify.add_tags(auth, adds)
+        add_label = f"added tags ({', '.join(adds)})"
+        operations.append((add_label, lambda: c.shopify.add_tags(auth, adds)))
     if removes:
-        await c.shopify.remove_tags(auth, removes)
+        label = f"removed tags ({', '.join(removes)})"
+        operations.append((label, lambda: c.shopify.remove_tags(auth, removes)))
+    for op_label, run in operations:
+        try:
+            await run()
+        except ShopifyError as exc:
+            if applied:
+                raise OrderEditPartiallyApplied(applied, op_label, exc) from exc
+            raise
+        applied.append(op_label)
 
-    # ---- refresh the local mirror so the panel re-renders Shopify's truth ----
-    fresh = await c.shopify.get_order(order.gid)
-    if fresh is not None:
+    # ---- refresh the local mirror so the panel re-renders Shopify's truth. A failure HERE means
+    #      the writes already stand, so we degrade to confirmed=False, not an error. ----
+    try:
+        fresh = await c.shopify.get_order(order.gid)
+    except ShopifyError:
+        return OrderDetailsOutcome(order=order, applied=applied, confirmed=False)
+    if fresh is None:
+        return OrderDetailsOutcome(order=order, applied=applied, confirmed=False)
+    try:
         await c.ingest.upsert_order_mirror(fresh)
-        return fresh
-    return order
+    except ShopifyError:
+        return OrderDetailsOutcome(order=fresh, applied=applied, confirmed=False)
+    return OrderDetailsOutcome(order=fresh, applied=applied, confirmed=True)

@@ -57,15 +57,24 @@ class _OrderActionReader(Protocol):
     ) -> list[OrderActionEntry]: ...
 
 
+# Quote-like characters removed from the relayed reason: ASCII double-quote + backtick AND the
+# typographic quotes (“ ” ‘ ’). The reason is relayed to the model wrapped in double quotes and as
+# code-free DATA, so any of these could otherwise break out of that delimiter.
+_QUOTE_CHARS = '"`\u201c\u201d\u2018\u2019'
+
+
 def sanitize_cancel_reason(reason: str) -> str:
     """Bound admin free-text into a single safe line for storage/relay.
 
-    Whitespace-collapsed (so a pasted multi-line reason stays one line and cannot forge a second
-    marked note line), control/format characters stripped, the double-quote and backtick removed
-    (the reason is relayed to the model wrapped in double quotes and as code-free DATA -- a ``"`` or
-    a backtick could otherwise break out of that delimiter), then length-capped."""
-    cleaned = "".join(ch for ch in reason if not unicodedata.category(ch).startswith("C"))
-    cleaned = cleaned.replace('"', "").replace("`", "")
+    Whitespace is collapsed FIRST (``" ".join(reason.split())``) so newlines/tabs become plain
+    spaces -- otherwise a pasted multi-line reason could forge a second marked note line, and a
+    stripped control char could fuse two words. Then any remaining control/format characters are
+    stripped, the quote-like characters (``" ` “ ” ‘ ’``) removed, whitespace re-tidied, and the
+    result length-capped."""
+    cleaned = " ".join(reason.split())
+    cleaned = "".join(ch for ch in cleaned if not unicodedata.category(ch).startswith("C"))
+    for ch in _QUOTE_CHARS:
+        cleaned = cleaned.replace(ch, "")
     return " ".join(cleaned.split())[:MAX_CANCEL_NOTE_CHARS]
 
 

@@ -299,8 +299,15 @@
           summary += "\nAdjustment: " + (delta < 0 ? "a discount of " : "a \"Price adjustment\" line of ") +
             Math.abs(delta).toFixed(2) + " " + currency;
         }
-        if (!isNaN(cur) && cur > 0 && Math.abs(delta) > 0.25 * cur) bigChange = true;
       }
+      // Big-change guard: compare the FINAL order total (the typed target if one was set, else the
+      // projected items total after swaps/adds) against the current total, so a large swing from
+      // item changes alone trips the extra confirm even when no new target was typed (item 6).
+      const finalTotal = tgt != null
+        ? tgt
+        : (projectedKnown && hasItemChanges ? projected : null);
+      if (finalTotal != null && !isNaN(cur) && cur > 0 &&
+          Math.abs(finalTotal - cur) > 0.25 * cur) bigChange = true;
       if (tgt === 0) bigChange = true;
       if (!window.confirm(summary)) return;
       if (bigChange && !window.confirm(

@@ -163,7 +163,12 @@ class FakeShopify:
         ]
 
     async def edit_order_items(
-        self, auth: object, *, line_edits: object, additions: object, target_total: object,
+        self,
+        auth: object,
+        *,
+        line_edits: object,
+        additions: object,
+        target_total: object,
         note: str = "",
     ) -> Money | None:
         self.edit_calls.append(
@@ -188,9 +193,7 @@ def _install(order: Order | None, **kwargs: object) -> FakeShopify:
 
 
 def _post(client: TestClient, tid: int, **body: object) -> object:
-    return client.post(
-        f"/admin/orders/{ORDER_NAME}/items", json={"thread_id": tid, **body}
-    )
+    return client.post(f"/admin/orders/{ORDER_NAME}/items", json={"thread_id": tid, **body})
 
 
 # --------------------------------------------------------------------------- auth / lookup
@@ -278,7 +281,9 @@ def test_quantity_change_builds_plan_and_refreshes_mirror(client: TestClient) ->
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order())
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
     assert len(fake.edit_calls) == 1
@@ -296,7 +301,9 @@ def test_remove_line_builds_zero_quantity_edit(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order())
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 0}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 0}]
+    )
     assert r.status_code == 200, r.text
     assert fake.edit_calls[0]["line_edits"][0].quantity == 0
 
@@ -306,7 +313,16 @@ def test_variant_swap_same_product_succeeds(client: TestClient) -> None:
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order())
     r = _post(
-        client, tid, line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 1}]
+        client,
+        tid,
+        line_edits=[
+            {
+                "line_index": 1,
+                "expected_variant_id": VAR_A_S,
+                "new_variant_id": VAR_A_L,
+                "quantity": 1,
+            }
+        ],
     )
     assert r.status_code == 200, r.text
     edit = fake.edit_calls[0]["line_edits"][0]
@@ -382,9 +398,7 @@ def test_swap_to_foreign_variant_is_422(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order())
-    r = _post(
-        client, tid, line_edits=[{"line_index": 1, "new_variant_id": VAR_B, "quantity": 1}]
-    )
+    r = _post(client, tid, line_edits=[{"line_index": 1, "new_variant_id": VAR_B, "quantity": 1}])
     assert r.status_code == 422, r.text
     assert fake.edit_calls == []
 
@@ -406,9 +420,7 @@ def test_swap_with_zero_quantity_is_422(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order())
-    r = _post(
-        client, tid, line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 0}]
-    )
+    r = _post(client, tid, line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 0}])
     assert r.status_code == 422, r.text
     assert fake.edit_calls == []
 
@@ -523,12 +535,30 @@ def test_keep_total_honours_equal_target_with_item_change(client: TestClient) ->
     r = _post(
         client,
         tid,
-        line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 1}],
+        line_edits=[
+            {
+                "line_index": 1,
+                "expected_variant_id": VAR_A_S,
+                "new_variant_id": VAR_A_L,
+                "quantity": 1,
+            }
+        ],
         target_total="1000.00",  # equals current total
         keep_total=True,
     )
     assert r.status_code == 200, r.text
     assert fake.edit_calls[0]["target_total"] == Money(amount="1000.00", currency="INR")
+
+
+def test_keep_total_with_no_item_changes_is_noop(client: TestClient) -> None:
+    # keep_total=True but nothing else changed and the target equals the current total -> no-op,
+    # no Shopify session opened (item 6).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(client, tid, target_total="1000.00", keep_total=True)
+    assert r.status_code == 200, r.text
+    assert fake.edit_calls == []
 
 
 def test_equal_target_with_item_change_is_held_without_flag(client: TestClient) -> None:
@@ -540,7 +570,14 @@ def test_equal_target_with_item_change_is_held_without_flag(client: TestClient) 
     r = _post(
         client,
         tid,
-        line_edits=[{"line_index": 1, "new_variant_id": VAR_A_L, "quantity": 1}],
+        line_edits=[
+            {
+                "line_index": 1,
+                "expected_variant_id": VAR_A_S,
+                "new_variant_id": VAR_A_L,
+                "quantity": 1,
+            }
+        ],
         target_total="1000.00",
     )
     assert r.status_code == 200, r.text
@@ -554,7 +591,9 @@ def test_mid_session_user_error_commits_nothing_502(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     _install(_order(), edit_error=ShopifyUserError(["Line item quantity invalid"]))
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 502, r.text
     body = r.json()
     assert body["ok"] is False
@@ -570,7 +609,9 @@ def test_top_level_graphql_error_not_leaked_502(client: TestClient) -> None:
         _order(),
         edit_error=ShopifyGraphQLError(["internal detail leak"], ("ACCESS_DENIED",)),
     )
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 502, r.text
     body = r.json()
     assert body["ok"] is False
@@ -581,7 +622,9 @@ def test_self_check_size_edit_error_is_502_generic(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     _install(_order(), edit_error=SizeEditError("line_not_found"))
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 502, r.text
     assert r.json()["ok"] is False
 
@@ -593,7 +636,9 @@ def test_ambiguous_line_is_clear_422(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     fake = _install(_order(), edit_error=SizeEditError("ambiguous_line"))
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 422, r.text
     body = r.json()
     msg = body.get("detail", {}).get("error") if isinstance(body.get("detail"), dict) else body
@@ -609,11 +654,37 @@ def test_discount_exceeds_line_is_clear_422(client: TestClient) -> None:
     assert r.status_code == 422, r.text
 
 
+def test_total_mismatch_422_shows_staged_vs_target_amounts(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(
+        _order(),
+        edit_error=SizeEditError(
+            "total_mismatch", "(the order would total 1300.00 INR, not 1250.00 INR)"
+        ),
+    )
+    r = _post(client, tid, target_total="1250.00")
+    assert r.status_code == 422, r.text
+    body = r.json()
+    msg = body["detail"]["error"] if isinstance(body.get("detail"), dict) else str(body)
+    assert "1300.00" in msg and "1250.00" in msg
+
+
+def test_total_unknown_is_clear_422(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), edit_error=SizeEditError("total_unknown"))
+    r = _post(client, tid, target_total="1250.00")
+    assert r.status_code == 422, r.text
+
+
 def test_throttle_reports_busy_503(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     _install(_order(), edit_error=ShopifyThrottled("cost throttle"))
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 503, r.text
     assert "busy" in r.json()["error"].lower()
 
@@ -627,7 +698,9 @@ def test_readback_failure_reports_saved_unconfirmed(client: TestClient) -> None:
         raise ShopifyUnavailable("read timeout")
 
     fake.get_order = _boom  # type: ignore[assignment]
-    r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+    r = _post(
+        client, tid, line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}]
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["ok"] is True
@@ -639,14 +712,16 @@ def test_readback_failure_reports_saved_unconfirmed(client: TestClient) -> None:
 # --------------------------------------------------------------------------- audit
 
 
-def test_success_is_audited_without_pii(
-    client: TestClient, caplog: object
-) -> None:
+def test_success_is_audited_without_pii(client: TestClient, caplog: object) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
     _install(_order())
     with caplog.at_level(logging.INFO):  # type: ignore[attr-defined]
-        r = _post(client, tid, line_edits=[{"line_index": 1, "quantity": 3}])
+        r = _post(
+            client,
+            tid,
+            line_edits=[{"line_index": 1, "expected_variant_id": VAR_A_S, "quantity": 3}],
+        )
     assert r.status_code == 200, r.text
     lines = [rec.getMessage() for rec in caplog.records]  # type: ignore[attr-defined]
     audit = [m for m in lines if "order_items_update" in m and "success" in m]

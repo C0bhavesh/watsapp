@@ -58,7 +58,7 @@ class _Session:
         self,
         *,
         begin_lines: list[dict] | None = None,
-        begin_total: str = "1000.00",
+        begin_total: str | None = "1000.00",
         fail_on: str | None = None,
         fail_user_errors: list[str] | None = None,
         adjusted_total: str | None = None,
@@ -109,14 +109,11 @@ class _Session:
         if name == self.fail_on:
             ue = [{"message": m} for m in self.fail_user_errors]
         if name == "orderEditBegin":
-            node = {
-                "calculatedOrder": {
-                    "id": CALC_ID,
-                    "lineItems": {"nodes": self.begin_lines},
-                    **self._total(self.begin_total),
-                },
-                "userErrors": ue,
-            }
+            calc_order: dict = {"id": CALC_ID, "lineItems": {"nodes": self.begin_lines}}
+            # begin_total None models Shopify returning no running total (so current_total is None).
+            if self.begin_total is not None:
+                calc_order.update(self._total(self.begin_total))
+            node = {"calculatedOrder": calc_order, "userErrors": ue}
             return httpx.Response(200, json={"data": {"orderEditBegin": node}})
         if name == "orderEditAddVariant":
             return httpx.Response(
@@ -337,6 +334,56 @@ async def test_discount_exceeding_host_line_aborts_before_commit(settings, maste
     assert e.value.reason == "discount_exceeds_line"
     assert session.committed is False
     assert "orderEditAddLineItemDiscount" not in _names(session)
+
+
+async def test_target_with_no_running_total_aborts_total_unknown(settings, master_key) -> None:
+    # begin returns no running total -> a target cannot be applied OR verified -> abort, nothing
+    # committed (item 3). Would otherwise commit the item ops without the target.
+    session = _Session(begin_total=None)
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="700.00", currency="INR"),
+        )
+    assert e.value.reason == "total_unknown"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_sub_paisa_total_drift_is_tolerated_and_commits(settings, master_key) -> None:
+    # A <= 0.01 rounding drift between staged and target is tolerated (item 3): target 700.00, the
+    # adjustment lands on 700.01 -> still commits.
+    session = _Session(adjusted_total="700.01")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[],
+        additions=[],
+        target_total=Money(amount="700.00", currency="INR"),
+    )
+    assert session.committed is True
+
+
+async def test_total_mismatch_message_names_staged_and_target(settings, master_key) -> None:
+    session = _Session(adjusted_total="1300.00")
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[],
+            additions=[],
+            target_total=Money(amount="1250.00", currency="INR"),
+        )
+    assert e.value.reason == "total_mismatch"
+    # the detail names the staged vs target amounts so the admin sees why
+    assert "1300.00" in (e.value.detail or "")
+    assert "1250.00" in (e.value.detail or "")
 
 
 async def test_currency_mismatch_aborts_before_commit(settings, master_key) -> None:

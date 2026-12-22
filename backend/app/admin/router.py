@@ -1890,10 +1890,7 @@ async def cancel_order_action(
         ) from exc
     except CancelAlreadyPending as exc:
         _audit("order_cancel", "refused", resource=res, detail="reason=cancel_pending")
-        raise HTTPException(
-            status_code=409,
-            detail="A cancellation is already in progress for this order.",
-        ) from exc
+        raise HTTPException(status_code=409, detail=exc.hint) from exc
     except ShopifyError as exc:
         return _shopify_action_error("order_cancel", res, exc, response)
     refund_flag = "true" if outcome.refund_applied else "false"

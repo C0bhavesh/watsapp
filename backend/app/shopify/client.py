@@ -1112,6 +1112,12 @@ class ShopifyClient:
                 calc_id, add_op.variant_gid, add_op.quantity, current_total
             )
 
+        if target_total is not None and current_total is None:
+            # A target was requested but Shopify returned no running total to compute the delta
+            # from, so the target cannot be applied OR verified. Abort before commit rather than
+            # commit the item ops WITHOUT the target the admin asked for.
+            raise SizeEditError("total_unknown")
+
         if target_total is not None and current_total is not None:
             # The target must be stated in the SAME currency as the calculated order -- a mismatch
             # would silently compare/raise across currencies. Abort before any adjustment.
@@ -1139,15 +1145,23 @@ class ShopifyClient:
                 current_total = await self._items_add_custom(
                     calc_id, delta, target_total.currency, current_total
                 )
-            # Verify the staged total now EQUALS the target BEFORE committing. Tax/shipping
-            # recomputed on top of a discount or custom line can shift the total off target; if so,
-            # abort with nothing committed (the uncommitted session is abandoned) rather than
-            # silently committing a total the admin did not ask for.
-            if current_total is not None and (
-                current_total.currency != target_total.currency
-                or Decimal(current_total.amount) != Decimal(target_total.amount)
-            ):
-                raise SizeEditError("total_mismatch")
+            # Verify the staged total now lands on the target BEFORE committing. Tax/shipping
+            # recomputed on top of a discount or custom line can shift the total off target; only
+            # a sub-paisa rounding drift (<= 0.01) is tolerated. Otherwise abort nothing-committed
+            # (the uncommitted session is abandoned) and name the staged vs target amounts so the
+            # admin sees WHY, rather than silently committing a total they did not ask for.
+            if current_total is not None:
+                staged = Decimal(current_total.amount)
+                wanted = Decimal(target_total.amount)
+                if current_total.currency != target_total.currency or abs(
+                    staged - wanted
+                ) > Decimal("0.01"):
+                    raise SizeEditError(
+                        "total_mismatch",
+                        f"(the order would total {current_total.amount} "
+                        f"{current_total.currency}, not {target_total.amount} "
+                        f"{target_total.currency})",
+                    )
 
         commit = await self._graphql(
             _EDIT_COMMIT, {"id": calc_id, "notify": False, "note": note}

@@ -65,6 +65,9 @@ class LineEditRequest(BaseModel):
     quantity (0 removes the line); a swap requires quantity >= 1."""
 
     line_index: int = Field(ge=1)
+    # Required WHENEVER this edit actually changes the line (swap or quantity change) -- enforced in
+    # ``_build_line_edits`` after no-op edits are dropped, so the staleness guard always has the
+    # dialog's variant to check. A no-op edit may omit it. Additions (LineAddRequest) unaffected.
     expected_variant_id: str | None = Field(default=None, max_length=256)
     new_variant_id: str | None = Field(default=None, max_length=256)
     quantity: int = Field(ge=0, le=_MAX_QTY)
@@ -88,10 +91,10 @@ class OrderItemsEditRequest(BaseModel):
     line_edits: list[LineEditRequest] = Field(default_factory=list, max_length=50)
     additions: list[LineAddRequest] = Field(default_factory=list, max_length=50)
     target_total: str | None = Field(default=None, max_length=32)
-    # True = HOLD the total at ``target_total`` even when it equals the current live total (so a
-    # pricier swap/add is absorbed by a discount instead of raising the total). When False a target
-    # equal to the current total AND with no item changes is treated as a no-op (the pre-fill posted
-    # back unchanged); an equal target WITH item changes is always honoured so the total is held.
+    # Advisory flag from the UI meaning "hold the total at target even though it equals the current
+    # total". The server holds an equal target WHENEVER there are item changes (so a pricier
+    # swap/add is absorbed by a discount) regardless of this flag; with NO item changes an equal
+    # target is always a no-op (nothing to hold), so keep_total alone never opens a Shopify session.
     keep_total: bool = False
 
 
@@ -132,6 +135,10 @@ _INVALID_EDIT_MESSAGES: dict[str, str] = {
     ),
     "total_mismatch": (
         "That exact total could not be set -- tax or shipping shifts it. Nothing was changed."
+    ),
+    "total_unknown": (
+        "Shopify did not return a running total, so the new total could not be set or verified. "
+        "Nothing was changed."
     ),
     "currency_mismatch": (
         "The target total's currency does not match the order. Nothing was changed."
@@ -352,6 +359,13 @@ def _build_line_edits(
         changed = swap or req.quantity != line.live_quantity
         if not changed:
             continue
+        # A line edit that actually CHANGES a line MUST carry the variant the dialog showed, so the
+        # staleness guard above has something to check (item 4). A no-op edit is already dropped.
+        if req.expected_variant_id is None:
+            raise OrderItemsEditInvalid(
+                "A line change must include the variant it was shown with. "
+                "Reload the dialog and try again."
+            )
         if line.variant_gid in seen_variants:
             raise OrderItemsEditInvalid(
                 "Two lines share the same variant and cannot both be edited here."
@@ -428,17 +442,22 @@ async def apply_order_items_edit(
     line_edits = _build_line_edits(lines, req.line_edits, variants_by_product)
     additions = _build_additions(req.additions, variants_by_product, active_products)
 
-    # Decide whether to keep an equal target. A target equal to the current live total with NO item
-    # changes is a no-op (the pre-fill posted back unchanged) UNLESS keep_total forces it. An equal
-    # target WITH item changes is always honoured so the total is HELD after a pricier swap/add
-    # (fix E).
-    if target is not None and order.total is not None and not req.keep_total:
+    # Decide whether to keep an equal target. With NO item changes, a target equal to the current
+    # live total is a no-op (the pre-fill posted back unchanged) EVEN WITH keep_total -- there is
+    # nothing to hold, so keep_total alone never opens a Shopify session (item 6). An equal target
+    # WITH item changes is always honoured so the total is HELD after a pricier swap/add (fix E);
+    # a DIFFERENT target with no item changes is still a real total change and is kept.
+    if (
+        target is not None
+        and order.total is not None
+        and not line_edits
+        and not additions
+    ):
         try:
-            equal = Decimal(target.amount) == Decimal(order.total.amount)
+            if Decimal(target.amount) == Decimal(order.total.amount):
+                target = None
         except InvalidOperation:  # order.total.amount is Shopify-sourced; never trust it blindly
-            equal = False
-        if equal and not line_edits and not additions:
-            target = None
+            pass
 
     if not line_edits and not additions and target is None:
         return OrderItemsEditOutcome(
@@ -458,6 +477,9 @@ async def apply_order_items_edit(
         # a clear 422. An internal/unknown reason re-raises and the router maps it to a generic 502.
         message = _INVALID_EDIT_MESSAGES.get(exc.reason)
         if message is not None:
+            # Append the error's detail (e.g. the staged vs target amounts for total_mismatch).
+            if exc.detail:
+                message = f"{message} {exc.detail}"
             raise OrderItemsEditInvalid(message) from exc
         raise
 

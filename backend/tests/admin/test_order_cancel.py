@@ -70,6 +70,7 @@ class FakeShopify:
         self.cancel_call: dict | None = None
         self.note_written: str | None = None
         self.tags_added: list[str] = []
+        self.tags_removed: list[str] = []
 
     async def get_order(self, gid: str) -> Order | None:
         if self.get_order_error is not None:
@@ -78,6 +79,9 @@ class FakeShopify:
 
     async def add_tags(self, auth, tags) -> None:
         self.tags_added.extend(tags)
+
+    async def remove_tags(self, auth, tags) -> None:
+        self.tags_removed.extend(tags)
 
     async def find_order_by_name(self, raw_name: str) -> Order | None:
         from app.shopify.models import normalize_order_name
@@ -216,6 +220,16 @@ def test_blank_customer_reason_is_422(client: TestClient) -> None:
     assert fake.cancel_call is None
 
 
+def test_quotes_only_customer_reason_is_422(client: TestClient) -> None:
+    # A reason that is only quote-like characters sanitizes to empty, so it is rejected (item 5).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = _post(client, tid, customer_reason='"""')
+    assert r.status_code == 422, r.text
+    assert fake.cancel_call is None
+
+
 def test_bad_reason_category_is_422(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
@@ -308,3 +322,43 @@ def test_second_cancel_while_pending_is_409(client: TestClient) -> None:
     r = _post(client, tid)
     assert r.status_code == 409, r.text
     assert fake2.cancel_call is None  # no second orderCancel fired
+    assert fake2.tags_removed == []  # a pre-existing tag is NEVER removed by us
+    assert "stuck" in r.json()["detail"].lower()  # 409 tells the admin how to clear it
+
+
+# --------------------------------------------------- silent cancel: never enrolled in reconcile
+
+
+def test_admin_cancel_is_silent_not_enrolled_in_reconcile(client: TestClient) -> None:
+    # jobs/reconcile.run_reconcile_cancels scans mapping status 'cancel_requested' and WhatsApps the
+    # customer cod_cancel. An admin cancel must be SILENT: it must never leave the order in that
+    # state. On success the mapping goes terminally to 'cancelled' (reconcile ignores it).
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    r = _post(client, tid)
+    assert r.status_code == 200, r.text
+    ingest = get_container().ingest
+    # The order must NOT be claimable by the cancel-reconcile sweep (that sweep is the only path
+    # that WhatsApps the customer cod_cancel). With the old 'cancel_requested' status it WOULD be.
+    claimed = asyncio.run(ingest.orders_awaiting_cancel_reconcile())
+    assert ORDER_GID not in claimed
+
+
+# ---------------------------------------------------- stuck-state rollback on a failed cancel
+
+
+def test_cancel_failure_rolls_back_our_tag_and_allows_retry(client: TestClient) -> None:
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(), cancel_error=ShopifyUnavailable("boom"))
+    r = _post(client, tid)
+    assert r.status_code == 502, r.text
+    # we added the provisional tag, so on failure we roll it back -> a retry is allowed
+    assert fake.tags_added  # tag was added this request
+    assert fake.tags_removed == fake.tags_added  # and rolled back
+    # retry on a fresh (now untagged) order succeeds
+    fake2 = _install(_order())
+    r2 = _post(client, tid)
+    assert r2.status_code == 200, r2.text
+    assert fake2.cancel_call is not None

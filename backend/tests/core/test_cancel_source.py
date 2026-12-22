@@ -260,3 +260,22 @@ def test_cancel_note_line_sanitizes_quotes() -> None:
     assert line.startswith("[bot cancel reason] ")
     assert '"' not in line.split("]", 1)[1]
     assert "`" not in line
+
+
+def test_sanitize_collapses_newlines_and_tabs_first() -> None:
+    cleaned = sanitize_cancel_reason("out of\nstock\tsorry")
+    assert cleaned == "out of stock sorry"
+    assert "\n" not in cleaned and "\t" not in cleaned
+
+
+def test_sanitize_strips_typographic_quotes() -> None:
+    cleaned = sanitize_cancel_reason("we said \u201cno stock\u201d and \u2018sorry\u2019")
+    for ch in ("\u201c", "\u201d", "\u2018", "\u2019"):
+        assert ch not in cleaned
+    assert "no stock" in cleaned
+
+
+def test_sanitize_quotes_only_reason_is_empty() -> None:
+    assert sanitize_cancel_reason('"""') == ""
+    assert sanitize_cancel_reason("\u201c\u201d\u2018\u2019") == ""
+    assert sanitize_cancel_reason("   \n\t  ") == ""

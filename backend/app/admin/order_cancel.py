@@ -40,6 +40,7 @@ from app.core.cancel_source import (
     ADMIN_CANCEL_REASON_ACTION,
     admin_cancel_reason_detail,
     cancel_note_line,
+    sanitize_cancel_reason,
 )
 from app.deps import Container
 from app.shopify.errors import ShopifyError
@@ -74,9 +75,11 @@ class CancelRequest(BaseModel):
     @field_validator("customer_reason")
     @classmethod
     def _non_empty(cls, value: str) -> str:
-        # Collapse whitespace so a blank / whitespace-only reason is rejected (the dialog requires
-        # it); the full sanitize + cap happens in cancel_note_line before it is stored.
-        if not " ".join(value.split()).strip():
+        # Reject on the SANITIZED text so a reason that is only whitespace OR only quote-like
+        # characters (e.g. `"""` / `“”`) is a clean 422 -- those collapse to empty once sanitized,
+        # which would otherwise store/relay an empty reason. The raw value is kept; the full
+        # sanitize + cap happens in cancel_source before it is stored.
+        if not sanitize_cancel_reason(value):
             raise ValueError("customer_reason must not be blank")
         return value
 
@@ -101,7 +104,11 @@ class CancelAlreadyCancelled(Exception):
 class CancelAlreadyPending(Exception):
     """A cancel was already requested on this order (the provisional ``cancel_requested`` tag is on
     the live order): a double-click / second tab must not fire a second ``orderCancel`` or append a
-    second reason marker (-> 409)."""
+    second reason marker (-> 409). ``hint`` tells the admin how to clear a stuck guard."""
+
+    def __init__(self, hint: str) -> None:
+        super().__init__(hint)
+        self.hint = hint
 
 
 def is_refundable(order: Order) -> bool:
@@ -116,18 +123,18 @@ def _has_tag(order: Order, wanted: list[str]) -> bool:
 
 
 async def _store_customer_reason(c: Container, auth: AuthorizedOrder, reason: str) -> bool:
-    """Record the customer-facing reason so the bot can relay it, in TWO places:
+    """Record the customer-facing reason so the bot can relay it.
 
-    1. Our own ``order_actions`` store (action ``admin_cancel_reason``) -- the AUTHORITATIVE,
-       server-write-only provenance the bot reads back (by order gid, regardless of order source).
-       A customer can never write this row, so there is nothing to forge. This is what
-       ``reason_stored`` reflects.
-    2. A human-readable copy appended to the Shopify order note (best-effort; for a human reading
-       the order in Shopify admin). The live note is RE-READ immediately before the write because
-       ``orderUpdate`` REPLACES the whole note -- using the stale pre-cancel snapshot could drop a
-       note added in between. (A small residual race remains: a concurrent note change between this
-       re-read and the write could still be lost; acceptable for an admin-only, single-operator
-       action -- the authoritative reason lives in ``order_actions``, not the note.)
+    The AUTHORITATIVE record is an ``order_actions`` row (action ``admin_cancel_reason``) -- a
+    server-write-only table the bot reads back by order gid regardless of order source; a customer
+    can never write it, so there is nothing to forge. ``reason_stored`` reflects THIS write only.
+
+    A human-readable COPY is also appended to the Shopify order note (best-effort; for a human
+    reading the order in Shopify admin). The live note is RE-READ immediately before the write
+    because ``orderUpdate`` REPLACES the whole note -- using the stale pre-cancel snapshot could
+    drop a note added in between. (A small residual race remains: a concurrent note change between
+    re-read and the write could still be lost; acceptable for an admin-only, single-operator action
+    -- the authoritative reason lives in ``order_actions``, not the note.)
 
     Best-effort throughout: the cancel has already committed, so a failure here is logged and
     reported via ``reason_stored``, never raised. True only when the provenance row wrote."""
@@ -167,33 +174,63 @@ async def apply_cancel(c: Container, auth: AuthorizedOrder, req: CancelRequest) 
     (router maps them). The provenance write, note write and mirror refresh all run after the cancel
     commits and never fail it.
 
-    Double-click / second-tab guard (fix F): the ``cancel_requested`` tag + mapping status are
-    written FIRST, so a racing second request whose live re-fetch already sees the tag refuses with
-    ``CancelAlreadyPending`` instead of firing a second ``orderCancel`` or appending a second
-    marker."""
+    SILENT (owner decision): an admin cancel must NEVER message the customer. We therefore do NOT
+    write mapping status ``cancel_requested`` -- that status enrolls the order in
+    ``jobs/reconcile.py`` (``run_reconcile_cancels``), which sends a ``cod_cancel`` WhatsApp once
+    Shopify reports the order cancelled. Instead the provisional Shopify ``cancel_requested`` TAG
+    alone is the double-click / second-tab guard, and on success the mapping is set terminally to
+    ``cancelled`` (a status reconcile IGNORES -- it only scans ``cancel_requested`` -- and which
+    also suppresses the stale-template reminder).
+
+    Stuck-state rollback: if ``cancel_order`` fails, the provisional tag THIS request added is
+    best-effort removed (never a tag that was already present) before re-raising, so a retry is
+    allowed and the guard does not wrongly refuse it."""
     order = auth.order
     if order.is_cancelled():
         raise CancelAlreadyCancelled()
 
     controls = await load_controls(c.config)
     if _has_tag(order, controls.tags.cancel_requested):
-        raise CancelAlreadyPending()
-    # Advance state BEFORE the (possibly async) orderCancel, mirroring the customer flow: write the
-    # provisional tag + mapping status first so a second request's live re-fetch sees the marker and
-    # refuses above. Best-effort -- a tag failure must not block the cancel the admin asked for.
+        tag_hint = controls.tags.cancel_requested[0] if controls.tags.cancel_requested else ""
+        raise CancelAlreadyPending(
+            "A cancellation is already in progress for this order. If it is stuck, remove the "
+            f"'{tag_hint}' tag from the order in Shopify admin and try again."
+        )
+    # Write the provisional Shopify TAG first (the double-click guard) -- NOT a mapping status, so
+    # reconcile never picks this order up (silent admin cancel). Best-effort: a tag failure must not
+    # block the cancel the admin asked for, but then we did not add it, so we never roll it back.
+    added_tag = False
     try:
         await c.shopify.add_tags(auth, controls.tags.cancel_requested)
+        added_tag = True
     except ShopifyError as exc:
         logger.warning("cancel: provisional tag write failed: type=%s", type(exc).__name__)
+
+    refund = req.refund and is_refundable(order)
     try:
-        await c.ingest.set_mapping_status(order.gid, "cancel_requested")
+        result = await c.shopify.cancel_order(
+            auth, reason=req.reason_category, restock=req.restock, refund=refund
+        )
+    except ShopifyError:
+        # The cancel did NOT commit. Roll back ONLY the provisional tag we added this request, so a
+        # retry is allowed (and the guard above does not refuse the admin's own retry). Never touch
+        # a tag that was already present.
+        if added_tag:
+            try:
+                await c.shopify.remove_tags(auth, controls.tags.cancel_requested)
+            except ShopifyError as exc:
+                logger.warning(
+                    "cancel: provisional tag rollback failed: type=%s", type(exc).__name__
+                )
+        raise
+
+    # Cancel committed. Mark the mapping terminally 'cancelled' (reconcile-ignored, reminder-
+    # suppressing, no customer message). Best-effort: a store blip must not fail the cancel.
+    try:
+        await c.ingest.set_mapping_status(order.gid, "cancelled")
     except Exception as exc:
         logger.warning("cancel: mapping-status write failed: type=%s", type(exc).__name__)
 
-    refund = req.refund and is_refundable(order)
-    result = await c.shopify.cancel_order(
-        auth, reason=req.reason_category, restock=req.restock, refund=refund
-    )
     reason_stored = await _store_customer_reason(c, auth, req.customer_reason)
     refresh = await refresh_order_mirror(c, order)
     return CancelOutcome(

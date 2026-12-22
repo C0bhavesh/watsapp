@@ -1,0 +1,363 @@
+"""Admin manual "Start exchange" action (sub-project B).
+
+Admin-only, no LLM, no automatic trigger, and -- for v1 (owner decision) -- NO WhatsApp/customer
+message of any kind: the button only creates the ``exchange_requests`` record through the existing
+``ExchangeStore.create``, exactly as the customer exchange agent does (``app/agents/exchange.py``).
+
+The HTTP wiring (``GET``/``POST /admin/orders/{order_name}/exchange``) lives in ``admin/router.py``;
+this module holds the request model, the pure dialog/validation helpers, and the two orchestration
+entry points ``build_exchange_dialog`` (dialog data) and ``start_exchange`` (create).
+
+Design notes:
+- Eligibility is the SAME deterministic 48-hour window the customer flow enforces
+  (``core/exchange_eligibility.check_exchange_eligibility``). The server re-checks it itself; the
+  browser cannot skip it -- an ineligible order needs an explicit ``override=true`` to proceed, and
+  the override is always audit-logged (in ``router.py``) with an override marker.
+- The chosen size is validated server-side against the LIVE variant list (never the client string)
+  and stock is re-checked at click time, reusing the ``core/size_change`` primitives
+  (``non_size_options``/``size_of_variant``/``variant_in_stock``/``normalize_size``) rather than
+  re-implementing them. Sizes are scoped to the ordered variant's colour (its non-size options), so
+  a Black / L line can only swap to another Black size, never a Red one -- mirroring the
+  pre-dispatch size-change rule.
+- A duplicate is blocked if ANY exchange request already exists for the order, regardless of status.
+  This matches the customer flow's own rule AND the DB-level ``ux_exchange_requests_active_order``
+  unique index on ``exchange_requests(order_gid)`` -- so the narrower "open statuses only" reading
+  would only hit an IntegrityError on a delivered/qc_failed predecessor. The existing request is
+  returned so the panel can show it.
+- Multi-item orders: the dialog lists every live line and the POST must name one (``item_index``);
+  the record stores only order + size, so the item title/variant is surfaced for the audit log only
+  -- no schema change.
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.core.exchange_eligibility import check_exchange_eligibility
+from app.core.exchange_models import ExchangeRequest
+from app.core.size_change import (
+    live_lines,
+    non_size_options,
+    normalize_size,
+    size_of_variant,
+    variant_in_stock,
+)
+from app.deps import Container
+from app.shopify.models import AuthorizedOrder, LineItem, Order, ProductVariantInfo
+
+logger = logging.getLogger("app.admin.exchange_start")
+
+# Echoed back verbatim in the audit log and stored only via the server-derived canonical size, but
+# the raw client string is bounded here before any processing.
+_Size = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class ExchangeStartRequest(BaseModel):
+    """One admin "Start exchange" submission. ``item_index`` is the 1-based position among the
+    order's LIVE line items (``size_change.live_lines``); it may be omitted only for a single-item
+    order. ``override`` must be ``True`` to proceed when the order is outside the eligibility
+    window."""
+
+    thread_id: int
+    item_index: int | None = Field(default=None, ge=1)
+    size: _Size
+    override: bool = False
+
+
+@dataclass(frozen=True)
+class SizeOption:
+    """One selectable size for the dialog dropdown. ``available`` is the only stock gate the
+    Thetavas catalog exposes (``available_for_sale``); an unavailable size is shown but disabled."""
+
+    size: str
+    available: bool
+
+
+@dataclass(frozen=True)
+class ItemOption:
+    """One exchangeable line item for the dialog's item picker."""
+
+    index: int
+    title: str
+    variant_title: str | None
+    sizes: tuple[SizeOption, ...]
+
+
+@dataclass(frozen=True)
+class ExchangeStartOutcome:
+    """Result of a confirmed create. ``override_used`` is True when the order was ineligible and the
+    admin ticked Start-anyway; ``item_title``/``item_variant_title`` are surfaced for the audit log
+    only (the record itself stores just order + size)."""
+
+    exchange: ExchangeRequest
+    override_used: bool
+    eligibility_reason: str
+    item_title: str
+    item_variant_title: str | None
+
+
+class ExchangeStartError(Exception):
+    """Base for the refusals ``start_exchange`` raises (caught and mapped to HTTP in router)."""
+
+
+class ExchangeStartDuplicate(ExchangeStartError):
+    """An exchange request already exists for this order (-> 409, show the existing one)."""
+
+    def __init__(self, existing: ExchangeRequest) -> None:
+        super().__init__("an exchange already exists for this order")
+        self.existing = existing
+
+
+class ExchangeNotEligible(ExchangeStartError):
+    """The order is outside the 48-hour window and no override was given (-> 409)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ExchangeStartInvalid(ExchangeStartError):
+    """The request is malformed for this order -- unknown/missing item, no size option on the
+    product, or a size that is not a real variant of the ordered colour (-> 422)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class ExchangeSizeUnavailable(ExchangeStartError):
+    """The chosen size is a real variant but out of stock right now (-> 409)."""
+
+    def __init__(self, size: str) -> None:
+        super().__init__("that size is out of stock")
+        self.size = size
+
+
+class ExchangeStoreError(ExchangeStartError):
+    """The exchange store could not be read or written (-> clean 502, never a 500)."""
+
+
+# --------------------------------------------------------------------------- pure helpers
+
+
+def _candidate_variants(
+    line: LineItem, variants: list[ProductVariantInfo]
+) -> list[ProductVariantInfo]:
+    """Variants of the line's product that are the SAME as the ordered variant on every non-size
+    option (same colour) -- i.e. the sizes the customer could swap this line to. If the ordered
+    variant is not in the live list, fall back to every variant that carries a size option."""
+    old = next((v for v in variants if v.gid == line.variant_gid), None)
+    sized = [v for v in variants if size_of_variant(v) is not None]
+    if old is None:
+        return sized
+    wanted = non_size_options(old)
+    return [v for v in sized if non_size_options(v) == wanted]
+
+
+def size_options(line: LineItem, variants: list[ProductVariantInfo]) -> tuple[SizeOption, ...]:
+    """The dropdown's sizes for one line, scoped to the ordered colour, de-duplicated by canonical
+    size (first spelling kept), with stock shown. Order follows the live variant list."""
+    out: list[SizeOption] = []
+    seen: set[str] = set()
+    for v in _candidate_variants(line, variants):
+        raw = size_of_variant(v)
+        if raw is None:
+            continue
+        key = normalize_size(raw)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(SizeOption(size=raw, available=variant_in_stock(v)))
+    return tuple(out)
+
+
+def classify_size(
+    line: LineItem, variants: list[ProductVariantInfo], requested: str
+) -> tuple[Literal["ok", "unavailable", "unknown"], ProductVariantInfo | None]:
+    """Resolve a requested size against the live variants of the ordered colour.
+
+    ``ok`` + the target variant when it exists and is in stock; ``unavailable`` when the size is a
+    real variant but out of stock; ``unknown`` when no variant of the ordered colour has that size.
+    """
+    wanted = normalize_size(requested)
+    match = next(
+        (
+            v
+            for v in _candidate_variants(line, variants)
+            if (raw := size_of_variant(v)) is not None and normalize_size(raw) == wanted
+        ),
+        None,
+    )
+    if match is None:
+        return ("unknown", None)
+    if not variant_in_stock(match):
+        return ("unavailable", None)
+    return ("ok", match)
+
+
+def _resolve_line(order: Order, item_index: int | None) -> LineItem:
+    """The live line the admin chose. A single-item order may omit the index; a multi-item order
+    must name one (``ExchangeStartInvalid`` otherwise, so the dialog asks which)."""
+    lines = live_lines(order)
+    if not lines:
+        raise ExchangeStartInvalid("this order has no items to exchange.")
+    if item_index is None:
+        if len(lines) != 1:
+            raise ExchangeStartInvalid("choose which item to exchange.")
+        return lines[0]
+    if not 1 <= item_index <= len(lines):
+        raise ExchangeStartInvalid("choose which item to exchange.")
+    return lines[item_index - 1]
+
+
+def existing_exchange_for(
+    requests: list[ExchangeRequest], order_gid: str
+) -> ExchangeRequest | None:
+    """The existing exchange request for this order, if any (regardless of status)."""
+    return next((r for r in requests if r.order_gid == order_gid), None)
+
+
+def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
+    """The panel's shape for an exchange request (matches the thread-detail exchange payload)."""
+    return {
+        "id": exchange.id,
+        "requested_size": exchange.requested_size,
+        "status": exchange.status,
+        "requested_at": exchange.requested_at,
+        "return_tracking_url": exchange.return_tracking_url,
+        "replacement_tracking_url": exchange.replacement_tracking_url,
+    }
+
+
+# --------------------------------------------------------------------------- orchestration
+
+
+async def _list_for_phone(c: Container, phone_e164: str) -> list[ExchangeRequest]:
+    try:
+        return await c.exchanges.list_for_phone(phone_e164)
+    except Exception as exc:
+        logger.warning("exchange list_for_phone failed type=%s", type(exc).__name__)
+        raise ExchangeStoreError("exchange store unavailable") from exc
+
+
+async def build_exchange_dialog(
+    c: Container, auth: AuthorizedOrder, now: datetime
+) -> dict[str, object]:
+    """Read-only dialog data: eligibility (plain words), any existing request, and -- per live line
+    -- the swap sizes with stock. One live order read already happened (ownership check); this makes
+    one ``get_product_variants`` call per distinct product on the order, run concurrently.
+
+    Raises ``ExchangeStoreError`` if the exchange store cannot be read and ``ShopifyError`` if a
+    variants read fails (both surfaced as a clean 5xx by the caller)."""
+    order = auth.order
+    eligibility = check_exchange_eligibility(order, now)
+    existing = existing_exchange_for(await _list_for_phone(c, auth.verified_phone), order.gid)
+    base: dict[str, object] = {
+        "order_name": order.name,
+        "eligible": eligibility.eligible,
+        "eligibility_reason": eligibility.reason,
+        "already_exchanged": exchange_dict(existing) if existing is not None else None,
+    }
+    if existing is not None:
+        base["items"] = []
+        return base
+
+    lines = live_lines(order)
+    variants_by_line = await _variants_for_lines(c, lines)
+    items = [
+        ItemOption(
+            index=i,
+            title=line.title,
+            variant_title=line.variant_title,
+            sizes=size_options(line, variants_by_line[i - 1]),
+        )
+        for i, line in enumerate(lines, 1)
+    ]
+    base["items"] = [
+        {
+            "index": it.index,
+            "title": it.title,
+            "variant_title": it.variant_title,
+            "sizes": [{"size": s.size, "available": s.available} for s in it.sizes],
+        }
+        for it in items
+    ]
+    return base
+
+
+async def _variants_for_lines(
+    c: Container, lines: list[LineItem]
+) -> list[list[ProductVariantInfo]]:
+    """Live variants for each line's product (``[]`` for a line with no product gid), fetched
+    concurrently. A ``ShopifyError`` on any fetch propagates (clean 5xx upstream)."""
+
+    async def one(line: LineItem) -> list[ProductVariantInfo]:
+        if line.product_gid is None:
+            return []
+        return await c.shopify.get_product_variants(line.product_gid)
+
+    results = await asyncio.gather(*(one(line) for line in lines), return_exceptions=True)
+    out: list[list[ProductVariantInfo]] = []
+    for item in results:
+        if isinstance(item, BaseException):
+            # A ShopifyError (variants read failed) surfaces as a clean 5xx upstream; any other
+            # exception is equally a real failure, never swallowed into a half-built dialog.
+            raise item
+        out.append(item)
+    return out
+
+
+async def start_exchange(
+    c: Container, auth: AuthorizedOrder, req: ExchangeStartRequest, now: datetime
+) -> ExchangeStartOutcome:
+    """Create the exchange request after re-validating everything server-side.
+
+    Order of checks: block a duplicate (show the existing one) -> resolve the chosen live line ->
+    validate the size against the live variants and re-check stock (always, even with override) ->
+    enforce the eligibility window (bypassed only by ``override``) -> create. The record stores only
+    order + size; the item title/variant ride back on the outcome for the audit log.
+
+    Raises ``ExchangeStartDuplicate`` / ``ExchangeNotEligible`` / ``ExchangeStartInvalid`` /
+    ``ExchangeSizeUnavailable`` / ``ExchangeStoreError``; a ``ShopifyError`` from the variants read
+    propagates unchanged (clean 5xx upstream). Nothing is created unless the final store write
+    returns."""
+    order = auth.order
+    phone = auth.verified_phone
+
+    existing = existing_exchange_for(await _list_for_phone(c, phone), order.gid)
+    if existing is not None:
+        raise ExchangeStartDuplicate(existing)
+
+    line = _resolve_line(order, req.item_index)
+    if line.product_gid is None:
+        raise ExchangeStartInvalid("this item cannot be exchanged (no product information).")
+
+    variants = await c.shopify.get_product_variants(line.product_gid)
+    kind, target = classify_size(line, variants, req.size)
+    if kind == "unknown":
+        raise ExchangeStartInvalid("that size is not available for this item.")
+    if kind == "unavailable" or target is None:
+        raise ExchangeSizeUnavailable(req.size)
+
+    eligibility = check_exchange_eligibility(order, now)
+    if not eligibility.eligible and not req.override:
+        raise ExchangeNotEligible(eligibility.reason)
+
+    stored_size = size_of_variant(target) or req.size
+    try:
+        created = await c.exchanges.create(order.gid, order.name, phone, stored_size)
+    except Exception as exc:
+        logger.warning("exchange create failed type=%s", type(exc).__name__)
+        raise ExchangeStoreError("exchange store unavailable") from exc
+
+    return ExchangeStartOutcome(
+        exchange=created,
+        override_used=not eligibility.eligible,
+        eligibility_reason=eligibility.reason,
+        item_title=line.title,
+        item_variant_title=line.variant_title,
+    )

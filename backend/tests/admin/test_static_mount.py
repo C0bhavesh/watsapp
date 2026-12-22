@@ -398,6 +398,29 @@ def test_chats_js_renders_customer_image_bubbles(client: TestClient) -> None:
     assert "bubble-image" in html
 
 
+def test_exchange_start_js_served_and_calls_the_exchange_endpoint(client: TestClient) -> None:
+    # Manual "Start exchange" action (sub-project B): its own script posts to the exchange endpoint
+    # and exposes the ExchangeStart global that chats.js calls.
+    r = client.get("/admin/ui/exchange_start.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "/exchange" in js
+    assert "window.ExchangeStart" in js
+    assert "override" in js  # the Start-anyway override path exists client-side
+
+
+def test_chats_page_has_exchange_start_container_and_script(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    assert 'id="order-exchange-start"' in html
+    assert 'src="exchange_start.js"' in html
+
+
+def test_chats_js_renders_exchange_start(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    assert "window.ExchangeStart" in js
+    assert "order-exchange-start" in js
+
+
 def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> None:
     # The reply box used to be a single-line <input>, so typing a long message scrolled earlier
     # text out of view. It's now a <textarea> that grows with content (up to a cap, then scrolls

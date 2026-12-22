@@ -18,6 +18,17 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.admin.auth import check_password, issue_token, verify_token
 from app.admin.controls import AdminControls, load_controls, save_controls
+from app.admin.exchange_start import (
+    ExchangeNotEligible,
+    ExchangeSizeUnavailable,
+    ExchangeStartDuplicate,
+    ExchangeStartInvalid,
+    ExchangeStartRequest,
+    ExchangeStoreError,
+    build_exchange_dialog,
+    exchange_dict,
+    start_exchange,
+)
 from app.admin.knowledge_models import validate_and_serialize
 from app.admin.order_edit import (
     REFUSAL_MESSAGES,
@@ -1553,9 +1564,7 @@ async def update_order_details(
         ) from exc
     except OrderEditInvalid as exc:
         _audit("order_details_update", "invalid", resource=res)
-        raise HTTPException(
-            status_code=422, detail={"field_errors": exc.field_errors}
-        ) from exc
+        raise HTTPException(status_code=422, detail={"field_errors": exc.field_errors}) from exc
     except SystemTagForbidden as exc:
         _audit("order_details_update", "forbidden", resource=res)
         raise HTTPException(
@@ -1609,6 +1618,105 @@ async def update_order_details(
             "Saved to Shopify, but the read-back failed. Reload to confirm the new values."
         )
     return result
+
+
+@admin_router.get("/orders/{order_name}/exchange", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_exchange_dialog(
+    request: Request, order_name: str, thread_id: int = Query(...)
+) -> dict[str, object]:
+    """Dialog data for the manual "Start exchange" action (sub-project B).
+
+    Read-only: one live Shopify order read (ownership-checked) + one ``get_product_variants`` per
+    distinct product on the order, so it only runs when the admin opens the dialog. Returns the
+    eligibility result in plain words, any existing exchange request for the order (so the panel can
+    show it instead of offering a new one), and -- per live line -- the swap sizes with stock.
+    Rate-limited 60/minute (same as the sibling order-details prefill). Not audited: like every
+    other admin GET in this router, reads carry no audit line -- only mutations do."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    try:
+        return await build_exchange_dialog(c, auth, _now())
+    except ExchangeStoreError as exc:
+        raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.post("/orders/{order_name}/exchange", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def create_exchange_start(
+    request: Request, order_name: str, body: ExchangeStartRequest, response: Response
+) -> dict[str, object]:
+    """Create an exchange request from the order panel -- deterministic admin action, no LLM, and NO
+    customer/WhatsApp message in v1 (owner decision): the record is created and nothing is sent.
+
+    Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404) before anything.
+    The server re-enforces the 48-hour eligibility window itself -- an ineligible order needs an
+    explicit ``override=true`` (409 + ``needs_override`` otherwise), and the override is
+    audit-logged with an override marker. The size is validated against the live variant list and
+    stock is re-checked at click time (422 unknown size, 409 out of stock -- even with override). A
+    duplicate is blocked and the existing request returned (409). Every branch is audited; the item
+    title/variant appears in the audit detail only (the record stores just order + size)."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("exchange_start", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = f"order:{auth.order.name}"
+    try:
+        outcome = await start_exchange(c, auth, body, _now())
+    except ExchangeStartDuplicate as exc:
+        _audit("exchange_start", "duplicate", resource=res)
+        response.status_code = 409
+        return {
+            "ok": False,
+            "already_exchanged": exchange_dict(exc.existing),
+            "error": "An exchange request already exists for this order.",
+        }
+    except ExchangeNotEligible as exc:
+        _audit("exchange_start", "ineligible", resource=res)
+        response.status_code = 409
+        return {"ok": False, "needs_override": True, "error": exc.reason}
+    except ExchangeSizeUnavailable:
+        _audit("exchange_start", "out_of_stock", resource=res)
+        response.status_code = 409
+        return {"ok": False, "error": "That size is out of stock. Choose an in-stock size."}
+    except ExchangeStartInvalid as exc:
+        _audit("exchange_start", "invalid", resource=res)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except ExchangeStoreError:
+        _audit("exchange_start", "store_error", resource=res)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": "Could not save the exchange request. Nothing was created.",
+        }
+    except ShopifyThrottled:
+        _audit("exchange_start", "throttled", resource=res)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyError:
+        _audit("exchange_start", "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not reach Shopify. Nothing was created."}
+    # Success. The item identity is non-PII product data, but sanitize it anyway (a Shopify-sourced
+    # title must never inject a newline/forged line into the single audit record), and mark whether
+    # the eligibility window was overridden.
+    detail = _sanitize_path(
+        f"override={'true' if outcome.override_used else 'false'} "
+        f"item={outcome.item_title} variant={outcome.item_variant_title or ''}"
+    )
+    _audit("exchange_start", "success", resource=res, detail=detail)
+    return {
+        "ok": True,
+        "override_used": outcome.override_used,
+        "exchange": exchange_dict(outcome.exchange),
+    }
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

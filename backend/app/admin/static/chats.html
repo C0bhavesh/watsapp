@@ -139,10 +139,18 @@
     .order-field .label { color: #667781; }
     #order-empty { font-size: .82rem; color: #667781; }
     #order-number { font-size: .95rem; font-weight: 700; margin-bottom: .5rem; }
-    #order-customer, #order-products, #order-detail, #order-tags, #order-exchange {
+    #order-customer, #order-products, #order-detail, #order-tags, #order-exchange,
+    #order-exchange-start {
       margin-top: .6rem; border-top: 1px solid #e9edef; padding-top: .6rem; }
-    #order-customer h4, #order-products h4, #order-detail h4, #order-tags h4, #order-exchange h4 {
+    #order-customer h4, #order-products h4, #order-detail h4, #order-tags h4, #order-exchange h4,
+    #order-exchange-start h4 {
       font-size: .78rem; color: #667781; margin-bottom: .4rem; }
+    .ex-eligibility { font-size: .78rem; margin-bottom: .5rem; }
+    .ex-eligibility.ex-ok { color: #00855f; }
+    .ex-eligibility.ex-warn { color: #b06a00; }
+    .ex-field { margin-bottom: .45rem; }
+    .ex-override { display: flex; align-items: center; gap: .35rem; font-size: .76rem;
+      color: #b00020; margin: .3rem 0; }
     .product-row { font-size: .78rem; color: #3b4a54; margin-bottom: .3rem; }
     .exchange-status-select, .exchange-tracking-input { display: block; width: 100%;
       padding: .4rem .5rem; border: 1px solid #d1d7db; border-radius: 6px; font-size: .8rem;
@@ -240,11 +248,13 @@
       <div id="order-detail"></div>
       <div id="order-tags"></div>
       <div id="order-exchange" style="display:none"></div>
+      <div id="order-exchange-start" style="display:none"></div>
     </div>
   </div>
   <script src="wa_format.js"></script>
   <script src="tracking_label.js"></script>
   <script src="order_edit.js"></script>
+  <script src="exchange_start.js"></script>
   <script src="chats.js"></script>
 </body>
 </html>

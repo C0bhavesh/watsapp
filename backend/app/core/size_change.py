@@ -149,7 +149,13 @@ def variant_in_stock(variant: ProductVariantInfo) -> bool:
     return variant.available_for_sale
 
 
-def _non_size_options(variant: ProductVariantInfo) -> frozenset[tuple[str, str]]:
+def non_size_options(variant: ProductVariantInfo) -> frozenset[tuple[str, str]]:
+    """The variant's (option name, value) pairs EXCEPT the size option, all casefolded.
+
+    Two variants with the same return value differ only in size -- i.e. they are the same product
+    in the same colour. Public so the admin manual-exchange flow (``app/admin/exchange_start.py``)
+    can scope its size dropdown to the ordered variant's colour with the same rule, rather than
+    re-deriving which option is the size."""
     entry = _size_entry(variant)
     size_name = _clean(entry[0]) if entry is not None else None
     return frozenset(
@@ -196,7 +202,7 @@ def decide_size_change(
     if wanted == normalize_size(old_size):
         return SizeChangeDecision("same_size", old_size=old_size)
 
-    old_other = _non_size_options(old)
+    old_other = non_size_options(old)
     target: ProductVariantInfo | None = None
     for candidate in variants:
         if candidate.gid == old.gid:
@@ -204,7 +210,7 @@ def decide_size_change(
         candidate_size = size_of_variant(candidate)
         if candidate_size is None or normalize_size(candidate_size) != wanted:
             continue
-        if _non_size_options(candidate) != old_other:
+        if non_size_options(candidate) != old_other:
             continue
         if not variant_in_stock(candidate):
             continue

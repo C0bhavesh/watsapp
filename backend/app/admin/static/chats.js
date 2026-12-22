@@ -475,6 +475,15 @@ function renderOrderDetail(order) {
       reload: () => loadThread(currentThreadId, currentPhone),
     });
   }
+
+  // Manual "Start exchange" action (exchange_start.js). Guarded like OrderEdit so a missing script
+  // never breaks the rest of the panel.
+  if (window.ExchangeStart) {
+    window.ExchangeStart.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
 }
 
 // The 6 fixed stages of ExchangeStatus (app/core/exchange_models.py) -- no courier/QC
@@ -592,6 +601,10 @@ function renderOrderPanel(orders) {
     if (el("order-tags")) el("order-tags").innerHTML = "";
     el("order-exchange").innerHTML = "";
     el("order-exchange").style.display = "none";
+    if (el("order-exchange-start")) {
+      el("order-exchange-start").innerHTML = "";
+      el("order-exchange-start").style.display = "none";
+    }
     return;
   }
   empty.style.display = "none";

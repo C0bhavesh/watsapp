@@ -25,6 +25,8 @@ from app.shopify.models import (
     Customer,
     Fulfillment,
     FulfillmentEvent,
+    LineAdd,
+    LineEdit,
     LineItem,
     Money,
     Order,
@@ -140,10 +142,111 @@ _ORDER_UPDATE_ADDRESS = (
 )
 
 
+# Admin items-edit session (NEW feature): a multi-op order edit applied as ONE atomic
+# orderEditBegin -> apply ops -> orderEditCommit transaction. Nothing is committed unless every
+# pre-commit step succeeds (a failure simply abandons the uncommitted session). These constants are
+# SEPARATE from the size-change _EDIT_* ones above so that path is untouched; the begin query here
+# additionally selects the running calculated total and each line's unit price (needed to compute
+# the "set target total" delta and to pick a line to host a lowering discount). The two
+# total-change mutations (orderEditAddLineItemDiscount, orderEditAddCustomItem) have NOT been
+# exercised on a live order -- their shapes are fake-validated only; confirm via the schema.
+_SHOP_MONEY = "shopMoney { amount currencyCode }"
+_ITEMS_EDIT_BEGIN = (
+    "mutation($id: ID!) { orderEditBegin(id: $id) { calculatedOrder { id "
+    f"totalPriceSet {{ {_SHOP_MONEY} }} "
+    "lineItems(first: 100) { nodes { id quantity variant { id } "
+    f"originalUnitPriceSet {{ {_SHOP_MONEY} }} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_ADD_VARIANT = (
+    "mutation($id: ID!, $variantId: ID!, $quantity: Int!) { orderEditAddVariant("
+    "id: $id, variantId: $variantId, quantity: $quantity, allowDuplicates: true) "
+    f"{{ calculatedLineItem {{ id }} calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_SET_QTY = (
+    "mutation($id: ID!, $lineItemId: ID!, $quantity: Int!, $restock: Boolean!) { "
+    "orderEditSetQuantity(id: $id, lineItemId: $lineItemId, quantity: $quantity, "
+    f"restock: $restock) {{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_ADD_DISCOUNT = (
+    "mutation($id: ID!, $lineItemId: ID!, $discount: OrderEditAppliedDiscountInput!) { "
+    "orderEditAddLineItemDiscount(id: $id, lineItemId: $lineItemId, discount: $discount) "
+    f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
+)
+_ITEMS_EDIT_ADD_CUSTOM = (
+    "mutation($id: ID!, $title: String!, $quantity: Int!, $price: MoneyInput!) { "
+    "orderEditAddCustomItem(id: $id, title: $title, quantity: $quantity, price: $price) "
+    f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
+)
+
+# Title of the synthetic line added to RAISE an order total to the admin's target (no stock, no
+# shipping); also the description on a lowering line-item discount. No customer notice (owner).
+_PRICE_ADJUSTMENT_TITLE = "Price adjustment"
+
+
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
     errors = node.get("userErrors") or []
     if errors:
         raise ShopifyUserError([str(e.get("message", "")) for e in errors])
+
+
+def _money_from_total(total_node: Any) -> Money | None:
+    """A ``Money`` from a ``{ shopMoney { amount currencyCode } }`` node, or ``None`` if absent."""
+    if not isinstance(total_node, dict):
+        return None
+    shop = total_node.get("shopMoney")
+    if not isinstance(shop, dict):
+        return None
+    amount = shop.get("amount")
+    currency = shop.get("currencyCode")
+    if amount is None or currency is None:
+        return None
+    return Money(amount=str(amount), currency=str(currency))
+
+
+def _fmt_amount(value: Decimal) -> str:
+    """Format a Decimal as a 2-dp Money string (Shopify's Money/Decimal scalar shape)."""
+    return str(value.quantize(Decimal("0.01")))
+
+
+def _match_calc_line(nodes: list[dict[str, Any]], variant_gid: str) -> str:
+    """The single calculated line id whose variant matches ``variant_gid`` with quantity >= 1.
+
+    Mirrors ``edit_order_variant``'s matching: no match -> ``line_not_found``; more than one ->
+    ``ambiguous_line`` (two order lines share the variant, so the edit cannot target one); a match
+    with no id -> ``missing_ids``. All are ``SizeEditError`` -- a self-check, distinct from a
+    Shopify ``userErrors`` rejection -- raised before any mutation, so nothing is committed."""
+    matches = [
+        n
+        for n in nodes
+        if (n.get("variant") or {}).get("id") == variant_gid and int(n.get("quantity") or 0) >= 1
+    ]
+    if not matches:
+        raise SizeEditError("line_not_found")
+    if len(matches) > 1:
+        raise SizeEditError("ambiguous_line")
+    calc_line_id = matches[0].get("id")
+    if not calc_line_id:
+        raise SizeEditError("missing_ids")
+    return str(calc_line_id)
+
+
+def _discount_host(resulting: dict[str, int], unit_price: dict[str, Decimal]) -> str | None:
+    """The calculated line id best able to host a lowering discount: the still-active line (final
+    quantity > 0) with the largest subtotal (unit price x quantity), so a reasonable reduction
+    fits within one line. ``None`` when no original line remains active (nothing to discount)."""
+    best: str | None = None
+    best_subtotal = Decimal(-1)
+    for cid, qty in resulting.items():
+        if qty <= 0:
+            continue
+        subtotal = unit_price.get(cid, Decimal(0)) * qty
+        if subtotal > best_subtotal:
+            best_subtotal = subtotal
+            best = cid
+    return best
 
 
 def _totals_match(money: dict[str, Any], expected: Money) -> bool:
@@ -777,3 +880,168 @@ class ShopifyClient:
             },
         )
         _raise_on_user_errors(commit.get("orderEditCommit") or {})
+
+    async def edit_order_items(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        line_edits: Sequence[LineEdit],
+        additions: Sequence[LineAdd],
+        target_total: Money | None,
+        note: str = "Order items edited by admin",
+    ) -> Money | None:
+        """Apply a whole admin items-edit session ATOMICALLY and return the committed total.
+
+        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). The sequence is
+        ``orderEditBegin`` -> every requested op (variant swap / quantity change / line removal /
+        product addition / the single "set target total" discount or custom item) -> a FINAL
+        ``orderEditCommit(notifyCustomer: false)`` (owner decision: never notify). Shopify's
+        order-editing model stages every change and applies them together ONLY on commit, so a
+        failure at any step before commit leaves the real order untouched: the uncommitted session
+        is simply abandoned (nothing is half-written). A ``SizeEditError`` (a self-check: missing/
+        ambiguous line, no line to discount) or a Shopify ``userErrors`` (``ShopifyUserError``) at
+        any step propagates with nothing committed.
+
+        Set-target-total: after the item ops, the server-computed running total is compared to
+        ``target_total``. A lower target becomes a fixed-amount ``orderEditAddLineItemDiscount`` on
+        the largest still-active line; a higher target becomes an ``orderEditAddCustomItem``
+        "Price adjustment" line for the difference; an equal target changes nothing. No stock check
+        is done at any point (owner decision 2026-12-12: the catalog is not stock-tracked).
+        """
+        begin = await self._graphql(_ITEMS_EDIT_BEGIN, {"id": auth.order.gid})
+        begin_node = begin.get("orderEditBegin") or {}
+        _raise_on_user_errors(begin_node)
+        calc = begin_node.get("calculatedOrder") or {}
+        calc_id = calc.get("id")
+        if not calc_id:
+            raise SizeEditError("missing_ids")
+        nodes: list[dict[str, Any]] = (calc.get("lineItems") or {}).get("nodes") or []
+        current_total = _money_from_total(calc.get("totalPriceSet"))
+
+        # Resulting quantity + unit price per begin line, so a lowering discount can be hosted on
+        # the largest still-active line after the item edits are staged.
+        resulting: dict[str, int] = {}
+        unit_price: dict[str, Decimal] = {}
+        for n in nodes:
+            cid = n.get("id")
+            if not cid:
+                continue
+            resulting[str(cid)] = int(n.get("quantity") or 0)
+            price_node = (n.get("originalUnitPriceSet") or {}).get("shopMoney") or {}
+            try:
+                unit_price[str(cid)] = Decimal(str(price_node.get("amount", "0")))
+            except InvalidOperation:
+                unit_price[str(cid)] = Decimal(0)
+
+        for edit in line_edits:
+            calc_line_id = _match_calc_line(nodes, edit.variant_gid)
+            swap = edit.new_variant_gid is not None and edit.new_variant_gid != edit.variant_gid
+            if swap:
+                current_total = await self._items_add_variant(
+                    calc_id, str(edit.new_variant_gid), edit.quantity, current_total
+                )
+                current_total = await self._items_set_quantity(
+                    calc_id, calc_line_id, 0, current_total
+                )
+                resulting[calc_line_id] = 0
+            else:
+                current_total = await self._items_set_quantity(
+                    calc_id, calc_line_id, edit.quantity, current_total
+                )
+                resulting[calc_line_id] = edit.quantity
+
+        for add_op in additions:
+            current_total = await self._items_add_variant(
+                calc_id, add_op.variant_gid, add_op.quantity, current_total
+            )
+
+        if target_total is not None and current_total is not None:
+            delta = (Decimal(target_total.amount) - Decimal(current_total.amount)).quantize(
+                Decimal("0.01")
+            )
+            if delta < 0:
+                host = _discount_host(resulting, unit_price)
+                if host is None:
+                    raise SizeEditError("no_discount_target")
+                current_total = await self._items_add_discount(
+                    calc_id, host, -delta, target_total.currency, current_total
+                )
+            elif delta > 0:
+                current_total = await self._items_add_custom(
+                    calc_id, delta, target_total.currency, current_total
+                )
+
+        commit = await self._graphql(
+            _EDIT_COMMIT, {"id": calc_id, "notify": False, "note": note}
+        )
+        _raise_on_user_errors(commit.get("orderEditCommit") or {})
+        return current_total
+
+    async def _items_add_variant(
+        self, calc_id: str, variant_gid: str, quantity: int, current_total: Money | None
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_VARIANT,
+            {"id": calc_id, "variantId": variant_gid, "quantity": quantity},
+        )
+        node = data.get("orderEditAddVariant") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
+            current_total
+        )
+
+    async def _items_set_quantity(
+        self, calc_id: str, line_item_id: str, quantity: int, current_total: Money | None
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_SET_QTY,
+            {"id": calc_id, "lineItemId": line_item_id, "quantity": quantity, "restock": True},
+        )
+        node = data.get("orderEditSetQuantity") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
+            current_total
+        )
+
+    async def _items_add_discount(
+        self,
+        calc_id: str,
+        line_item_id: str,
+        amount: Decimal,
+        currency: str,
+        current_total: Money | None,
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_DISCOUNT,
+            {
+                "id": calc_id,
+                "lineItemId": line_item_id,
+                "discount": {
+                    "description": _PRICE_ADJUSTMENT_TITLE,
+                    "fixedValue": {"amount": _fmt_amount(amount), "currencyCode": currency},
+                },
+            },
+        )
+        node = data.get("orderEditAddLineItemDiscount") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
+            current_total
+        )
+
+    async def _items_add_custom(
+        self, calc_id: str, amount: Decimal, currency: str, current_total: Money | None
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_CUSTOM,
+            {
+                "id": calc_id,
+                "title": _PRICE_ADJUSTMENT_TITLE,
+                "quantity": 1,
+                "price": {"amount": _fmt_amount(amount), "currencyCode": currency},
+            },
+        )
+        node = data.get("orderEditAddCustomItem") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet")) or (
+            current_total
+        )

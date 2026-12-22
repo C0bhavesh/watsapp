@@ -44,6 +44,17 @@ from app.admin.order_edit import (
     shipping_address_dict,
     system_tags,
 )
+from app.admin.order_items_edit import (
+    REFUSAL_MESSAGES as ITEMS_REFUSAL_MESSAGES,
+)
+from app.admin.order_items_edit import (
+    OrderItemsEditInvalid,
+    OrderItemsEditRefused,
+    OrderItemsEditRequest,
+    apply_order_items_edit,
+    build_order_items_dialog,
+    build_product_search,
+)
 from app.admin.template_cache import (
     WhatsAppNotConfigured,
     catalog_size,
@@ -95,6 +106,7 @@ from app.shopify.errors import (
     ShopifyGraphQLError,
     ShopifyThrottled,
     ShopifyUserError,
+    SizeEditError,
 )
 from app.shopify.models import AuthorizedOrder, Order
 from app.store.base import ConversationSummary, MappingView, OutboundDraft, OutboundView
@@ -1761,6 +1773,127 @@ async def create_exchange_start(
         "override_used": outcome.override_used,
         "exchange": exchange_dict(outcome.exchange),
     }
+
+
+@admin_router.get("/products/search", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def search_products_for_add(
+    request: Request, q: str = Query(..., max_length=200)
+) -> dict[str, object]:
+    """Catalog search for the Order Items "Add product" picker -- active products with their
+    sellable variants inline. Read-only, admin-only; no order/thread context (the catalog is not
+    customer-specific), so no ownership check. Rate-limited 60/minute like the sibling reads. Not
+    audited (a read). A blank/unsearchable query returns an empty list, never an error."""
+    c = get_container()
+    try:
+        return await build_product_search(c, q)
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.get("/orders/{order_name}/items", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_order_items(
+    request: Request, order_name: str, thread_id: int = Query(..., ge=1, le=_MAX_THREAD_ID)
+) -> dict[str, object]:
+    """Dialog data for the editable Order Items panel (NEW feature).
+
+    Read-only: one live Shopify order read (ownership-checked) + one ``get_product_variants`` per
+    distinct product on the order, so it only runs when the admin opens the dialog. Returns each
+    live line with its product's variants (for the swap picker), the live total (pre-fill for the
+    "New total" field), and whether the order is still editable. Rate-limited 60/minute (same as the
+    sibling order-details / exchange reads). Not audited: like every other admin GET, reads carry no
+    audit line -- only mutations do."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    try:
+        return await build_order_items_dialog(c, auth)
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.post("/orders/{order_name}/items", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def update_order_items(
+    request: Request, order_name: str, body: OrderItemsEditRequest, response: Response
+) -> dict[str, object]:
+    """Apply the admin's product + amount edits to Shopify as ONE atomic order edit, then refresh
+    the local mirror. Deterministic admin action -- no LLM, no customer message (the commit always
+    runs with ``notifyCustomer: false``). Re-fetches the order LIVE and ownership-checks it before
+    anything; refuses a cancelled/dispatched order (409); validates lines, variants, quantities and
+    the target amount (422). A true no-op returns ``{"ok": true}`` with no Shopify call.
+
+    Outcome reporting: Shopify's order-editing model stages every change and applies them only on
+    commit, so this edit is all-or-nothing -- there is no partial state. A commit success with a
+    failed read-back returns 200 ``{"ok": true, "saved_unconfirmed": true}`` (the edit stands;
+    reload). Any Shopify failure (nothing committed) returns 502 ``{"ok": false, ...}`` -- a
+    field-level ``userErrors`` message is safe to show; a top-level GraphQL error is never leaked; a
+    throttle is a distinct 503."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_items_update", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    detail = (
+        f"line_edits={len(body.line_edits)} additions={len(body.additions)} "
+        f"target={'yes' if body.target_total else 'no'}"
+    )
+    try:
+        outcome = await apply_order_items_edit(c, auth, body)
+    except OrderItemsEditRefused as exc:
+        _audit("order_items_update", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=ITEMS_REFUSAL_MESSAGES.get(exc.reason, "This order cannot be edited."),
+        ) from exc
+    except OrderItemsEditInvalid as exc:
+        _audit("order_items_update", "invalid", resource=res, detail=detail)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except ShopifyThrottled:
+        _audit("order_items_update", "throttled", resource=res, detail=detail)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyUserError as exc:
+        # Field-level validation messages are meant for display -- safe to pass through.
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    except ShopifyGraphQLError as exc:
+        # A TOP-LEVEL GraphQL error may carry internal detail -- never leak its text to the panel.
+        logger.warning("order_items_update top-level graphql error codes=%s", exc.codes)
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change. Nothing was changed."}
+    except (SizeEditError, ShopifyError):
+        # A self-check (missing/ambiguous line, no line to discount) or any other Shopify failure --
+        # nothing was committed (the atomic session is abandoned before commit). Generic message.
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not apply the edit. Nothing was changed."}
+    fresh = outcome.order
+    result: dict[str, object] = {
+        "ok": True,
+        "order_name": fresh.name,
+        "changed": outcome.changed,
+        "old_total": outcome.old_total.amount if outcome.old_total else None,
+        "new_total": outcome.new_total.amount if outcome.new_total else None,
+        "total_currency": fresh.total.currency if fresh.total else None,
+    }
+    if outcome.confirmed:
+        _audit("order_items_update", "success", resource=res, detail=detail)
+    else:
+        _audit("order_items_update", "saved_unconfirmed", resource=res, detail=detail)
+        result["saved_unconfirmed"] = True
+        result["note"] = "Saved to Shopify, but the read-back failed. Reload to confirm."
+    return result
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

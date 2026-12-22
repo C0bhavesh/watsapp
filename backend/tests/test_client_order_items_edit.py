@@ -1,0 +1,369 @@
+"""Client-level tests for the atomic admin order-items edit session (new feature).
+
+``ShopifyClient.edit_order_items`` drives the Admin API 2026-07 order-edit chain
+(orderEditBegin -> per-op mutations -> orderEditCommit) as ONE atomic session: nothing is
+committed unless every pre-commit step succeeds. These tests exercise it against a scripted
+MockTransport that dispatches on the mutation name in the request body (the same pattern as
+test_client_graphql.py), so the whole begin/apply/commit ordering is verified without a live
+store. The two NEW mutations (orderEditAddLineItemDiscount, orderEditAddCustomItem) are
+validated here ONLY against this fake -- their field shapes must still be checked against the
+live Shopify schema before release.
+"""
+
+import json
+
+import httpx
+import pytest
+
+from app.shopify.errors import ShopifyUserError, SizeEditError
+from app.shopify.models import AuthorizedOrder, LineAdd, LineEdit, Money, Order
+
+from .test_client_graphql import grant_or, make_client, seed
+
+ORDER_GID = "gid://shopify/Order/5001"
+CALC_ID = "gid://shopify/CalculatedOrder/1"
+OLD_VARIANT = "gid://shopify/ProductVariant/100"
+NEW_VARIANT = "gid://shopify/ProductVariant/200"
+OTHER_VARIANT = "gid://shopify/ProductVariant/300"
+CALC_LINE_A = "gid://shopify/CalculatedLineItem/7"
+CALC_LINE_B = "gid://shopify/CalculatedLineItem/8"
+ADDED_LINE = "gid://shopify/CalculatedLineItem/99"
+
+
+def _auth() -> AuthorizedOrder:
+    order = Order(
+        gid=ORDER_GID,
+        name="tavas5001",
+        email=None,
+        phone="+919876500050",
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="pending",
+        fulfillment_status=None,
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery (COD)",),
+        total=Money(amount="1000.00", currency="INR"),
+        customer_locale="en",
+    )
+    return AuthorizedOrder(order=order, verified_phone="+919876500050")
+
+
+class _Session:
+    """Scripted order-edit transport. Records each mutation name + variables, returns a
+    calculated total that defaults to ``totals`` fed in sequence per mutation (so a test can
+    assert the running total). Any step can be forced to fail with a userError or raise."""
+
+    def __init__(
+        self,
+        *,
+        begin_lines: list[dict] | None = None,
+        begin_total: str = "1000.00",
+        fail_on: str | None = None,
+        fail_user_errors: list[str] | None = None,
+    ) -> None:
+        self.begin_lines = (
+            begin_lines
+            if begin_lines is not None
+            else [
+                {
+                    "id": CALC_LINE_A,
+                    "quantity": 1,
+                    "variant": {"id": OLD_VARIANT},
+                    "originalUnitPriceSet": {"shopMoney": {"amount": "1000.00"}},
+                }
+            ]
+        )
+        self.begin_total = begin_total
+        self.fail_on = fail_on
+        self.fail_user_errors = fail_user_errors or ["rejected"]
+        self.calls: list[tuple[str, dict]] = []
+        self.committed = False
+
+    def _total(self, amount: str) -> dict:
+        return {"totalPriceSet": {"shopMoney": {"amount": amount, "currencyCode": "INR"}}}
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        query = body["query"]
+        variables = body.get("variables") or {}
+        name = next(
+            n
+            for n in (
+                "orderEditBegin",
+                "orderEditAddVariant",
+                "orderEditSetQuantity",
+                "orderEditAddLineItemDiscount",
+                "orderEditAddCustomItem",
+                "orderEditCommit",
+            )
+            if n in query
+        )
+        self.calls.append((name, variables))
+        ue: list[dict] = []
+        if name == self.fail_on:
+            ue = [{"message": m} for m in self.fail_user_errors]
+        if name == "orderEditBegin":
+            node = {
+                "calculatedOrder": {
+                    "id": CALC_ID,
+                    "lineItems": {"nodes": self.begin_lines},
+                    **self._total(self.begin_total),
+                },
+                "userErrors": ue,
+            }
+            return httpx.Response(200, json={"data": {"orderEditBegin": node}})
+        if name == "orderEditAddVariant":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "orderEditAddVariant": {
+                            "calculatedLineItem": {"id": ADDED_LINE},
+                            **self._total("1200.00"),
+                            "userErrors": ue,
+                        }
+                    }
+                },
+            )
+        if name == "orderEditSetQuantity":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "orderEditSetQuantity": {**self._total("900.00"), "userErrors": ue}
+                    }
+                },
+            )
+        if name == "orderEditAddLineItemDiscount":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "orderEditAddLineItemDiscount": {
+                            **self._total("800.00"),
+                            "userErrors": ue,
+                        }
+                    }
+                },
+            )
+        if name == "orderEditAddCustomItem":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "orderEditAddCustomItem": {**self._total("1100.00"), "userErrors": ue}
+                    }
+                },
+            )
+        # commit
+        if not ue:
+            self.committed = True
+        return httpx.Response(
+            200,
+            json={"data": {"orderEditCommit": {"order": {"id": ORDER_GID}, "userErrors": ue}}},
+        )
+
+
+def _names(session: _Session) -> list[str]:
+    return [n for n, _ in session.calls]
+
+
+async def test_quantity_change_commits_set_quantity(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=3)],
+        additions=[],
+        target_total=None,
+    )
+    assert _names(session) == ["orderEditBegin", "orderEditSetQuantity", "orderEditCommit"]
+    assert session.committed is True
+    _, setq = session.calls[1]
+    assert setq["lineItemId"] == CALC_LINE_A
+    assert setq["quantity"] == 3
+
+
+async def test_remove_line_sets_quantity_zero(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=0)],
+        additions=[],
+        target_total=None,
+    )
+    _, setq = session.calls[1]
+    assert setq["quantity"] == 0
+    assert session.committed is True
+
+
+async def test_variant_swap_adds_new_then_zeroes_old(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=NEW_VARIANT, quantity=1)],
+        additions=[],
+        target_total=None,
+    )
+    assert _names(session) == [
+        "orderEditBegin",
+        "orderEditAddVariant",
+        "orderEditSetQuantity",
+        "orderEditCommit",
+    ]
+    _, add = session.calls[1]
+    assert add["variantId"] == NEW_VARIANT and add["quantity"] == 1
+    _, setq = session.calls[2]
+    assert setq["lineItemId"] == CALC_LINE_A and setq["quantity"] == 0
+    assert session.committed is True
+
+
+async def test_add_product_adds_variant(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[],
+        additions=[LineAdd(variant_gid=OTHER_VARIANT, quantity=2)],
+        target_total=None,
+    )
+    assert _names(session) == ["orderEditBegin", "orderEditAddVariant", "orderEditCommit"]
+    _, add = session.calls[1]
+    assert add["variantId"] == OTHER_VARIANT and add["quantity"] == 2
+    assert session.committed is True
+
+
+async def test_lower_total_applies_line_item_discount(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    # begin total 1000; target 700 -> discount 300 on the (only, active) line.
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[],
+        additions=[],
+        target_total=Money(amount="700.00", currency="INR"),
+    )
+    assert "orderEditAddLineItemDiscount" in _names(session)
+    _, disc = next(c for c in session.calls if c[0] == "orderEditAddLineItemDiscount")
+    assert disc["lineItemId"] == CALC_LINE_A
+    assert disc["discount"]["fixedValue"]["amount"] == "300.00"
+    assert disc["discount"]["fixedValue"]["currencyCode"] == "INR"
+    assert session.committed is True
+
+
+async def test_raise_total_adds_custom_item(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    # begin total 1000; target 1250 -> custom "Price adjustment" line of 250.
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[],
+        additions=[],
+        target_total=Money(amount="1250.00", currency="INR"),
+    )
+    assert "orderEditAddCustomItem" in _names(session)
+    _, item = next(c for c in session.calls if c[0] == "orderEditAddCustomItem")
+    assert item["price"]["amount"] == "250.00"
+    assert item["quantity"] == 1
+    assert session.committed is True
+
+
+async def test_target_equal_to_total_applies_no_adjustment(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[],
+        additions=[],
+        target_total=Money(amount="1000.00", currency="INR"),
+    )
+    assert _names(session) == ["orderEditBegin", "orderEditCommit"]
+    assert session.committed is True
+
+
+async def test_missing_old_line_aborts_before_commit(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[
+                LineEdit(variant_gid=OTHER_VARIANT, new_variant_gid=None, quantity=2)
+            ],  # not on the order
+            additions=[],
+            target_total=None,
+        )
+    assert e.value.reason == "line_not_found"
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_ambiguous_old_line_aborts_before_commit(settings, master_key) -> None:
+    session = _Session(
+        begin_lines=[
+            {
+                "id": CALC_LINE_A,
+                "quantity": 1,
+                "variant": {"id": OLD_VARIANT},
+                "originalUnitPriceSet": {"shopMoney": {"amount": "1000.00"}},
+            },
+            {
+                "id": CALC_LINE_B,
+                "quantity": 1,
+                "variant": {"id": OLD_VARIANT},
+                "originalUnitPriceSet": {"shopMoney": {"amount": "1000.00"}},
+            },
+        ]
+    )
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(SizeEditError) as e:
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=2)],
+            additions=[],
+            target_total=None,
+        )
+    assert e.value.reason == "ambiguous_line"
+    assert session.committed is False
+
+
+async def test_mid_session_user_error_commits_nothing(settings, master_key) -> None:
+    """A userError on a mid-session mutation aborts the whole edit -- commit never runs."""
+    session = _Session(fail_on="orderEditSetQuantity", fail_user_errors=["qty rejected"])
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    with pytest.raises(ShopifyUserError):
+        await client.edit_order_items(
+            _auth(),
+            line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=3)],
+            additions=[],
+            target_total=None,
+        )
+    assert session.committed is False
+    assert "orderEditCommit" not in _names(session)
+
+
+async def test_commit_notify_customer_is_false(settings, master_key) -> None:
+    session = _Session()
+    client, config = make_client(settings, master_key, grant_or(session.handler))
+    await seed(config)
+    await client.edit_order_items(
+        _auth(),
+        line_edits=[LineEdit(variant_gid=OLD_VARIANT, new_variant_gid=None, quantity=2)],
+        additions=[],
+        target_total=None,
+    )
+    _, commit = next(c for c in session.calls if c[0] == "orderEditCommit")
+    assert commit["notify"] is False

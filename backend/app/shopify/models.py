@@ -273,6 +273,30 @@ class CancelRequested:
     job_id: str | None
 
 
+@dataclass(frozen=True)
+class LineEdit:
+    """One change to an EXISTING order line in an admin items-edit session.
+
+    The line is located in the order-edit calculated order by ``variant_gid`` (the variant
+    currently on the line), mirroring ``ShopifyClient.edit_order_variant``'s matching. ``quantity``
+    is the DESIRED final quantity for the line (``0`` removes it). ``new_variant_gid`` set (and
+    different) means swap the line to that variant at ``quantity`` -- the admin size/colour change,
+    with no stock check; ``None`` keeps the current variant and only changes the quantity.
+    """
+
+    variant_gid: str
+    new_variant_gid: str | None
+    quantity: int
+
+
+@dataclass(frozen=True)
+class LineAdd:
+    """A brand-new line to add to the order in an admin items-edit session (a different product)."""
+
+    variant_gid: str
+    quantity: int
+
+
 # Tavas order numbers are exactly this many digits today (confirmed live: tavas3898,
 # tavas9652). Shopify order numbers are sequential, so this WILL need bumping once the store's
 # order count crosses 9999 -- a "true today" fact, not a permanent assumption.

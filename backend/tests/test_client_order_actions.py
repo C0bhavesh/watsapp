@@ -12,12 +12,90 @@ import json
 import httpx
 import pytest
 
+from app.shopify import client as client_mod
 from app.shopify.errors import ShopifyGraphQLError, ShopifyUserError
 from app.shopify.models import AuthorizedOrder
 from tests.test_client_graphql import grant_or, make_client, seed
 from tests.test_models import make_order
 
 AUTH = AuthorizedOrder(order=make_order(phone="+919999999999"), verified_phone="+919999999999")
+
+
+# --------------------------------------------------------------------------- schema-arg drift guard
+
+
+def _field_arg_names(mutation: str, field: str) -> set[str]:
+    """Top-level argument names passed to ``field(...)`` in a GraphQL mutation string.
+
+    Only the field's OWN arguments (brace/paren depth 0 inside its arg list) -- nested input-object
+    keys (e.g. ``originalPaymentMethodsRefund``) and the operation's variable signature are
+    excluded, so this catches a wrong/renamed top-level argument like a nonexistent ``refund:``."""
+    start = mutation.index(field + "(") + len(field) + 1
+    depth = 0
+    j = start
+    while j < len(mutation):
+        ch = mutation[j]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            if depth == 0:
+                break
+            depth -= 1
+        j += 1
+    arglist = mutation[start:j]
+    names: set[str] = set()
+    depth = 0
+    buf = ""
+    for ch in arglist:
+        if ch in "({[":
+            depth += 1
+            buf = ""
+        elif ch in ")}]":
+            depth -= 1
+            buf = ""
+        elif ch == ":" and depth == 0:
+            name = buf.strip().split()[-1] if buf.strip() else ""
+            if name:
+                names.add(name)
+            buf = ""
+        elif ch == ",":
+            buf = ""
+        else:
+            buf += ch
+    return names
+
+
+# The real Admin-schema argument names for each mutation this feature sends (verified against the
+# live schema 2026-12-22). A top-level arg outside these sets is schema drift and fails the build.
+_ALLOWED_ARGS: dict[str, set[str]] = {
+    "orderCancel": {"orderId", "reason", "restock", "notifyCustomer", "staffNote", "refundMethod"},
+    "fulfillmentCreate": {"fulfillment"},
+    "fulfillmentTrackingInfoUpdate": {"fulfillmentId", "trackingInfoInput", "notifyCustomer"},
+    "orderMarkAsPaid": {"input"},
+    "orderUpdate": {"input"},
+}
+
+
+def test_mutation_arguments_match_the_real_schema() -> None:
+    cases = [
+        (client_mod._order_cancel_mutation(False), "orderCancel"),
+        (client_mod._order_cancel_mutation(True), "orderCancel"),
+        (client_mod._FULFILLMENT_CREATE, "fulfillmentCreate"),
+        (client_mod._FULFILLMENT_TRACKING_UPDATE, "fulfillmentTrackingInfoUpdate"),
+        (client_mod._ORDER_MARK_AS_PAID, "orderMarkAsPaid"),
+        (client_mod._ORDER_UPDATE_NOTE, "orderUpdate"),
+    ]
+    for mutation, field in cases:
+        used = _field_arg_names(mutation, field)
+        assert used, f"no args parsed for {field}"
+        unknown = used - _ALLOWED_ARGS[field]
+        assert not unknown, f"{field} uses non-schema arg(s): {unknown}"
+
+
+def test_order_cancel_never_uses_the_nonexistent_refund_arg() -> None:
+    for refund in (False, True):
+        args = _field_arg_names(client_mod._order_cancel_mutation(refund), "orderCancel")
+        assert "refund" not in args
 
 
 # --------------------------------------------------------------------------- read fields

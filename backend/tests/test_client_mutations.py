@@ -59,12 +59,17 @@ async def test_cancel_order_returns_job_and_reads_typed_errors(settings, master_
     assert result == CancelRequested(job_id="gid://shopify/Job/9")
     assert captured["variables"]["reason"] == "CUSTOMER"
     assert captured["variables"]["restock"] is True
-    # refund defaults off and notifyCustomer is pinned false in the mutation (owner: emails OFF)
-    assert captured["variables"]["refund"] is False
+    # notifyCustomer is pinned false (owner: emails OFF). orderCancel has NO `refund` argument on
+    # the live schema; refund=False must send neither a `refund` variable nor any refundMethod.
     assert "notifyCustomer: false" in captured["query"]
+    assert "refund:" not in captured["query"]
+    assert "refundMethod" not in captured["query"]
+    assert "refund" not in captured["variables"]
 
 
-async def test_cancel_order_passes_refund_when_requested(settings, master_key) -> None:
+async def test_cancel_order_refund_uses_refund_method_not_refund_arg(settings, master_key) -> None:
+    """Regression: the schema has `refundMethod: OrderCancelRefundMethodInput`, NOT `refund:
+    Boolean`. refund=True must send refundMethod.originalPaymentMethodsRefund, no `refund`."""
     captured: dict = {}
 
     def gql(request: httpx.Request) -> httpx.Response:
@@ -79,7 +84,9 @@ async def test_cancel_order_passes_refund_when_requested(settings, master_key) -
     await client.cancel_order(AUTH, reason="INVENTORY", restock=False, refund=True)
     assert captured["variables"]["reason"] == "INVENTORY"
     assert captured["variables"]["restock"] is False
-    assert captured["variables"]["refund"] is True
+    assert captured["variables"].get("refund") is None  # no `refund` variable
+    assert "refund:" not in captured["query"]  # no `refund:` argument on the schema
+    assert "refundMethod: {originalPaymentMethodsRefund: true}" in captured["query"]
 
 
 async def test_cancel_order_user_errors_raise(settings, master_key) -> None:

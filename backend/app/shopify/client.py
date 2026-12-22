@@ -170,6 +170,26 @@ _ORDER_UPDATE_NOTE = (
     "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
     "order { id } userErrors { message } } }"
 )
+# orderCancel's refund is NOT a `refund: Boolean` argument (that name does not exist on the schema);
+# it is `refundMethod: OrderCancelRefundMethodInput`. We refund to the original payment method when
+# the caller asks (paid/prepaid orders only); omitting refundMethod entirely still voids an
+# authorized payment and is correct for a COD order (nothing captured to refund). notifyCustomer is
+# pinned false (owner: Shopify's own customer emails stay OFF). Built as a function so the exact arg
+# set is unit-testable and schema drift is caught.
+def _order_cancel_mutation(refund: bool) -> str:
+    args = [
+        "orderId: $orderId",
+        "reason: $reason",
+        "restock: $restock",
+        "notifyCustomer: false",
+    ]
+    if refund:
+        args.append("refundMethod: {originalPaymentMethodsRefund: true}")
+    return (
+        "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!) { orderCancel("
+        + ", ".join(args)
+        + ") { job { id } orderCancelUserErrors { message } } }"
+    )
 
 
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
@@ -739,15 +759,13 @@ class ShopifyClient:
         refund: bool = False,
     ) -> CancelRequested:
         """Cancel ``auth.order`` via ``orderCancel``. ``notifyCustomer`` is pinned false (owner
-        decision: Shopify's own customer emails stay OFF everywhere); ``refund`` refunds captured
-        payment (only meaningful for a prepaid/paid order -- the caller gates it, COD has nothing to
-        refund). ``reason`` is a Shopify ``OrderCancelReason``. Returns the async job handle."""
+        decision: Shopify's own customer emails stay OFF everywhere); ``refund=True`` sends
+        ``refundMethod: {originalPaymentMethodsRefund: true}`` (only meaningful for a prepaid/paid
+        order -- the caller gates it; omitting it still voids an authorized payment and is correct
+        for COD). ``reason`` is a Shopify ``OrderCancelReason``. Returns the async job handle."""
         data = await self._graphql(
-            "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!, "
-            "$refund: Boolean!) { orderCancel(orderId: $orderId, reason: $reason, "
-            "restock: $restock, refund: $refund, notifyCustomer: false) "
-            "{ job { id } orderCancelUserErrors { message } } }",
-            {"orderId": auth.order.gid, "reason": reason, "restock": restock, "refund": refund},
+            _order_cancel_mutation(refund),
+            {"orderId": auth.order.gid, "reason": reason, "restock": restock},
         )
         node = data.get("orderCancel") or {}
         errors = node.get("orderCancelUserErrors") or []

@@ -185,6 +185,23 @@ async def test_offer_with_bad_pincode_asks_and_stores_nothing() -> None:
     assert await ingest.consume_pending_address(1, GID, PHONE, NOW) is None
 
 
+async def test_offer_with_an_unlisted_pincode_is_allowed() -> None:
+    # 395099 is absent from the directory but 395xxx is a Gujarat prefix: soft, never blocks.
+    outcome, shopify, ingest = await _offer(AddressChanges(pincode="395099"))
+    assert outcome.buttons is not None and len(outcome.buttons) == 1
+    decoded = decode_update_payload(outcome.buttons[0][0])
+    assert decoded is not None
+    row = await ingest.consume_pending_address(decoded[0], GID, PHONE, NOW)
+    assert row is not None and json.loads(row.address_json)["zip"] == "395099"
+    assert shopify.calls == ["get_order"]
+
+
+async def test_offer_with_an_absent_pincode_of_another_state_is_blocked() -> None:
+    outcome, _, _ = await _offer(AddressChanges(pincode="600079"))
+    assert outcome.buttons is None
+    assert outcome.text == copy_for("address_problem_pincode", "en")
+
+
 async def test_offer_with_unknown_state_asks_for_the_state() -> None:
     outcome, _, _ = await _offer(AddressChanges(state="Atlantis"))
     assert outcome.text == copy_for("address_problem_state", "en")
@@ -394,6 +411,31 @@ async def test_commit_fix_clears_the_mismatch_tag_and_records_ok() -> None:
     await _commit(shopify, ingest, pending_id, order=_order(tags=("pincode-mismatch",)))
     assert shopify.removed == [["pincode-mismatch"]]
     assert ingest._pincode[GID].status == "ok"
+    assert ingest._pincode[GID].warn_due_at is None
+
+
+async def test_commit_to_an_unlisted_pincode_swaps_the_tag_without_a_warning() -> None:
+    ingest = await _store()
+    ingest.mappings[GID] = MappingUpsert(
+        order_gid=GID,
+        order_name="tavas6220",
+        order_number_int=1,
+        phone_e164=PHONE,
+        customer_name=None,
+        email=None,
+        language="en",
+        financial_status_at_create="PENDING",
+        is_cod=True,
+    )
+    await ingest.record_pincode_check(GID, "invalid", NOW, NOW)
+    pending_id = await _pending(ingest, replace(ADDRESS, zip="395099"))
+    shopify = FakeShopify(_order(tags=("pincode-invalid",)))
+    outcome = await _commit(shopify, ingest, pending_id, order=_order(tags=("pincode-invalid",)))
+    assert outcome.text == copy_for("address_updated", "en").format(order_name="tavas6220")
+    assert [a.zip for a in shopify.updates] == ["395099"]
+    assert shopify.tags == [["address-updated"], ["pincode-unlisted"]]
+    assert shopify.removed == [["pincode-invalid"]]
+    assert ingest._pincode[GID].status == "unlisted"
     assert ingest._pincode[GID].warn_due_at is None
 
 

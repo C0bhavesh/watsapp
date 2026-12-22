@@ -99,6 +99,20 @@ async def test_hard_due_kept_on_recheck_and_cleared_by_other_status(
     assert _mine(await store.find_due_pincode_warnings(due, limit=100000), {gid}) == []
 
 
+async def test_soft_unlisted_never_gets_a_due_time_and_clears_a_hard_one(
+    pool: LazyPool, tracked: _Tracker
+) -> None:
+    store = PostgresIngestStore(pool)
+    gid = await _seed(store, tracked)
+    due = NOW + timedelta(hours=2)
+    await store.record_pincode_check(gid, "unlisted", NOW, due)
+    assert _mine(await store.find_due_pincode_warnings(due, limit=100000), {gid}) == []
+    await store.record_pincode_check(gid, "invalid", NOW, due)
+    assert _mine(await store.find_due_pincode_warnings(due, limit=100000), {gid}) != []
+    await store.record_pincode_check(gid, "unlisted", NOW, due)
+    assert _mine(await store.find_due_pincode_warnings(due, limit=100000), {gid}) == []
+
+
 async def test_due_order_review_and_finish(pool: LazyPool, tracked: _Tracker) -> None:
     store = PostgresIngestStore(pool)
     first = await _seed(store, tracked)

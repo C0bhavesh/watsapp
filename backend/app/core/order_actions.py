@@ -15,7 +15,10 @@ The address taps follow the same rules: the 'Address is Correct' tap re-fetches,
 checks the live shipping address against the pincode directory and only then adds the
 ``address-confirmed`` tag (idempotent on a re-tap); a HARD pincode flag sends a prompt with a
 review button instead, and the review tap adds ``pincode-review``. A COD Confirm tap also pulls the
-address prompt forward (best effort, never breaking the confirm).
+address prompt forward (best effort, never breaking the confirm). For a COD order, a Confirm
+Address tap that lands before the Confirm Order tap ALSO implicitly confirms the order (C1): it
+runs the same confirmed-tag mutation + status transition as the Confirm Order tap (best effort),
+so the order leaves ``template_sent`` and its 1-hour reminder is never sent.
 """
 
 import json
@@ -42,9 +45,9 @@ from app.core.memory import open_conversation
 from app.core.order_resolver import resolve_by_gid
 from app.core.phone import normalize_phone
 from app.core.pincode_check import (
+    PINCODE_HARD_TAGS,
     PINCODE_REVIEW_ACTION,
     PINCODE_REVIEW_TAG,
-    PINCODE_TAGS,
     PincodeResult,
     is_hard,
 )
@@ -271,7 +274,7 @@ async def dispatch_button(c: Container, event: Event) -> None:
         elif action == "pincode_review":
             await _handle_pincode_review(c, cfg, event, auth, lang, gid)
         elif action == "address_ok":
-            await _handle_address_ok(c, cfg, event, auth, lang, gid)
+            await _handle_address_ok(c, cfg, event, auth, controls, lang, gid)
         elif action == "address_update":
             await _handle_address_update(c, cfg, event, auth, controls, lang)
         else:  # cancel_abort
@@ -305,6 +308,70 @@ async def dispatch_button(c: Container, event: Event) -> None:
         await safe_send_text(c, cfg, event.wa_id, copy_for("error_fallback", lang))
 
 
+# The statuses that still "await an answer": a confirm may advance ONLY from these to 'confirmed',
+# so it never clobbers an already-answered status (cancel_requested / cancel_reconciling / cancelled
+# / already confirmed). Mirrors outbox_drain._AWAITING_ANSWER_STATUSES.
+_AWAITING_STATUSES: tuple[str, ...] = ("pending", "template_sent")
+
+
+async def _confirm_order(
+    c: Container,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    event: Event,
+    gid: str,
+) -> bool:
+    """Mark the order confirmed: add the confirmed tag, record the ``confirm`` action, and advance
+    the mapping status to ``confirmed`` (only from an awaiting status). Returns True when it newly
+    added the tag (so the caller pulls the address prompt forward), False otherwise.
+
+    Safety rules:
+    - If the live order carries the ``cancel_requested`` tag, do NOTHING (no tag, no status write):
+      never confirm an order the customer has asked to cancel.
+    - If the confirmed tag is already present, self-heal the mapping status -- advance it to
+      'confirmed' ONLY while still awaiting an answer (a prior attempt may have added the tag but
+      failed the status write), then return False. advance_mapping_status_from never clobbers a
+      later cancel/cancelled status.
+    - The status write is always the conditional advance, so a confirm can never overwrite an
+      already-answered status.
+
+    The ONLY Shopify mutation here is the ``tagsAdd`` of the confirmed tag -- always driven by a
+    deterministic button tap, never the LLM (Critical Rule 2). Shared by the Confirm Order tap
+    (``_handle_confirm``) and the implicit confirm on a Confirm Address tap (``_handle_address_ok``,
+    C1)."""
+    if _has_any_tag(auth.order.tags, controls.tags.cancel_requested):
+        return False
+    if _has_any_tag(auth.order.tags, controls.tags.confirmed):
+        await c.ingest.advance_mapping_status_from(gid, "confirmed", _AWAITING_STATUSES)
+        return False
+    await c.shopify.add_tags(auth, controls.tags.confirmed)
+    await c.ingest.record_order_action(gid, "confirm", event.wa_id, event.message_id, "ok", None)
+    await c.ingest.advance_mapping_status_from(gid, "confirmed", _AWAITING_STATUSES)
+    return True
+
+
+async def _implicit_confirm(
+    c: Container,
+    auth: AuthorizedOrder,
+    controls: AdminControls,
+    event: Event,
+    gid: str,
+) -> None:
+    """C1 best-effort implicit order confirm on a COD Address-OK tap. A ShopifyError is AUDITED as a
+    failed ``confirm`` (symmetry with the dispatcher's _MUTATION_AUDIT_ACTION) but the address
+    confirmation still stands -- it must never surface as an Address-OK failure. Any other error is
+    logged by type only. Never raises."""
+    try:
+        await _confirm_order(c, auth, controls, event, gid)
+    except ShopifyError as exc:
+        logger.warning("implicit order confirm on address-ok failed (shopify error)")
+        await c.ingest.record_order_action(
+            gid, "confirm", event.wa_id, event.message_id, "error", _shopify_error_detail(exc)
+        )
+    except Exception as exc:
+        logger.warning("implicit order confirm on address-ok failed type=%s", type(exc).__name__)
+
+
 async def _handle_confirm(
     c: Container,
     cfg: WhatsAppConfig,
@@ -318,20 +385,22 @@ async def _handle_confirm(
     if order.is_cancelled():
         await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
-    confirmed_text = copy_for("order_confirmed", lang).format(order_name=order.name)
-    if _has_any_tag(order.tags, controls.tags.confirmed):
-        # Idempotent re-tap: the confirmed tag is already on the live order -> no second mutation.
-        # "your order has been confirmed" is still accurate on a re-tap, so both branches converge
-        # on the same reply.
-        await safe_send_text(c, cfg, event.wa_id, confirmed_text)
+    if _has_any_tag(order.tags, controls.tags.cancel_requested):
+        # A cancel was already requested on this order: never confirm it. Reply with the accurate
+        # cancel-requested message (mirrors the cancel-confirm idempotency reply), not "confirmed".
+        await safe_send_text(
+            c, cfg, event.wa_id, copy_for("cancel_requested", lang).format(order_name=order.name)
+        )
         return
-    await c.shopify.add_tags(auth, controls.tags.confirmed)
-    await c.ingest.record_order_action(gid, "confirm", event.wa_id, event.message_id, "ok", None)
-    await c.ingest.set_mapping_status(gid, "confirmed")
-    try:
-        await c.ingest.set_address_due(gid, datetime.now(UTC))
-    except Exception as exc:  # the confirmation already succeeded; scheduling is best effort
-        logger.warning("address prompt pull-forward failed type=%s", type(exc).__name__)
+    confirmed_text = copy_for("order_confirmed", lang).format(order_name=order.name)
+    # Idempotent re-tap (confirmed tag already present) adds no tag and pulls nothing forward (it
+    # may still self-heal the mapping status inside _confirm_order); "your order has been
+    # confirmed" is still accurate, so both branches converge on the reply.
+    if await _confirm_order(c, auth, controls, event, gid):
+        try:
+            await c.ingest.set_address_due(gid, datetime.now(UTC))
+        except Exception as exc:  # the confirmation already succeeded; scheduling is best effort
+            logger.warning("address prompt pull-forward failed type=%s", type(exc).__name__)
     await safe_send_text(c, cfg, event.wa_id, confirmed_text)
 
 
@@ -340,6 +409,7 @@ async def _handle_address_ok(
     cfg: WhatsAppConfig,
     event: Event,
     auth: AuthorizedOrder,
+    controls: AdminControls,
     lang: str,
     gid: str,
 ) -> None:
@@ -361,13 +431,25 @@ async def _handle_address_ok(
         return
     confirmed_text = copy_for("address_confirmed", lang).format(order_name=order.name)
     if _has_any_tag(order.tags, [ADDRESS_CONFIRMED_TAG]):
-        # Idempotent re-tap: the live order already carries the tag -> no second mutation.
+        # Idempotent re-tap: the address tag is already on the live order, so no second ADDRESS
+        # mutation. Still attempt the COD-only implicit order confirm (C1) FIRST: a prior Address-OK
+        # tap may have added the address tag but failed the order confirm, so this re-tap is the
+        # retry/self-heal path. _confirm_order is idempotent (self-heals the status when the
+        # confirmed tag is already present; adds it when a prior attempt did not).
+        if order.is_cod_by_gateway():
+            await _implicit_confirm(c, auth, controls, event, gid)
         await safe_send_text(c, cfg, event.wa_id, confirmed_text)
         return
     await c.shopify.add_tags(auth, [ADDRESS_CONFIRMED_TAG])
     await c.ingest.record_order_action(
         gid, ADDRESS_CONFIRM_ACTION, event.wa_id, event.message_id, "ok", None
     )
+    if order.is_cod_by_gateway():
+        # C1: a Confirm Address tap that lands BEFORE the Confirm Order tap implicitly confirms the
+        # order too (COD only). This moves the mapping off 'template_sent' exactly as a Confirm
+        # Order tap does, so the 1-hour reminder is never queued/sent for it. The confirmed tag is
+        # the same deterministic button-tap tagsAdd the Confirm Order tap uses -- never the LLM.
+        await _implicit_confirm(c, auth, controls, event, gid)
     await safe_send_text(c, cfg, event.wa_id, confirmed_text)
 
 
@@ -418,7 +500,7 @@ async def _handle_pincode_review(
         await safe_send_text(c, cfg, event.wa_id, copy_for("already_cancelled", lang))
         return
     done_text = copy_for("pincode_review_done", lang).format(order_name=order.name)
-    if _is_dispatched(order) or not _has_any_tag(order.tags, list(PINCODE_TAGS)):
+    if _is_dispatched(order) or not _has_any_tag(order.tags, list(PINCODE_HARD_TAGS)):
         await safe_send_text(c, cfg, event.wa_id, done_text)
         return
     if _has_any_tag(order.tags, [PINCODE_REVIEW_TAG]):

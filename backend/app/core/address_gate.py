@@ -1,5 +1,6 @@
 """The pincode check at the two address decision points (a chat change and the "Address is
-Correct" tap). HARD flags only: a soft city mismatch never blocks the customer.
+Correct" tap). HARD flags only: a soft flag (city mismatch, unlisted pincode) never blocks the
+customer.
 
 Fails OPEN: a store error (for example the migration not applied yet) is logged by exception type
 only and treated as no flag; the background sweep flags the order later if it really is wrong."""

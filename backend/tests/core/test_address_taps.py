@@ -97,24 +97,45 @@ def test_parse_address_ok_rejects_non_gid() -> None:
 # --- the tap ---
 
 
-@pytest.mark.parametrize("gateway", [("Cash on Delivery",), ("razorpay",)])
-async def test_tap_adds_tag_once_and_confirms(
-    master_key: str, sends: Sends, gateway: tuple[str, ...]
+async def test_cod_tap_confirms_address_and_implicitly_confirms_the_order(
+    master_key: str, sends: Sends
 ) -> None:
-    shopify = FakeShopify(order=_with_address(_order(payment_gateway_names=gateway)))
+    # C1: a COD "Address is Correct" tap that lands before the Confirm Order tap marks BOTH the
+    # address AND the order confirmed -- the confirmed tag (same deterministic tagsAdd the Confirm
+    # Order tap uses) is added, the confirm action recorded, and the mapping leaves template_sent.
+    shopify = FakeShopify(order=_with_address(_order(payment_gateway_names=("Cash on Delivery",))))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
+    assert sends.last_text == _confirmed_text()
+    addr = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_CONFIRM_ACTION]
+    confirm = [r for r in c.ingest.order_actions if r["action"] == "confirm"]
+    assert len(addr) == 1 and addr[0]["result"] == "ok"
+    assert len(confirm) == 1 and confirm[0]["result"] == "ok"
+    assert c.ingest._mapping_status[GID] == "confirmed"
+
+
+async def test_prepaid_tap_confirms_address_only_not_the_order(
+    master_key: str, sends: Sends
+) -> None:
+    # C1 is COD-only: a prepaid order's address tap adds ONLY the address tag, never the confirmed
+    # tag (a prepaid order is marked confirmed at template-send time, B1, and the confirmed tag is
+    # the COD-confirmation tag).
+    shopify = FakeShopify(order=_with_address(_order(payment_gateway_names=("razorpay",))))
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(OK_PAYLOAD))
     assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
     assert sends.last_text == _confirmed_text()
-    rows = [r for r in c.ingest.order_actions if r["action"] == ADDRESS_CONFIRM_ACTION]
-    assert len(rows) == 1 and rows[0]["result"] == "ok"
+    assert [r["action"] for r in c.ingest.order_actions] == [ADDRESS_CONFIRM_ACTION]
 
 
 async def test_interactive_tap_also_handled(master_key: str, sends: Sends) -> None:
     shopify = FakeShopify(order=_with_address(_order()))
     c = await _container(master_key, shopify)
     await dispatch_button(c, _interactive(OK_PAYLOAD))
-    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    # COD order (default gateway): address tag + implicit confirm tag (C1).
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
 
 
 async def test_second_tap_makes_no_second_mutation(master_key: str, sends: Sends) -> None:
@@ -122,17 +143,93 @@ async def test_second_tap_makes_no_second_mutation(master_key: str, sends: Sends
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(OK_PAYLOAD, mid="m1"))
     await dispatch_button(c, _button(OK_PAYLOAD, mid="m2"))
-    assert len(shopify.add_tags_calls) == 1
+    # First tap: address tag + implicit confirm tag (COD, C1). Second tap: the live order already
+    # carries the address tag, so the early idempotent return makes NO further mutation.
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
     assert [t[1] for t in sends.texts] == [_confirmed_text(), _confirmed_text()]
     assert len([r for r in c.ingest.order_actions if r["action"] == ADDRESS_CONFIRM_ACTION]) == 1
 
 
 async def test_tap_without_shipping_address_still_confirms(master_key: str, sends: Sends) -> None:
-    # The gate is only consulted when the live order carries an address.
+    # The gate is only consulted when the live order carries an address; a COD order still gets the
+    # implicit order confirm (C1).
     shopify = FakeShopify(order=_order())
     c = await _container(master_key, shopify)
     await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG]), (GID, ["confirmed"])]
+
+
+async def test_address_ok_after_cancel_confirm_does_not_confirm_order(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 1: Address-OK on an order whose cancel was already requested confirms the ADDRESS but must
+    # NEVER (implicitly) confirm the order -- no confirmed tag, status stays cancel_requested.
+    shopify = FakeShopify(
+        order=_with_address(
+            _order(payment_gateway_names=("Cash on Delivery",), tags=("bot-cancel-requested",))
+        )
+    )
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    c.ingest._mapping_status[GID] = "cancel_requested"  # type: ignore[attr-defined]
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]  # address only, never confirm
+    assert sends.last_text == _confirmed_text()
+    assert [r["action"] for r in c.ingest.order_actions] == [ADDRESS_CONFIRM_ACTION]
+    assert c.ingest._mapping_status[GID] == "cancel_requested"
+
+
+async def test_address_ok_when_order_already_confirmed_adds_no_confirm_tag(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 2: the live order already carries the confirmed tag; Address-OK adds the address tag and
+    # the implicit confirm is an idempotent no-op (no second confirmed tag), status stays confirmed.
+    shopify = FakeShopify(order=_with_address(_order(tags=("confirmed",))))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    c.ingest._mapping_status[GID] = "confirmed"  # type: ignore[attr-defined]
+    await dispatch_button(c, _button(OK_PAYLOAD))
     assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]
+    assert c.ingest._mapping_status[GID] == "confirmed"
+
+
+async def test_implicit_confirm_shopify_error_is_audited_and_address_stands(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fix 3: when the implicit order confirm's tagsAdd raises a ShopifyError, the failed confirm is
+    # AUDITED (confirm/error) but the address confirmation still stands (reply + address tag + ok).
+    shopify = FakeShopify(order=_with_address(_order()))
+    c = await _container(master_key, shopify)
+    _seed_mapping(c)
+    original_add_tags = shopify.add_tags
+
+    async def failing_add_tags(auth: object, tags: object) -> None:
+        if list(tags) == ["confirmed"]:  # type: ignore[call-overload]
+            raise ShopifyGraphQLError(["boom"], ["X"])
+        await original_add_tags(auth, tags)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(shopify, "add_tags", failing_add_tags)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert shopify.add_tags_calls == [(GID, [ADDRESS_CONFIRMED_TAG])]  # address tag recorded
+    assert sends.last_text == _confirmed_text()  # address confirmation still stands
+    confirm = [r for r in c.ingest.order_actions if r["action"] == "confirm"]
+    assert len(confirm) == 1 and confirm[0]["result"] == "error"
+    # The order was not confirmed (tag failed), so the status was never advanced.
+    assert c.ingest._mapping_status.get(GID) != "confirmed"
+
+
+async def test_hard_pincode_address_ok_does_not_confirm_order(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 6: a HARD pincode flag sends the review button and returns BEFORE any tag -- the order is
+    # neither address-confirmed nor (implicitly) order-confirmed.
+    hard = FakeShopify(order=replace(_order(), shipping_address=replace(ADDRESS, zip="000000")))
+    c = await _container(master_key, hard)
+    _seed_mapping(c)
+    await dispatch_button(c, _button(OK_PAYLOAD))
+    assert hard.add_tags_calls == []  # no address tag, no confirmed tag
+    assert len(sends.buttons) == 1  # the review-button prompt
+    assert c.ingest._mapping_status.get(GID) != "confirmed"  # order never confirmed
 
 
 async def test_cancelled_order_refuses_without_mutation(master_key: str, sends: Sends) -> None:

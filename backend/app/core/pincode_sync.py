@@ -4,7 +4,9 @@ Shared by the check sweep, the chat address commit and the pincode gate so all t
 The tag writes take an AuthorizedOrder (ADR-004): the sweep obtains one through resolve_by_gid.
 
 An empty directory gives status ``unknown`` (no evidence): tags are left exactly as they are and
-nothing is recorded, so the order is checked again once the directory is loaded.
+nothing is recorded, so the order is checked again once the directory is loaded. A well-formed
+pincode missing from a loaded directory is checked against the states using its 3-digit prefix
+(soft ``unlisted`` when the customer's state is among them, else hard ``invalid``).
 """
 
 from collections.abc import Sequence
@@ -38,8 +40,15 @@ async def check_address(ingest: "IngestStore", address: ShippingAddress) -> Pinc
     # Probed only when there are no rows, so a known pincode costs no extra query.
     if not rows and not await ingest.pincode_directory_loaded():
         return PincodeResult(UNKNOWN, None, None)
+    if not rows:
+        prefix_states = (
+            await ingest.pincode_prefix_state_codes(pincode[:3])
+            if is_valid_pincode(pincode)
+            else frozenset()
+        )
+        return check_pincode(address, rows, [], prefix_states=prefix_states)
     districts = sorted({name_key(r.district) for r in rows})
-    aliases = await ingest.pincode_alias_names(pincode, districts) if rows else []
+    aliases = await ingest.pincode_alias_names(pincode, districts)
     return check_pincode(address, rows, aliases)
 
 

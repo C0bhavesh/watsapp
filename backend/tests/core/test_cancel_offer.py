@@ -264,14 +264,236 @@ async def test_more_than_three_eligible_orders_offer_the_newest_three(
     _assert_no_mutation(c)
 
 
-async def test_prepaid_newest_order_gets_prepaid_refusal(master_key: str, sends: Sends) -> None:
+async def test_prepaid_typed_cancel_is_handed_to_a_human(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B2: a typed cancel on a PREPAID order never cancels anything via the bot -- it is handed to a
+    # human (hand_over_to_team) and the customer gets the fixed handoff ack, NOT the old refusal.
+    from app.admin.controls import AdminControls
+    from app.core import case_handover
+    from app.core.cancel_offer import _prepaid_cancel_alert
+
+    handoffs: list[tuple[object, ...]] = []
+
+    async def fake_handover(c, cfg, controls, wa_id, language, *, owner_alert_text=None):  # type: ignore[no-untyped-def]
+        handoffs.append((wa_id, language, owner_alert_text))
+        return True
+
+    monkeypatch.setattr(case_handover, "hand_over_to_team", fake_handover)
+    controls = AdminControls()
     c = _container(master_key, [_order("gid://shopify/Order/1", "tavas1", gateways=("razorpay",))])
 
-    assert await offer_cancel(c, object(), OWNER, LANG) is True  # type: ignore[arg-type]
+    handled = await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
 
+    assert handled is True
+    # Fix 5: the owner alert names the order by its internal Shopify name and says it is a prepaid
+    # cancel to action manually -- and carries no customer address/email/phone.
+    assert handoffs == [(OWNER, LANG, _prepaid_cancel_alert("tavas1"))]
+    alert = handoffs[0][2]
+    assert isinstance(alert, str)
+    assert "tavas1" in alert and "prepaid" in alert.lower() and "manual" in alert.lower()
+    assert "@" not in alert and OWNER not in alert and OWNER_E164 not in alert
+    assert sends.buttons == []
+    assert sends.texts == [(OWNER, copy_for("cancel_prepaid_handoff", LANG))]
+    _assert_no_mutation(c)
+
+
+async def test_one_cod_one_prepaid_typed_cancel_offers_cod_buttons(
+    master_key: str, sends: Sends
+) -> None:
+    # Fix 6: a customer owning one eligible COD order and one prepaid order gets the normal COD
+    # two-phase buttons (the eligible COD wins) -- no prepaid handoff, no refusal, no mutation.
+    from app.admin.controls import AdminControls
+
+    cod = "gid://shopify/Order/1"
+    prepaid = "gid://shopify/Order/2"
+    c = _container(
+        master_key,
+        [
+            _order(cod, "tavas1", created_at="2026-12-01T00:00:00Z"),
+            _order(prepaid, "tavas2", gateways=("razorpay",), created_at="2026-12-03T00:00:00Z"),
+        ],
+    )
+
+    handled = await offer_cancel(c, object(), OWNER, LANG, controls=AdminControls())  # type: ignore[arg-type]
+
+    assert handled is True
+    assert [b[0] for b in sends.buttons[0][2]] == [
+        f"order:cancel:confirm:{cod}",
+        f"order:cancel:abort:{cod}",
+    ]
+    assert sends.texts == []
+    _assert_no_mutation(c)
+
+
+def test_cancel_prepaid_handoff_copy_in_all_languages() -> None:
+    # Fix 6: the handoff ack exists and is non-empty in every supported language; the English
+    # wording is the owner-approved string (do not change it).
+    for lang in ("en", "hi", "hinglish", "gu"):
+        assert copy_for("cancel_prepaid_handoff", lang).strip()
+    assert copy_for("cancel_prepaid_handoff", "en") == "Our team will cancel your order for you."
+
+
+def test_cancel_dispatched_handoff_copy_in_all_languages() -> None:
+    # New owner decision 2026-12-22: the dispatched-prepaid insist hand-off ack exists, is
+    # non-empty in every supported language, and promises a reply within 48 hours.
+    for lang in ("en", "hi", "hinglish", "gu"):
+        text = copy_for("cancel_dispatched_handoff", lang).format(order_name="tavas1")
+        assert text.strip()
+        assert "48" in text
+
+
+async def test_dispatched_prepaid_first_cancel_refuses_without_handoff(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # New owner decision 2026-12-22: a typed cancel on an already-DISPATCHED prepaid order does NOT
+    # hand off on the first request -- it only refuses (naming the order), and records that refusal
+    # so a later insist can be detected. No mutation.
+    from app.admin.controls import AdminControls
+    from app.core import case_handover
+    from app.core.cancel_offer import _PREPAID_DISPATCHED_REFUSAL_ACTION
+
+    handoffs: list[object] = []
+
+    async def fake_handover(*args, **kwargs):  # type: ignore[no-untyped-def]
+        handoffs.append(args)
+        return True
+
+    monkeypatch.setattr(case_handover, "hand_over_to_team", fake_handover)
+    gid = "gid://shopify/Order/1"
+    c = _container(
+        master_key,
+        [_order(gid, "tavas1", gateways=("razorpay",), fulfillment_status="FULFILLED")],
+    )
+
+    handled = await offer_cancel(c, object(), OWNER, LANG, controls=AdminControls())  # type: ignore[arg-type]
+
+    assert handled is True
+    assert handoffs == []  # no hand-over on the first request
     assert sends.buttons == []
     assert sends.texts == [
-        (OWNER, copy_for("cancel_not_available_prepaid_named", LANG).format(order_name="tavas1"))
+        (OWNER, copy_for("cancel_too_late_named", LANG).format(order_name="tavas1"))
+    ]
+    _assert_no_mutation(c)
+    recorded = await c.ingest.find_order_actions_by_order_gid(
+        gid, _PREPAID_DISPATCHED_REFUSAL_ACTION
+    )
+    assert len(recorded) == 1
+
+
+async def test_dispatched_prepaid_insist_hands_to_human_with_48h_reply(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # New owner decision 2026-12-22: when the customer INSISTS (a second typed cancel for the same
+    # dispatched prepaid order), the case is handed to a human and the customer is told they will
+    # get a reply within 48 hours. The owner alert names the order and says it is dispatched and
+    # the customer insists -- with no customer PII. Still no bot mutation.
+    from app.admin.controls import AdminControls
+    from app.core import case_handover
+    from app.core.cancel_offer import _prepaid_dispatched_alert
+
+    handoffs: list[tuple[object, ...]] = []
+
+    async def fake_handover(c, cfg, controls, wa_id, language, *, owner_alert_text=None):  # type: ignore[no-untyped-def]
+        handoffs.append((wa_id, language, owner_alert_text))
+        return True
+
+    monkeypatch.setattr(case_handover, "hand_over_to_team", fake_handover)
+    gid = "gid://shopify/Order/1"
+    c = _container(
+        master_key,
+        [_order(gid, "tavas1", gateways=("razorpay",), fulfillment_status="FULFILLED")],
+    )
+    controls = AdminControls()
+
+    # First request only refuses; second is the insist that hands off.
+    await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
+    await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
+
+    assert len(handoffs) == 1
+    wa_id, language, owner_alert = handoffs[0]
+    assert wa_id == OWNER and language == LANG
+    assert owner_alert == _prepaid_dispatched_alert("tavas1")
+    assert isinstance(owner_alert, str)
+    assert "tavas1" in owner_alert and "dispatched" in owner_alert.lower()
+    assert "insist" in owner_alert.lower()
+    assert "@" not in owner_alert and OWNER not in owner_alert and OWNER_E164 not in owner_alert
+    # The customer's last message is the 48-hour hand-off ack (naming the order).
+    assert sends.texts[-1] == (
+        OWNER,
+        copy_for("cancel_dispatched_handoff", LANG).format(order_name="tavas1"),
+    )
+    _assert_no_mutation(c)
+
+
+async def test_dispatched_prepaid_repeated_insist_does_not_pile_up_state(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The insist signal is the single recorded refusal: repeated insists keep handing off (so the
+    # real hand_over_to_team can suppress re-paging on its already-open case) WITHOUT recording a
+    # second refusal row -- no new fragile state that grows per message.
+    from app.admin.controls import AdminControls
+    from app.core import case_handover
+    from app.core.cancel_offer import _PREPAID_DISPATCHED_REFUSAL_ACTION
+
+    handoffs: list[object] = []
+
+    async def fake_handover(*args, **kwargs):  # type: ignore[no-untyped-def]
+        handoffs.append(args)
+        return True
+
+    monkeypatch.setattr(case_handover, "hand_over_to_team", fake_handover)
+    gid = "gid://shopify/Order/1"
+    c = _container(
+        master_key,
+        [_order(gid, "tavas1", gateways=("razorpay",), fulfillment_status="FULFILLED")],
+    )
+    controls = AdminControls()
+
+    # First refuses; the next two are insists that each hand off.
+    await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
+    await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
+    await offer_cancel(c, object(), OWNER, LANG, controls=controls)  # type: ignore[arg-type]
+
+    assert len(handoffs) == 2  # both insists route to a hand-over
+    recorded = await c.ingest.find_order_actions_by_order_gid(
+        gid, _PREPAID_DISPATCHED_REFUSAL_ACTION
+    )
+    assert len(recorded) == 1  # still exactly one refusal row -- no per-message growth
+    _assert_no_mutation(c)
+
+
+async def test_dispatched_prepaid_insist_lookup_error_falls_back_to_refusal(
+    master_key: str, sends: Sends, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # If the insist lookup fails (store error), fail to the plain refusal -- never a spurious
+    # hand-over on a read error.
+    from app.admin.controls import AdminControls
+    from app.core import case_handover
+
+    handoffs: list[object] = []
+
+    async def fake_handover(*args, **kwargs):  # type: ignore[no-untyped-def]
+        handoffs.append(args)
+        return True
+
+    async def boom(order_gid, action, limit=100):  # type: ignore[no-untyped-def]
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(case_handover, "hand_over_to_team", fake_handover)
+    gid = "gid://shopify/Order/1"
+    c = _container(
+        master_key,
+        [_order(gid, "tavas1", gateways=("razorpay",), fulfillment_status="FULFILLED")],
+    )
+    monkeypatch.setattr(c.ingest, "find_order_actions_by_order_gid", boom)
+
+    handled = await offer_cancel(c, object(), OWNER, LANG, controls=AdminControls())  # type: ignore[arg-type]
+
+    assert handled is True
+    assert handoffs == []
+    assert sends.texts == [
+        (OWNER, copy_for("cancel_too_late_named", LANG).format(order_name="tavas1"))
     ]
     _assert_no_mutation(c)
 

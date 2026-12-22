@@ -325,7 +325,9 @@ async def test_address_is_correct_tap_adds_the_tag_once(
     await order_actions.dispatch_button(h.c, _button(payload, wa_id=WA_ID, mid="m1"))
     await order_actions.dispatch_button(h.c, _button(payload, wa_id=WA_ID, mid="m2"))
 
-    assert shopify.tag_calls == [[ADDRESS_CONFIRMED_TAG]]
+    # C1: a COD address-ok tap also implicitly confirms the order (confirmed tag) on the first tap;
+    # the second tap is the idempotent no-op (address tag already present).
+    assert shopify.tag_calls == [[ADDRESS_CONFIRMED_TAG], ["confirmed"]]
     expected = copy_for("address_confirmed", "en").format(order_name=NAME)
     assert [text for _, text in sends.texts] == [expected, expected]
 

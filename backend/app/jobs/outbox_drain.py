@@ -360,7 +360,16 @@ async def _mark_sent(c: Container, row: OutboundClaim, gid: str, wamid: str | No
     # it happened to not error, so this is gated on the dedupe_key's own prefix family, not on
     # `gid`'s mere presence.
     if row.dedupe_key.startswith(_ORDER_CONFIRMATION_DEDUPE_PREFIXES):
-        await c.ingest.set_mapping_status(gid, "template_sent")
+        # B1: a prepaid order's template (prepaid_order) has no Confirm/Cancel component on the
+        # WABA, so no tap will ever come -- mark it 'confirmed' straight away (owner decision). A
+        # COD order stays 'template_sent' until a Confirm/Cancel tap. A missing is_cod (None)
+        # defaults to the conservative 'template_sent', matching the prior unconditional behaviour.
+        # The write is CONDITIONAL (advance_mapping_status_from, allowed only from pending/
+        # template_sent) so a Confirm/Cancel tap that lands between the reminder's status check and
+        # here can never be clobbered back to template_sent/confirmed by this post-send write.
+        is_cod = await c.ingest.get_mapping_is_cod(gid)
+        new_status = "confirmed" if is_cod is False else "template_sent"
+        await c.ingest.advance_mapping_status_from(gid, new_status, _AWAITING_ANSWER_STATUSES)
         if row.dedupe_key.startswith("order_created:"):
             try:
                 await c.ingest.set_address_due(gid, datetime.now(UTC) + ADDRESS_PROMPT_DELAY)
@@ -446,6 +455,30 @@ async def send_one_outbound(
     if decision == "suppress":
         await c.ingest.mark_outbound_suppressed(row.id)
         return OUTCOME_SUPPRESSED
+
+    if row.dedupe_key.startswith("order_reminder:"):
+        # C2: a reminder must not go out if the order was ANSWERED (confirmed / cancel_requested /
+        # cancelled etc.) after this row was queued/claimed -- e.g. a Confirm/Cancel tap, or the
+        # implicit confirm via the address-ok tap (C1), landing in the queued->drain race window.
+        # Suppress ONLY on a status that is PRESENT and past 'template_sent' (the owner's explicit
+        # answered-states list): a missing mapping (None) or a still-awaiting status (pending /
+        # template_sent) is NOT a reason to drop a legitimately-queued reminder.
+        try:
+            status = await c.ingest.get_mapping_status(gid)
+        except Exception as exc:
+            logger.warning(
+                "outbox drain: reminder status check failed for row %s: %s (retry queued)",
+                row.id,
+                type(exc).__name__,
+            )
+            await c.ingest.bump_outbound_attempt(row.id, "stale_check_error")
+            return OUTCOME_RETRY
+        if status is not None and status not in _AWAITING_ANSWER_STATUSES:
+            logger.info(
+                "outbox drain: reminder row %s suppressed (order already answered)", row.id
+            )
+            await c.ingest.mark_outbound_suppressed(row.id, STALE_SUPPRESS_CODE)
+            return OUTCOME_SUPPRESSED
 
     template = _template_name(row.payload_json)
     kind = kind_of(row.dedupe_key)

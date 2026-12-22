@@ -4,10 +4,13 @@ If a customer received the ``cod_confirmation`` template and did not tap Confirm
 within 1 hour, resend the EXACT same template ONCE as a reminder — and never again for that order.
 
 Design (reuses the existing outbox pipeline, adds no parallel machinery):
-- Eligibility = a mapping still at status ``template_sent`` whose template was SENT between 1 and
-  24 hours ago. The window is anchored on ``order_mappings.updated_at`` (the moment the drain
-  stamped ``template_sent`` via ``set_mapping_status``), NOT ``created_at`` (webhook-ingest time) —
-  otherwise a backlog flushed hours after ingest would be reminded the instant its template sends.
+- Eligibility = a COD mapping (``is_cod = true``) still at status ``template_sent`` whose template
+  was SENT between 1 and 24 hours ago. Prepaid orders are excluded in the store query
+  (``find_stale_template_sent``): their template carries no Confirm/Cancel button, so no tap can
+  ever arrive and a reminder would be pointless. The window is anchored on
+  ``order_mappings.updated_at`` (the moment the drain stamped ``template_sent`` via
+  ``set_mapping_status``), NOT ``created_at`` (webhook-ingest time) — otherwise a backlog flushed
+  hours after ingest would be reminded the instant its template sends.
   The 24-hour ceiling stops a historically-unanswered order (mappings are kept indefinitely, client
   Q15) from being mass-reminded on the first run after this feature deploys. A Confirm/Cancel tap
   moves the status off ``template_sent`` (``core.order_actions``), so a tapped order is excluded

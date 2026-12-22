@@ -24,6 +24,7 @@ BAD_ADDRESS = ShippingAddress(
     "Suman", "Shah", "12 Ring Road", None, "Surat", "Gujarat", "GJ", "999999", "IN", PHONE
 )
 GOOD_ADDRESS = replace(BAD_ADDRESS, zip="395007")
+UNLISTED_ADDRESS = replace(BAD_ADDRESS, zip="395099")  # absent, but a Gujarat prefix
 EMPTY: dict[str, int] = {"due": 0, "queued": 0, "skipped": 0, "retry": 0, "unknown": 0}
 
 
@@ -198,6 +199,11 @@ async def test_a_review_tap_means_never_due() -> None:
         (_order(shipping_address=GOOD_ADDRESS), "fixed"),
         (_order(tags=()), "tag_removed"),
         (_order(tags=("pincode-review",)), "tag_removed"),
+        # A soft tag is no hard flag to warn about, even while the live check is hard.
+        (_order(tags=("pincode-unlisted",)), "tag_removed"),
+        # Stored invalid before the unlisted status existed: the live re-check is soft now.
+        (_order(shipping_address=UNLISTED_ADDRESS), "fixed"),
+        (_order(shipping_address=UNLISTED_ADDRESS, tags=("pincode-unlisted",)), "fixed"),
     ],
 )
 async def test_each_skip_reason_is_recorded_and_never_retried(

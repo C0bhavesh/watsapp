@@ -1,6 +1,6 @@
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -17,7 +17,7 @@ from app.core.intake_models import (
 )
 from app.core.notify_guard import FulfillmentNotifyState
 from app.core.phone import normalize_phone, validate_e164
-from app.core.pincode_check import PincodeRow
+from app.core.pincode_check import PincodeRow, is_pincode_prefix
 from app.shopify.models import (
     LADDER_TERMINAL_STATES,
     STATUS_RANK,
@@ -1250,11 +1250,14 @@ class PostgresIngestStore:
         # indefinitely, client Q15) from being mass-reminded on first run. make_interval(mins => $n)
         # parameterizes both bounds (int, injection-safe). ORDER BY updated_at LIMIT bounds a tick's
         # work on the shared pool, matching the sibling capped reads.
+        # is_cod = true: prepaid orders get a button-less template, so no Confirm/Cancel tap can
+        # ever arrive and a reminder would be pointless -- they are excluded from the sweep.
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT order_gid, order_name, phone_e164, status, is_cod, created_at"
                 " FROM order_mappings"
                 " WHERE status = 'template_sent'"
+                " AND is_cod = true"
                 " AND updated_at <= now() - make_interval(mins => $1)"
                 " AND updated_at > now() - make_interval(mins => $2)"
                 " ORDER BY updated_at LIMIT 25",
@@ -1953,6 +1956,22 @@ class PostgresIngestStore:
                 status,
             )
 
+    async def advance_mapping_status_from(
+        self, order_gid: str, new_status: str, allowed_from: Collection[str]
+    ) -> bool:
+        # Conditional transition: write only when the current status is still one of allowed_from,
+        # so a confirm can never clobber an already-answered status (confirmed / cancel_requested /
+        # cancel_reconciling / cancelled). One atomic statement; the command tag reports row count.
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "UPDATE order_mappings SET status = $2, updated_at = now()"
+                " WHERE order_gid = $1 AND status = ANY($3)",
+                order_gid,
+                new_status,
+                list(allowed_from),
+            )
+        return _rows_affected(result) == 1
+
     async def set_address_due(self, order_gid: str, due_at: datetime) -> None:
         # Earlier-wins (a COD Confirm tap pulls it forward, never back); inert once the prompt was
         # sent or skipped. Deliberately leaves updated_at alone: the reminder sweep ages off it.
@@ -2179,6 +2198,17 @@ class PostgresIngestStore:
             for r in rows
         ]
 
+    async def pincode_prefix_state_codes(self, prefix: str) -> frozenset[str]:
+        # Validated before querying, so LIKE wildcards (% and _) can never reach the pattern.
+        if not is_pincode_prefix(prefix):
+            return frozenset()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT state_code FROM pincode_directory WHERE left(pincode, 3) = $1",
+                prefix,
+            )
+        return frozenset(str(r["state_code"]) for r in rows)
+
     async def pincode_directory_loaded(self) -> bool:
         # One cheap probe per call (no in-process cache: serverless instances are short-lived and
         # a stale "loaded" answer after a wipe would flag every order).
@@ -2276,6 +2306,26 @@ class PostgresIngestStore:
         if row is None or row["phone_e164"] is None:
             return None
         return str(row["phone_e164"])
+
+    async def get_mapping_is_cod(self, order_gid: str) -> bool | None:
+        # The order's stored COD flag. The drain uses it to pick a sent order's mapping status
+        # (prepaid -> 'confirmed', COD -> 'template_sent'). None when there is no mapping row.
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT is_cod FROM order_mappings WHERE order_gid = $1", order_gid
+            )
+        if row is None or row["is_cod"] is None:
+            return None
+        return bool(row["is_cod"])
+
+    async def get_mapping_status(self, order_gid: str) -> str | None:
+        # The order's current mapping status, or None when there is no mapping row. The drain uses
+        # it to suppress an already-answered order's reminder (C2).
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT status FROM order_mappings WHERE order_gid = $1", order_gid
+            )
+        return None if row is None else str(row["status"])
 
     async def orders_awaiting_cancel_reconcile(self, limit: int = 50) -> list[str]:
         # Atomic claim (same idiom as claim_queued_outbound): SELECT the orders still awaiting

@@ -12,6 +12,7 @@ from app.deps import Container
 
 _REASON: Final = {
     "invalid": "pincode {pincode} is not a valid or known pincode",
+    "unlisted": "pincode {pincode} is not in the postal directory",
     "state_mismatch": "pincode {pincode} belongs to {state}, not the state on the order",
     "city_mismatch": (
         "the city on the order is not among the places for pincode {pincode} ({place}, {state})"

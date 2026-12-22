@@ -1631,6 +1631,31 @@ async def test_v2_cod_fully_unpaid_outstanding_equals_total_unchanged() -> None:
     assert params["body_params"]["order_amount"] == "949"
 
 
+async def test_v2_cod_zero_outstanding_shows_total_not_zero() -> None:
+    # A COD order fully paid in advance reports total_outstanding "0.00"; the confirmation must
+    # show the full order total (the already-paid figure), never "₹0" (owner decision 2026-12-22).
+    gid = "gid://shopify/Order/v2zeroout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "0.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2zeroout"))
+    params = await _queued_params(gid)
+    assert params["template"] == "v2_cod"
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
+async def test_v2_cod_zero_outstanding_integer_string_shows_total() -> None:
+    gid = "gid://shopify/Order/v2zerooutint"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "0"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v2zerooutint"))
+    params = await _queued_params(gid)
+    assert params["body_params"]["order_amount"] == "1,049"
+
+
 async def test_v2_prepaid_partial_ignores_outstanding_and_shows_total() -> None:
     # A prepaid message states the amount as already paid, so it keeps total_price even when a
     # stray total_outstanding is present.
@@ -1668,6 +1693,28 @@ async def test_v1_cod_partial_payment_carries_outstanding(
     params = await _queued_params(gid)
     assert params["template"] == "cod_confirmation"
     assert params["body_params"]["product_amount"] == "950.00"
+
+
+async def test_v1_cod_zero_outstanding_carries_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The v1 fallback shares _order_confirmation_amount, so a zero-outstanding COD order shows the
+    # full total as product_amount (never "0.00"); the degraded v1 template keeps COD wording.
+    from app.channels import shopify_webhook
+
+    async def _raise(*args: object, **kwargs: object) -> dict:
+        raise ValueError("forced v1 fallback")
+
+    monkeypatch.setattr(shopify_webhook, "_v2_order_payload", _raise)
+    gid = "gid://shopify/Order/v1zeroout"
+    body_dict = _payload_with_product(gid)
+    body_dict["total_price"] = "1049.00"
+    body_dict["total_outstanding"] = "0.00"
+    body = json.dumps(body_dict).encode()
+    await post(body, headers(body, webhook_id="wh-v1zeroout"))
+    params = await _queued_params(gid)
+    assert params["template"] == "cod_confirmation"
+    assert params["body_params"]["product_amount"] == "1049.00"
 
 
 async def test_v2_prepaid_order_has_no_buttons() -> None:
@@ -1874,6 +1921,17 @@ async def test_v2_out_for_delivery_fully_unpaid_cod_shows_total() -> None:
         params["body_params"]["payment_line"]
         == "Please keep ₹1,049 cash ready (Cash on Delivery)"
     )
+
+
+async def test_v2_out_for_delivery_cod_zero_outstanding_reads_as_already_paid() -> None:
+    # A COD order fully paid in advance (₹0 due) must not say "keep ₹0 cash ready"; it gets the
+    # already-paid line (owner decision 2026-12-22).
+    await get_container().config.set_plain(
+        "template_fallback_image_url", "https://cdn.example.com/fb.jpg"
+    )
+    fgid = await _seed_ofd_order(736, total_price="1049.00", outstanding="0.00")
+    params = await _v2_fulfillment_params(f"fulfillment_out_for_delivery:{fgid}")
+    assert params["body_params"]["payment_line"] == "Already paid, nothing to pay at delivery"
 
 
 async def test_v2_out_for_delivery_prepaid_unaffected_by_outstanding() -> None:

@@ -29,6 +29,21 @@ def parse_amount(raw: str | None) -> str | None:
     return amount
 
 
+def is_zero_amount(raw: str | None) -> bool:
+    """True only when ``raw`` parses to a finite zero amount ("0", "0.00"); any missing,
+    unparseable, non-finite or non-zero value is False. Lets COD callers treat a zero OUTSTANDING
+    balance (an order fully paid in advance yet COD-charged/tagged) as non-COD-due -- it then shows
+    the prepaid "already paid" wording and its full order total, never a "keep ₹0 cash ready" prompt
+    (owner decision 2026-12-22). Surrounding whitespace is tolerated."""
+    if raw is None:
+        return False
+    try:
+        value = Decimal(raw.strip())
+    except (InvalidOperation, AttributeError):
+        return False
+    return value.is_finite() and value == 0
+
+
 @dataclass(frozen=True)
 class LineItem:
     title: str

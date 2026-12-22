@@ -7,6 +7,7 @@ from app.shopify.models import (
     FulfillmentEvent,
     Money,
     Order,
+    is_zero_amount,
     normalize_order_name,
     parse_amount,
 )
@@ -118,6 +119,33 @@ def test_cash_due_amount_rejects_negative_outstanding() -> None:
 )
 def test_parse_amount(raw: str | None, expected: str | None) -> None:
     assert parse_amount(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0", True),
+        ("0.00", True),
+        ("  0.00  ", True),  # surrounding whitespace tolerated
+        ("-0.00", True),  # negative zero is still zero
+        ("950.00", False),
+        ("0.01", False),
+        (None, False),
+        ("", False),
+        ("not-a-number", False),
+        ("NaN", False),  # non-finite is not a zero amount
+        ("Infinity", False),
+    ],
+)
+def test_is_zero_amount(raw: str | None, expected: bool) -> None:
+    assert is_zero_amount(raw) is expected
+
+
+def test_cash_due_amount_zero_outstanding_reports_zero_figure() -> None:
+    # cash_due_amount reports the FIGURE (here the ₹0 balance); whether that ₹0 should read as
+    # "already paid" vs "keep ₹0 ready" is the payment_line's call, not this method's.
+    o = make_order(total=Money("1049.00", "INR"), total_outstanding="0.00")
+    assert o.cash_due_amount() == "0.00"
 
 
 def test_is_cancelled() -> None:

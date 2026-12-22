@@ -42,7 +42,7 @@ from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
-from app.shopify.models import Customer, Fulfillment, Order, parse_amount
+from app.shopify.models import Customer, Fulfillment, Order, is_zero_amount, parse_amount
 from app.shopify.subscriptions import REQUIRED_TOPICS
 from app.store.base import MappingUpsert, OutboundDraft
 
@@ -535,13 +535,18 @@ def _order_confirmation_amount(
     ``totalOutstandingSet.shopMoney.amount``). Prepaid orders keep ``total_price`` (the message
     states that figure as already paid). Falls back to ``total_price`` when ``total_outstanding`` is
     absent or not a finite, non-negative amount, so a fully-unpaid COD order
-    (``total_outstanding == total_price``) is unchanged.
+    (``total_outstanding == total_price``) is unchanged. A COD order whose outstanding is exactly
+    zero (fully paid in advance yet COD-charged) is treated as non-COD-due: it shows the full total
+    (the already-paid figure a prepaid order shows), never "₹0" (owner decision 2026-12-22).
     """
     total_price = clip(str(payload.get("total_price") or "")) or ""
     if not incoming.is_cod_by_gateway():
         return total_price
     outstanding = clip(str(payload.get("total_outstanding") or "")) or ""
-    return parse_amount(outstanding) or total_price
+    parsed = parse_amount(outstanding)
+    if parsed is None or is_zero_amount(parsed):
+        return total_price
+    return parsed
 
 
 async def _enqueue_and_send_fulfillment_notification(

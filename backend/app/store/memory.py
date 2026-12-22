@@ -37,6 +37,7 @@ from app.store.base import (
     DeletionResult,
     DueAddressPrompt,
     DuePincodeWarning,
+    ExchangeOrderConflict,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -1879,6 +1880,11 @@ class InMemoryExchangeStore:
         phone_e164: str,
         requested_size: str,
     ) -> ExchangeRequest:
+        # Mirror the DB-level ``ux_exchange_requests_active_order`` unique index (one row per
+        # order_gid): a second create for an order that already has one raises the typed conflict,
+        # so the in-memory store behaves like Postgres for the admin duplicate/race guard.
+        if any(r.order_gid == order_gid for r in self._rows.values()):
+            raise ExchangeOrderConflict(order_gid)
         now = datetime.now(UTC).isoformat()
         row = ExchangeRequest(
             id=self._next_id,
@@ -1898,6 +1904,9 @@ class InMemoryExchangeStore:
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]:
         return [r for r in self._rows.values() if r.phone_e164 == phone_e164]
+
+    async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None:
+        return next((r for r in self._rows.values() if r.order_gid == order_gid), None)
 
     async def list_for_phones(self, phones: list[str]) -> dict[str, list[ExchangeRequest]]:
         wanted = set(phones)

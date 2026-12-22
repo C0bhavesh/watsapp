@@ -932,6 +932,19 @@ class ConversationStore(Protocol):
     async def thread_activity(self, conversation_id: int) -> ThreadActivity | None: ...
 
 
+class ExchangeOrderConflict(Exception):
+    """An exchange request already exists for this ``order_gid``.
+
+    Raised by ``ExchangeStore.create`` when the ``ux_exchange_requests_active_order`` unique index
+    (or the in-memory equivalent) rejects a second row for the same order, so a race between two
+    concurrent creates surfaces as a typed conflict here rather than leaking an asyncpg
+    ``UniqueViolationError`` to the caller."""
+
+    def __init__(self, order_gid: str) -> None:
+        super().__init__(f"an exchange request already exists for {order_gid}")
+        self.order_gid = order_gid
+
+
 class ExchangeStore(Protocol):
     """Size-exchange requests: create, look up by customer phone, advance status/tracking.
 
@@ -949,6 +962,12 @@ class ExchangeStore(Protocol):
     ) -> ExchangeRequest: ...
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]: ...
+
+    # The single exchange request for one order, regardless of phone or status (the unique index is
+    # on order_gid alone). Used by the admin "Start exchange" duplicate guard so an order already
+    # under exchange by ANOTHER phone is still found, and to re-read the winner after a create race
+    # loses on the unique index. None when the order has no exchange request.
+    async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None: ...
 
     # Page-wide batched list_for_phone for the admin thread LIST (2026-08-29 egress work):
     # {phone_e164: [ExchangeRequest, ...]} for every phone, in ONE round trip. A phone with no

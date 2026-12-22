@@ -75,6 +75,10 @@ REFUSAL_MESSAGES: dict[str, str] = {
 
 _Tag = Annotated[str, StringConstraints(max_length=64)]
 
+# conversations.id is a bigserial (bigint); bound thread_id to a positive signed-64-bit range so a
+# junk/overflowing id is a clean 422 at the edge, never a downstream 500 on the lookup.
+_MAX_THREAD_ID = 2**63 - 1
+
 # A single Shopify mutation, deferred so the orchestrator can run them in order and track which
 # ones committed (used to tell a partial write apart from "nothing changed").
 _Mutation = Callable[[], Awaitable[None]]
@@ -85,7 +89,7 @@ class OrderDetailsRequest(BaseModel):
     ``add_tags``/``remove_tags`` default empty. The panel saves Customer Details and Tags as two
     separate requests, but a single request may legitimately carry either or both."""
 
-    thread_id: int
+    thread_id: int = Field(ge=1, le=_MAX_THREAD_ID)
     name: str | None = Field(default=None, max_length=200)
     address1: str | None = Field(default=None, max_length=255)
     address2: str | None = Field(default=None, max_length=255)
@@ -356,6 +360,13 @@ async def apply_order_details(
     if removes:
         label = f"removed tags ({', '.join(removes)})"
         operations.append((label, lambda: c.shopify.remove_tags(auth, removes)))
+
+    # A true no-op (no address field actually changed, no tag add/remove): there is nothing to
+    # write, so skip the Shopify read-back + mirror upsert entirely and confirm on the live order
+    # the panel already holds. The response shape is identical to a confirmed write.
+    if not operations:
+        return OrderDetailsOutcome(order=order, applied=[], confirmed=True)
+
     for op_label, run in operations:
         try:
             await run()

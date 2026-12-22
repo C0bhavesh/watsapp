@@ -11,8 +11,13 @@ entry points ``build_exchange_dialog`` (dialog data) and ``start_exchange`` (cre
 Design notes:
 - Eligibility is the SAME deterministic 48-hour window the customer flow enforces
   (``core/exchange_eligibility.check_exchange_eligibility``). The server re-checks it itself; the
-  browser cannot skip it -- an ineligible order needs an explicit ``override=true`` to proceed, and
-  the override is always audit-logged (in ``router.py``) with an override marker.
+  browser cannot skip it. A CANCELLED order is a HARD block the admin override can never bypass
+  (owner decision 2026-12-22): it is refused outright with no override box offered. Any OTHER
+  ineligible reason (outside the 48-hour window / not delivered yet) needs an explicit
+  ``override=true`` to proceed, and that override is always audit-logged (in ``router.py``).
+- A duplicate is looked up by ``order_gid`` (not by phone), so an order already under exchange by a
+  DIFFERENT phone is still caught; a lost unique-index race on ``create`` is re-read and reported as
+  the same duplicate rather than a store error.
 - The chosen size is validated server-side against the LIVE variant list (never the client string)
   and stock is re-checked at click time, reusing the ``core/size_change`` primitives
   (``non_size_options``/``size_of_variant``/``variant_in_stock``/``normalize_size``) rather than
@@ -35,6 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
 
+import asyncpg
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.core.exchange_eligibility import check_exchange_eligibility
@@ -48,6 +54,11 @@ from app.core.size_change import (
 )
 from app.deps import Container
 from app.shopify.models import AuthorizedOrder, LineItem, Order, ProductVariantInfo
+from app.store.base import ExchangeOrderConflict
+
+# conversations.id is a bigserial (bigint) -- bound thread_id to a positive signed-64-bit range so a
+# junk/overflowing id is a clean 422 at the edge, never a downstream 500 on the lookup.
+_MAX_THREAD_ID = 2**63 - 1
 
 logger = logging.getLogger("app.admin.exchange_start")
 
@@ -62,7 +73,7 @@ class ExchangeStartRequest(BaseModel):
     order. ``override`` must be ``True`` to proceed when the order is outside the eligibility
     window."""
 
-    thread_id: int
+    thread_id: int = Field(ge=1, le=_MAX_THREAD_ID)
     item_index: int | None = Field(default=None, ge=1)
     size: _Size
     override: bool = False
@@ -113,7 +124,17 @@ class ExchangeStartDuplicate(ExchangeStartError):
 
 
 class ExchangeNotEligible(ExchangeStartError):
-    """The order is outside the 48-hour window and no override was given (-> 409)."""
+    """The order is ineligible for an OVERRIDABLE reason (outside the 48-hour window, or not
+    delivered yet) and no override was given (-> 409, ``needs_override``)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ExchangeCancelled(ExchangeStartError):
+    """The order is cancelled -- a HARD block that the admin override can NEVER bypass (owner
+    decision 2026-12-22): a cancelled order's exchange is refused outright (-> 409, no override)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -214,13 +235,6 @@ def _resolve_line(order: Order, item_index: int | None) -> LineItem:
     return lines[item_index - 1]
 
 
-def existing_exchange_for(
-    requests: list[ExchangeRequest], order_gid: str
-) -> ExchangeRequest | None:
-    """The existing exchange request for this order, if any (regardless of status)."""
-    return next((r for r in requests if r.order_gid == order_gid), None)
-
-
 def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
     """The panel's shape for an exchange request (matches the thread-detail exchange payload)."""
     return {
@@ -236,30 +250,37 @@ def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
 # --------------------------------------------------------------------------- orchestration
 
 
-async def _list_for_phone(c: Container, phone_e164: str) -> list[ExchangeRequest]:
+async def _existing_for_order(c: Container, order_gid: str) -> ExchangeRequest | None:
+    """The exchange request already on this order (any phone, any status), or None. A genuine store
+    failure becomes a clean ``ExchangeStoreError`` (5xx upstream) -- but the typed
+    ``ExchangeOrderConflict`` is NOT a store failure, so it is left to propagate to the caller."""
     try:
-        return await c.exchanges.list_for_phone(phone_e164)
-    except Exception as exc:
-        logger.warning("exchange list_for_phone failed type=%s", type(exc).__name__)
+        return await c.exchanges.get_by_order_gid(order_gid)
+    except (asyncpg.PostgresError, OSError) as exc:
+        logger.warning("exchange get_by_order_gid failed type=%s", type(exc).__name__)
         raise ExchangeStoreError("exchange store unavailable") from exc
 
 
 async def build_exchange_dialog(
     c: Container, auth: AuthorizedOrder, now: datetime
 ) -> dict[str, object]:
-    """Read-only dialog data: eligibility (plain words), any existing request, and -- per live line
-    -- the swap sizes with stock. One live order read already happened (ownership check); this makes
-    one ``get_product_variants`` call per distinct product on the order, run concurrently.
+    """Read-only dialog data: eligibility (plain words + machine code), any existing request, and --
+    per live line -- the swap sizes with stock. One live order read already happened (ownership
+    check); this makes one ``get_product_variants`` call per distinct product on the order, run
+    concurrently.
 
     Raises ``ExchangeStoreError`` if the exchange store cannot be read and ``ShopifyError`` if a
     variants read fails (both surfaced as a clean 5xx by the caller)."""
     order = auth.order
     eligibility = check_exchange_eligibility(order, now)
-    existing = existing_exchange_for(await _list_for_phone(c, auth.verified_phone), order.gid)
+    existing = await _existing_for_order(c, order.gid)
     base: dict[str, object] = {
         "order_name": order.name,
         "eligible": eligibility.eligible,
         "eligibility_reason": eligibility.reason,
+        # The dialog uses this to decide whether an override box may be shown at all: a cancelled
+        # order is never overridable, so the box is hidden and the create is not offered.
+        "eligibility_code": eligibility.code,
         "already_exchanged": exchange_dict(existing) if existing is not None else None,
     }
     if existing is not None:
@@ -300,15 +321,10 @@ async def _variants_for_lines(
             return []
         return await c.shopify.get_product_variants(line.product_gid)
 
-    results = await asyncio.gather(*(one(line) for line in lines), return_exceptions=True)
-    out: list[list[ProductVariantInfo]] = []
-    for item in results:
-        if isinstance(item, BaseException):
-            # A ShopifyError (variants read failed) surfaces as a clean 5xx upstream; any other
-            # exception is equally a real failure, never swallowed into a half-built dialog.
-            raise item
-        out.append(item)
-    return out
+    # No return_exceptions: a failed variants read (ShopifyError, or any other) must abort the
+    # whole dialog, which is exactly gather's default "raise the first exception" -- a half-built
+    # dialog is never returned. The list order matches ``lines`` (gather preserves input order).
+    return list(await asyncio.gather(*(one(line) for line in lines)))
 
 
 async def start_exchange(
@@ -316,19 +332,23 @@ async def start_exchange(
 ) -> ExchangeStartOutcome:
     """Create the exchange request after re-validating everything server-side.
 
-    Order of checks: block a duplicate (show the existing one) -> resolve the chosen live line ->
+    Order of checks: block a duplicate (show the existing one, found by order_gid so an order
+    already under exchange by ANOTHER phone is caught too) -> resolve the chosen live line ->
     validate the size against the live variants and re-check stock (always, even with override) ->
-    enforce the eligibility window (bypassed only by ``override``) -> create. The record stores only
-    order + size; the item title/variant ride back on the outcome for the audit log.
+    enforce eligibility -> create. Eligibility has two shapes: a CANCELLED order is a hard block the
+    override can never bypass (``ExchangeCancelled``); any other ineligible reason (outside the
+    window / not delivered yet) is bypassable only with an explicit ``override``
+    (``ExchangeNotEligible`` otherwise). The record stores only order + size; the item title/variant
+    ride back on the outcome for the audit log.
 
-    Raises ``ExchangeStartDuplicate`` / ``ExchangeNotEligible`` / ``ExchangeStartInvalid`` /
-    ``ExchangeSizeUnavailable`` / ``ExchangeStoreError``; a ``ShopifyError`` from the variants read
-    propagates unchanged (clean 5xx upstream). Nothing is created unless the final store write
-    returns."""
+    Raises ``ExchangeStartDuplicate`` / ``ExchangeCancelled`` / ``ExchangeNotEligible`` /
+    ``ExchangeStartInvalid`` / ``ExchangeSizeUnavailable`` / ``ExchangeStoreError``; a
+    ``ShopifyError`` from the variants read propagates unchanged (clean 5xx upstream). Nothing is
+    created unless the final store write returns."""
     order = auth.order
     phone = auth.verified_phone
 
-    existing = existing_exchange_for(await _list_for_phone(c, phone), order.gid)
+    existing = await _existing_for_order(c, order.gid)
     if existing is not None:
         raise ExchangeStartDuplicate(existing)
 
@@ -344,13 +364,23 @@ async def start_exchange(
         raise ExchangeSizeUnavailable(req.size)
 
     eligibility = check_exchange_eligibility(order, now)
+    if eligibility.code == "cancelled":
+        # A cancelled order is NEVER exchangeable -- the override does not apply (owner decision).
+        raise ExchangeCancelled(eligibility.reason)
     if not eligibility.eligible and not req.override:
         raise ExchangeNotEligible(eligibility.reason)
 
     stored_size = size_of_variant(target) or req.size
     try:
         created = await c.exchanges.create(order.gid, order.name, phone, stored_size)
-    except Exception as exc:
+    except ExchangeOrderConflict as exc:
+        # Lost the unique-index race (another create landed between our pre-check and now): re-read
+        # the winner and report it as the duplicate, rather than a store error.
+        winner = await _existing_for_order(c, order.gid)
+        if winner is not None:
+            raise ExchangeStartDuplicate(winner) from exc
+        raise ExchangeStoreError("exchange store conflict") from exc
+    except (asyncpg.PostgresError, OSError) as exc:
         logger.warning("exchange create failed type=%s", type(exc).__name__)
         raise ExchangeStoreError("exchange store unavailable") from exc
 

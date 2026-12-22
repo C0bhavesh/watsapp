@@ -146,10 +146,14 @@
   requested_size, status, requested_at, return_tracking_url, replacement_tracking_url,
   updated_at)` (frozen dataclass; `replacement_tracking_url: str | None` added 2026-08-21, mirrors
   `return_tracking_url` for the replacement-item link);
-  `ExchangeEligibility(eligible: bool, reason: str)` (frozen dataclass); `check_exchange_eligibility(
-  order: Order, now: datetime) -> ExchangeEligibility` — eligible only if the order is not
-  cancelled AND has a fulfillment with `delivered_at` set within the last 48 hours; `reason` is
-  always populated (relayed to the customer verbatim by the agent, never composed by it).
+  `ExchangeEligibility(eligible: bool, reason: str, code: ExchangeEligibilityCode)` (frozen
+  dataclass; `code` added 2026-12-22 — `Literal["eligible","cancelled","not_delivered",
+  "outside_window"]`, a machine-readable reason alongside the display `reason`); `
+  check_exchange_eligibility(order: Order, now: datetime) -> ExchangeEligibility` — eligible only if
+  the order is not cancelled AND has a fulfillment with `delivered_at` set within the last 48 hours;
+  `reason` is always populated (relayed to the customer verbatim by the agent, never composed by
+  it). `code` distinguishes the hard block (`cancelled`, never overridable by the admin
+  start-exchange action) from the overridable reasons (`not_delivered` / `outside_window`).
 - **Used in:** `app/agents/exchange.py` (per-order eligibility line + the create-time re-check),
   `app/core/conversation.py` (order-resolution-source gate — see the Intent/router entry below).
 - **Notes:** mirrors `app/core/delivery_estimate.py`'s discipline (pure function of `(Order, now)`,
@@ -201,11 +205,15 @@
 - **Purpose:** CRUD-ish store for `ExchangeRequest` rows (`exchange_requests` table, additive — no
   Shopify counterpart).
 - **Public API:** `.create(order_gid, order_name, phone_e164, requested_size) -> ExchangeRequest`
-  (status always starts `"requested"`); `.list_for_phone(phone_e164) -> list[ExchangeRequest]`;
-  `.get(id) -> ExchangeRequest | None`; `.set_status(id, status: ExchangeStatus) -> None`;
-  `.set_return_tracking_url(id, url: str) -> None`;
+  (status always starts `"requested"`; raises `ExchangeOrderConflict` when a row already exists for
+  that `order_gid` — Postgres translates `asyncpg.UniqueViolationError`, the in-memory store enforces
+  the same one-row-per-order rule — added 2026-12-22); `.list_for_phone(phone_e164) ->
+  list[ExchangeRequest]`; `.get_by_order_gid(order_gid) -> ExchangeRequest | None` (added 2026-12-22
+  — the single row for one order regardless of phone/status, matching the unique index; used by the
+  admin start-exchange duplicate/race guard); `.get(id) -> ExchangeRequest | None`;
+  `.set_status(id, status: ExchangeStatus) -> None`; `.set_return_tracking_url(id, url: str) -> None`;
   `.set_replacement_tracking_url(id, url: str) -> None` (added 2026-08-21, mirrors
-  `set_return_tracking_url`).
+  `set_return_tracking_url`). `ExchangeOrderConflict(order_gid)` (exception, `app/store/base.py`).
 - **Used in:** `app/agents/exchange.py` (create + list_for_phone), `app/admin/router.py`
   (`list_conversations`'s `_order_summary` join via `list_for_phone`; `update_exchange` via
   `get`/`set_status`/`set_return_tracking_url`/`set_replacement_tracking_url` — see api_registry.md),
@@ -1015,9 +1023,9 @@
 ## Shopify error taxonomy
 - **File:** backend/app/shopify/errors.py
 - **Purpose:** typed Shopify-layer failures.
-- **Public API:** `ShopifyError` (base); `ShopifyAuthError`, `ShopifyThrottled`, `ShopifyUnavailable`, `TokenGrantError`; `ShopifyGraphQLError(messages: list[str], codes: tuple[str, ...] = ())` with `.messages` and `.codes`.
+- **Public API:** `ShopifyError` (base); `ShopifyAuthError`, `ShopifyThrottled`, `ShopifyUnavailable`, `TokenGrantError`; `ShopifyGraphQLError(messages: list[str], codes: tuple[str, ...] = ())` with `.messages` and `.codes`; `ShopifyUserError(ShopifyGraphQLError)` (added 2026-12-22 — a mutation's field-level `userErrors`, display-safe).
 - **Used in:** TokenManager, ShopifyClient.
-- **Notes:** error messages never include secrets/tokens. `codes` is the optional second positional (Phase 1 security fix); callers passing only `messages` still work. (The former `subscriptions._raise_on_user_errors` caller was removed 2026-08-15 with the webhook self-heal.)
+- **Notes:** error messages never include secrets/tokens. `codes` is the optional second positional (Phase 1 security fix); callers passing only `messages` still work. **`ShopifyGraphQLError` vs `ShopifyUserError` (2026-12-22):** the base class is a TOP-LEVEL GraphQL `errors` response (query/permission/server problem — `.messages` may carry internal detail, must NOT be shown to a UI; log `.codes` instead); the subclass is field-level `userErrors` (e.g. "Zip is not valid" — safe to display). Every `userErrors` raise site in `client.py` (`_raise_on_user_errors`, `add_tags`, `remove_tags`, `cancel_order`) raises the subclass; UI handlers must catch `ShopifyUserError` before a bare `ShopifyGraphQLError`. Subclassing keeps all existing `except ShopifyGraphQLError` sites working. (The former `subscriptions._raise_on_user_errors` caller was removed 2026-08-15 with the webhook self-heal.)
 
 ## TokenManager (ADR-003)
 - **File:** backend/app/shopify/token_manager.py

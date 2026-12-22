@@ -8,16 +8,23 @@ the LLM only relays ExchangeEligibility.reason verbatim, it never computes or gu
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from app.shopify.models import Order
 
 _EXCHANGE_WINDOW = timedelta(hours=48)
+
+# A machine-readable reason for the eligibility outcome, alongside the customer-facing ``reason``
+# text. ``cancelled`` is a HARD block (never overridable by the admin "Start exchange" action);
+# ``not_delivered`` and ``outside_window`` are the two the admin override may bypass.
+ExchangeEligibilityCode = Literal["eligible", "cancelled", "not_delivered", "outside_window"]
 
 
 @dataclass(frozen=True)
 class ExchangeEligibility:
     eligible: bool
     reason: str
+    code: ExchangeEligibilityCode
 
 
 def _parse_datetime(raw: str) -> datetime | None:
@@ -56,11 +63,17 @@ def check_exchange_eligibility(order: Order, now: datetime) -> ExchangeEligibili
         now = now.replace(tzinfo=UTC)
 
     if order.is_cancelled():
-        return ExchangeEligibility(eligible=False, reason="this order is cancelled.")
+        return ExchangeEligibility(
+            eligible=False, reason="this order is cancelled.", code="cancelled"
+        )
 
     delivered_at = _latest_delivery(order)
     if delivered_at is None:
-        return ExchangeEligibility(eligible=False, reason="this order has not been delivered yet.")
+        return ExchangeEligibility(
+            eligible=False,
+            reason="this order has not been delivered yet.",
+            code="not_delivered",
+        )
 
     delivered_date = delivered_at.date().isoformat()
     if now - delivered_at > _EXCHANGE_WINDOW:
@@ -69,8 +82,10 @@ def check_exchange_eligibility(order: Order, now: datetime) -> ExchangeEligibili
             reason=(
                 f"delivered on {delivered_date}, which is outside the 48-hour exchange window."
             ),
+            code="outside_window",
         )
     return ExchangeEligibility(
         eligible=True,
         reason=f"delivered on {delivered_date}, within the 48-hour exchange window.",
+        code="eligible",
     )

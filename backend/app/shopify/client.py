@@ -16,6 +16,7 @@ from app.shopify.errors import (
     ShopifyGraphQLError,
     ShopifyThrottled,
     ShopifyUnavailable,
+    ShopifyUserError,
     SizeEditError,
 )
 from app.shopify.models import (
@@ -142,7 +143,7 @@ _ORDER_UPDATE_ADDRESS = (
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
     errors = node.get("userErrors") or []
     if errors:
-        raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+        raise ShopifyUserError([str(e.get("message", "")) for e in errors])
 
 
 def _totals_match(money: dict[str, Any], expected: Money) -> bool:
@@ -655,7 +656,7 @@ class ShopifyClient:
         )
         errors = (data.get("tagsAdd") or {}).get("userErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
 
     async def remove_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(
@@ -665,7 +666,7 @@ class ShopifyClient:
         )
         errors = (data.get("tagsRemove") or {}).get("userErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
 
     async def update_shipping_address(
         self, auth: AuthorizedOrder, address: ShippingAddress
@@ -707,7 +708,7 @@ class ShopifyClient:
         node = data.get("orderCancel") or {}
         errors = node.get("orderCancelUserErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
         job = node.get("job") or {}
         return CancelRequested(job_id=job.get("id"))
 

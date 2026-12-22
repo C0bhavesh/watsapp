@@ -12,8 +12,10 @@ record only after the store write confirms.
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import asyncpg
 from fastapi.testclient import TestClient
 
+from app.core.exchange_models import ExchangeRequest
 from app.deps import get_container
 from app.shopify.errors import ShopifyUnavailable
 from app.shopify.models import (
@@ -23,6 +25,7 @@ from app.shopify.models import (
     Order,
     ProductVariantInfo,
 )
+from app.store.base import ExchangeOrderConflict
 
 ADMIN_PW = "test-admin-pass"
 THREAD_PHONE = "+919876500050"
@@ -350,6 +353,129 @@ def test_duplicate_open_exchange_blocked(client: TestClient) -> None:
     assert len(_list_for_order()) == 1  # no second row created
 
 
+def test_duplicate_under_another_phone_is_found_by_order_gid(client: TestClient) -> None:
+    """The duplicate guard looks up by order_gid, not by the thread's phone -- so an order already
+    under exchange by a DIFFERENT number is still blocked (the unique index is on order_gid)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    # An exchange on THIS order, recorded under a different phone.
+    asyncio.run(_exchanges().create(ORDER_GID, ORDER_NAME, "+918888888888", "M"))
+    r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "L"})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["already_exchanged"]["requested_size"] == "M"
+
+
+def test_create_race_lost_returns_409_with_the_winner(client: TestClient) -> None:
+    """A unique-index race: the pre-check sees no existing row, create loses the race and raises the
+    typed conflict, and the handler re-reads + returns the winning request as a 409 duplicate."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    winner = ExchangeRequest(
+        id=77,
+        order_gid=ORDER_GID,
+        order_name=ORDER_NAME,
+        phone_e164=THREAD_PHONE,
+        requested_size="M",
+        status="requested",
+        requested_at="2026-12-22T00:00:00+00:00",
+        return_tracking_url=None,
+        replacement_tracking_url=None,
+        updated_at="2026-12-22T00:00:00+00:00",
+    )
+
+    class RaceStore:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None:
+            self._calls += 1
+            return None if self._calls == 1 else winner  # pre-check empty, re-read finds the winner
+
+        async def create(self, *a: object, **k: object) -> object:
+            raise ExchangeOrderConflict(ORDER_GID)
+
+    get_container().exchanges = RaceStore()  # type: ignore[assignment]
+    r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "L"})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["already_exchanged"]["requested_size"] == "M"
+
+
+def test_cancelled_order_refused_even_with_override(client: TestClient, caplog) -> None:
+    """A cancelled order is a HARD block: override=true cannot bypass it -- 409, NO needs_override,
+    nothing created, and the refusal is audited with the requested override flag."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(cancelled_at="2026-12-01T00:00:00+00:00"))
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(
+            DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M", "override": True}
+        )
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert "needs_override" not in body  # a cancelled order is never offered an override
+    assert "cancelled" in body["error"]
+    assert _list_for_order() == []
+    audit = [rec.getMessage() for rec in caplog.records if "exchange_start" in rec.getMessage()]
+    assert any("outcome=cancelled" in m and "override=true" in m for m in audit), audit
+
+
+def test_item_index_out_of_range_is_422(client: TestClient) -> None:
+    """A multi-item order with an item_index past the last live line is a clean 422, not a 500."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    line2 = _line(
+        gid="gid://shopify/LineItem/2",
+        title="Dupatta",
+        variant_title="Blue / M",
+        variant_gid=VARIANT2_M,
+        product_gid=PRODUCT2_GID,
+    )
+    _install(_order(line_items=(_line(), line2)))
+    r = client.post(DIALOG, json={"thread_id": tid, "item_index": 5, "size": "M"})
+    assert r.status_code == 422, r.text
+    assert "error" in r.json()["detail"]
+    assert _list_for_order() == []
+
+
+def test_oversized_size_string_is_422(client: TestClient) -> None:
+    """The size field is length-bounded (max 40) at the edge -- an oversized string is a 422 from
+    request validation, never reaching the handler."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "X" * 200})
+    assert r.status_code == 422, r.text
+    assert _list_for_order() == []
+
+
+def test_thread_id_out_of_range_is_422_not_500(client: TestClient) -> None:
+    """thread_id is bounded to a positive signed-64-bit range (conversations.id is bigint)."""
+    login(client)
+    _install(_order())
+    r = client.post(DIALOG, json={"thread_id": 2**63, "item_index": 1, "size": "M"})
+    assert r.status_code == 422, r.text
+
+
+def test_get_cancelled_order_surfaces_cancelled_code(client: TestClient) -> None:
+    """The dialog GET exposes eligibility_code so the UI can hide the override box for a cancelled
+    order (which is never overridable)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(cancelled_at="2026-12-01T00:00:00+00:00"))
+    r = client.get(f"{DIALOG}?thread_id={tid}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["eligible"] is False
+    assert body["eligibility_code"] == "cancelled"
+
+
 def test_multi_item_order_requires_item_choice(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
@@ -389,11 +515,11 @@ def test_store_failure_is_a_clean_error_not_500(client: TestClient) -> None:
     _install(_order())
 
     class BoomStore:
-        async def list_for_phone(self, phone: str) -> list[object]:
-            return []
+        async def get_by_order_gid(self, order_gid: str) -> object | None:
+            return None
 
         async def create(self, *a: object, **k: object) -> object:
-            raise RuntimeError("db down")
+            raise asyncpg.PostgresError("db down")  # a genuine store failure -> clean 502
 
     get_container().exchanges = BoomStore()  # type: ignore[assignment]
     r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})

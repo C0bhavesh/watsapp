@@ -40,6 +40,7 @@ from app.store.base import (
     DeletionResult,
     DueAddressPrompt,
     DuePincodeWarning,
+    ExchangeOrderConflict,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -2811,19 +2812,34 @@ class PostgresExchangeStore:
         phone_e164: str,
         requested_size: str,
     ) -> ExchangeRequest:
+        try:
+            async with self._pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "INSERT INTO exchange_requests "
+                    "(order_gid, order_name, phone_e164, requested_size) "
+                    "VALUES ($1, $2, $3, $4) "
+                    "RETURNING id, order_gid, order_name, phone_e164, requested_size, status, "
+                    "requested_at, return_tracking_url, replacement_tracking_url, updated_at",
+                    order_gid,
+                    order_name,
+                    phone_e164,
+                    requested_size,
+                )
+        except asyncpg.UniqueViolationError as exc:
+            # ux_exchange_requests_active_order lost a race: surface a typed conflict instead of
+            # leaking the raw asyncpg error, so the caller can re-read and return the winner.
+            raise ExchangeOrderConflict(order_gid) from exc
+        return _exchange_from_row(row)
+
+    async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
-                "INSERT INTO exchange_requests "
-                "(order_gid, order_name, phone_e164, requested_size) "
-                "VALUES ($1, $2, $3, $4) "
-                "RETURNING id, order_gid, order_name, phone_e164, requested_size, status, "
-                "requested_at, return_tracking_url, replacement_tracking_url, updated_at",
+                "SELECT id, order_gid, order_name, phone_e164, requested_size, status, "
+                "requested_at, return_tracking_url, replacement_tracking_url, updated_at "
+                "FROM exchange_requests WHERE order_gid = $1",
                 order_gid,
-                order_name,
-                phone_e164,
-                requested_size,
             )
-        return _exchange_from_row(row)
+        return _exchange_from_row(row) if row else None
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]:
         async with self._pool.acquire() as conn:

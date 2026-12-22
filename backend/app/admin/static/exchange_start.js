@@ -95,6 +95,18 @@
     const elig = exEl("div", "ex-eligibility " + (data.eligible ? "ex-ok" : "ex-warn"), shown);
     container.appendChild(elig);
 
+    // A cancelled order is a HARD block (owner decision): never overridable, so offer no create -
+    // just the reason and a Close button. The server refuses it too (409, no needs_override).
+    if (data.eligibility_code === "cancelled") {
+      container.appendChild(exEl("div", "oe-error",
+        "This order is cancelled; an exchange cannot be started for it."));
+      const back = exEl("button", "oe-cancel-btn", "Close");
+      back.type = "button";
+      back.addEventListener("click", () => renderButton(container, ctx));
+      container.appendChild(back);
+      return;
+    }
+
     if (data.already_exchanged) {
       const note = exEl("div", "oe-error",
         "An exchange request already exists for this order (status: " +
@@ -179,8 +191,9 @@
     sizeWrap.appendChild(sizeSelect);
     container.appendChild(sizeWrap);
 
-    // Start-anyway override: shown ONLY when the order is ineligible. The server enforces this too,
-    // so the box is a guard, not the gate.
+    // Start-anyway override: shown ONLY when the order is ineligible for an OVERRIDABLE reason
+    // (outside the window / not delivered yet). A cancelled order returned above, so it never
+    // reaches here. The server enforces this too, so the box is a guard, not the gate.
     let overrideBox = null;
     if (!data.eligible) {
       const ovWrap = exEl("label", "ex-override");
@@ -189,7 +202,7 @@
       overrideBox.id = "ex-override";
       ovWrap.appendChild(overrideBox);
       ovWrap.appendChild(document.createTextNode(
-        " Start anyway (this order is outside the exchange window)"));
+        " Start anyway (this order is not currently eligible for exchange)"));
       container.appendChild(ovWrap);
     }
 
@@ -216,7 +229,7 @@
         return;
       }
       if (overrideBox && !overrideBox.checked) {
-        status.textContent = "This order is outside the exchange window. Tick \u201CStart anyway\u201D to proceed.";
+        status.textContent = "This order is not currently eligible for exchange. Tick \u201CStart anyway\u201D to proceed.";
         status.className = "oe-status oe-error";
         return;
       }

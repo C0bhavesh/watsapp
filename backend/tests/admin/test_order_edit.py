@@ -12,7 +12,12 @@ from dataclasses import replace
 from fastapi.testclient import TestClient
 
 from app.deps import get_container
-from app.shopify.errors import ShopifyGraphQLError, ShopifyThrottled, ShopifyUnavailable
+from app.shopify.errors import (
+    ShopifyGraphQLError,
+    ShopifyThrottled,
+    ShopifyUnavailable,
+    ShopifyUserError,
+)
 from app.shopify.models import Money, Order, ShippingAddress
 
 ADMIN_PW = "test-admin-pass"
@@ -304,7 +309,8 @@ def test_dispatched_order_refuses_address_change_409(client: TestClient) -> None
 def test_shopify_user_error_returns_502_and_leaves_mirror_unchanged(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
-    fake = _install(_order(), update_error=ShopifyGraphQLError(["Zip is not valid"]))
+    # A field-level userError ("Zip is not valid") IS safe to show -> passed through verbatim.
+    fake = _install(_order(), update_error=ShopifyUserError(["Zip is not valid"]))
     r = client.post(
         f"/admin/orders/{ORDER_NAME}/details", json={"thread_id": tid, "city": "Pune"}
     )
@@ -314,6 +320,28 @@ def test_shopify_user_error_returns_502_and_leaves_mirror_unchanged(client: Test
     assert "Zip" in body["error"]
     # no mirror refresh happened (the fresh read runs only after a confirmed write)
     assert asyncio.run(get_container().ingest.get_mirrored_order(ORDER_GID)) is None
+    assert fake.updated_address is None
+
+
+def test_shopify_top_level_graphql_error_is_not_leaked_to_panel(client: TestClient) -> None:
+    """A TOP-LEVEL GraphQL error (not a userError) may carry internal detail -- the panel must get a
+    generic message, never the raw error text."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(
+        _order(),
+        update_error=ShopifyGraphQLError(
+            ["internal field 'x' is not accessible"], ("ACCESS_DENIED",)
+        ),
+    )
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details", json={"thread_id": tid, "city": "Pune"}
+    )
+    assert r.status_code == 502, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"] == "Shopify rejected the change."
+    assert "internal" not in body["error"]  # raw top-level text never leaked
     assert fake.updated_address is None
 
 
@@ -442,6 +470,37 @@ def test_posting_only_unchanged_fields_writes_nothing(client: TestClient) -> Non
     )
     assert r.status_code == 200, r.text
     assert fake.updated_address is None  # nothing written
+
+
+def test_true_noop_skips_shopify_readback(client: TestClient) -> None:
+    """A no-op (no changed field, no tag edit) must NOT make the post-write get_order read-back:
+    nothing was written, so there is nothing to confirm. Response shape still matches a write."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": tid, "city": "Mumbai"},  # already live -> no-op
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert body["order_name"] == ORDER_NAME
+    assert body["shipping_address"]["city"] == "Mumbai"
+    assert "saved_unconfirmed" not in body  # confirmed, not degraded
+    assert fake.get_order_calls == 0  # the mirror read-back was skipped entirely
+
+
+def test_thread_id_out_of_range_is_422_not_500(client: TestClient) -> None:
+    """thread_id is bounded to a positive signed-64-bit range (conversations.id is bigint); an
+    overflowing id is a clean 422 at the edge, never a downstream 500."""
+    login(client)
+    _install(_order())
+    r = client.post(
+        f"/admin/orders/{ORDER_NAME}/details",
+        json={"thread_id": 2**63, "city": "Pune"},  # one past the signed-64-bit max
+    )
+    assert r.status_code == 422, r.text
 
 
 # ------------------------------------------------- finding 3: odd legacy state does not block edits

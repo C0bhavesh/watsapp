@@ -501,8 +501,8 @@ class IngestStore(Protocol):
 
     # Stamps pincode_status / pincode_checked_at. For a hard status (invalid, state_mismatch) the
     # warning due time keeps an existing value else takes ``warn_due_at`` (a re-check never pushes
-    # it back); every other status (ok, city_mismatch, unlisted, skipped, gave_up) clears it. Deliberately
-    # does NOT touch updated_at: the reminder sweep ages off that column.
+    # it back); every other status (ok, city_mismatch, unlisted, skipped, gave_up) clears it.
+    # Deliberately does NOT touch updated_at: the reminder sweep ages off that column.
     async def record_pincode_check(
         self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
     ) -> None: ...

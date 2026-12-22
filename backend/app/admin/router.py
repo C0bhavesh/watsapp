@@ -18,7 +18,62 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.admin.auth import check_password, issue_token, verify_token
 from app.admin.controls import AdminControls, load_controls, save_controls
+from app.admin.exchange_start import (
+    ExchangeCancelled,
+    ExchangeNotEligible,
+    ExchangeSizeUnavailable,
+    ExchangeStartDuplicate,
+    ExchangeStartInvalid,
+    ExchangeStartRequest,
+    ExchangeStoreError,
+    build_exchange_dialog,
+    exchange_dict,
+    start_exchange,
+)
 from app.admin.knowledge_models import validate_and_serialize
+from app.admin.order_cancel import (
+    CancelAlreadyCancelled,
+    CancelAlreadyPending,
+    CancelRequest,
+    apply_cancel,
+)
+from app.admin.order_edit import (
+    REFUSAL_MESSAGES,
+    OrderDetailsRequest,
+    OrderEditInvalid,
+    OrderEditPartiallyApplied,
+    OrderEditRefused,
+    SystemTagForbidden,
+    TagEditInvalid,
+    apply_order_details,
+    is_system_tag,
+    shipping_address_dict,
+    system_tags,
+)
+from app.admin.order_fulfil import REFUSAL_MESSAGES as DISPATCH_REFUSAL_MESSAGES
+from app.admin.order_fulfil import (
+    DispatchRefused,
+    DispatchRequest,
+    apply_dispatch,
+)
+from app.admin.order_items_edit import (
+    REFUSAL_MESSAGES as ITEMS_REFUSAL_MESSAGES,
+)
+from app.admin.order_items_edit import (
+    OrderItemsEditInvalid,
+    OrderItemsEditRefused,
+    OrderItemsEditRequest,
+    OrderItemsEditStale,
+    apply_order_items_edit,
+    build_order_items_dialog,
+    build_product_search,
+)
+from app.admin.order_paid import REFUSAL_MESSAGES as MARK_PAID_REFUSAL_MESSAGES
+from app.admin.order_paid import (
+    MarkPaidRefused,
+    MarkPaidRequest,
+    apply_mark_paid,
+)
 from app.admin.template_cache import (
     WhatsAppNotConfigured,
     catalog_size,
@@ -49,6 +104,7 @@ from app.config.crypto import VaultError
 from app.core.conversation import HANDOFF_PAUSE_WINDOW
 from app.core.exchange_models import ExchangeRequest, ExchangeStatus
 from app.core.health import KIND_TURN_FALLBACK, record_event
+from app.core.order_resolver import resolve_by_order_name
 from app.core.phone import E164_FIELD_PATTERN, normalize_phone
 from app.core.pincode_check import is_valid_pincode, name_key
 from app.deps import Container, build_provider, get_container
@@ -64,7 +120,14 @@ from app.providers.base import ProviderErrorKind
 from app.providers.registry import get_provider, list_providers
 from app.providers.verify import verify_key
 from app.ratelimit import limiter
-from app.shopify.models import Order
+from app.shopify.errors import (
+    ShopifyError,
+    ShopifyGraphQLError,
+    ShopifyThrottled,
+    ShopifyUserError,
+    SizeEditError,
+)
+from app.shopify.models import AuthorizedOrder, Order
 from app.store.base import ConversationSummary, MappingView, OutboundDraft, OutboundView
 
 logger = logging.getLogger("app.admin")
@@ -207,6 +270,10 @@ def _phone_fingerprint(phone: str) -> str:
 def _now() -> datetime:
     return datetime.now(UTC)
 
+
+# conversations.id is a bigserial (bigint); bound the thread_id GET params to a positive signed
+# 64-bit range so an out-of-range/junk id is a clean 422 at the edge, never a downstream 500.
+_MAX_THREAD_ID = 2**63 - 1
 
 _MAX_RESOURCE_LEN = 128
 # Strip C0 controls (incl. \n \r \t) and DEL — a newline would split the log line and let an
@@ -1025,6 +1092,17 @@ async def list_conversations(
         logger.warning("failed to batch exchanges for thread list: type=%s", type(exc).__name__)
         exchanges_by_phone = {}
 
+    # Distinct template names actually sent to each phone, for the Template dropdown filter. Same
+    # degrade-to-empty guard as the exchanges lookup above: a failure here must drop the template
+    # badges, never 500 the whole thread list.
+    try:
+        templates_by_phone = await c.ingest.templates_sent_by_phones(page_phones)
+    except Exception as exc:
+        logger.warning(
+            "failed to batch templates_sent for thread list: type=%s", type(exc).__name__
+        )
+        templates_by_phone = {}
+
     # One query for the whole page. A missing support_cases table degrades to "no open cases".
     try:
         open_case_ids = await c.cases.open_case_conversation_ids()
@@ -1081,6 +1159,7 @@ async def list_conversations(
                 "case_open": thread_id in open_case_ids,
                 "exchange_unprocessed": exchange_unprocessed,
                 "exchange_processed": exchange_processed,
+                "templates_sent": templates_by_phone.get(norm, []),
             }
         )
 
@@ -1449,6 +1528,557 @@ async def mute_conversation(thread_id: int) -> dict[str, object]:
     await c.conversations.set_ai_muted(thread_id, True)
     _audit("no_more_ai", "success", resource=f"thread:{thread_id}")
     return {"ok": True, "ai_muted": True}
+
+
+async def _resolve_order_for_thread(
+    c: Container, thread_id: int, order_name: str
+) -> AuthorizedOrder | None:
+    """Re-fetch the order LIVE and ownership-check it against the thread's phone.
+
+    ``order_name`` is the order NAME the panel holds (``tavas9001``; a leading ``#`` arrives
+    URL-encoded as ``%23`` and is normalised away by ``find_order_by_name``). The panel only ever
+    sends names, so there is no gid branch. Returns ``None`` for an unknown thread, an
+    unfetchable/unknown order, OR an order that does not belong to the thread's phone -- all
+    collapse to one non-enumerable 404 at the call site (Critical Rule 3)."""
+    phone = await c.conversations.get_user_id(thread_id)
+    if phone is None:
+        return None
+    return await resolve_by_order_name(c.shopify, phone, order_name)
+
+
+@admin_router.get("/orders/{order_name}/details", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_order_details(
+    request: Request, order_name: str, thread_id: int = Query(..., ge=1, le=_MAX_THREAD_ID)
+) -> dict[str, object]:
+    """Live prefill for the editable Order Details panel: the order's current shipping address,
+    its tags (with the locked bot-managed ones flagged), and whether an address edit is allowed.
+
+    Read-only; makes one live Shopify order read (ownership-checked). Used only when the admin
+    actually opens the edit form, so normal browsing adds no Shopify calls. Rate-limited at
+    60/minute (same as the sibling template-list read). Not audited: like every other admin GET
+    in this router (session, knowledge, templates, pincode-aliases), reads carry no audit line --
+    only mutations and credential changes do."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    controls = await load_controls(c.config)
+    locked = system_tags(controls)
+    order = auth.order
+    return {
+        "order_name": order.name,
+        "shipping_address": shipping_address_dict(order),
+        "tags": list(order.tags),
+        "system_tags": [t for t in order.tags if is_system_tag(t, locked)],
+        "address_editable": not (order.is_cancelled() or order.is_dispatched())
+        and order.shipping_address is not None,
+    }
+
+
+@admin_router.post("/orders/{order_name}/details", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def update_order_details(
+    request: Request, order_name: str, body: OrderDetailsRequest, response: Response
+) -> dict[str, object]:
+    """Write the admin's edits (shipping address and/or free tags) to Shopify, then refresh the
+    local mirror. Deterministic admin action -- no LLM, no send_decision (this is not a customer
+    message). Re-fetches the order LIVE and ownership-checks it before any mutation; refuses a
+    cancelled/dispatched/address-less order's address change (409); validates through
+    core/address_rules (422 with field_errors); protects bot-managed system tags (422) and
+    rejects malformed tag edits -- comma, add/remove overlap (422).
+
+    Outcome reporting is precise about what reached Shopify:
+    - every write committed AND the read-back + mirror refresh succeeded -> 200 ``{"ok": true}``
+      echoing Shopify's truth;
+    - every write committed but the read-back/mirror refresh failed -> 200 ``{"ok": true,
+      "saved_unconfirmed": true, "note": ...}`` (the edit stands; the panel should reload to
+      confirm) -- NOT a "nothing changed" error;
+    - a LATER write failed after an earlier one committed -> 502 ``{"ok": false, "partial": true,
+      "applied": [...]}`` (half-written; reload);
+    - the FIRST write failed (nothing committed) -> 502 ``{"ok": false, "error": ...}`` matching
+      the sibling manual-reply shape; a throttle is a distinct 503 "Shopify is busy" message.
+
+    Pincode-* tags are NOT re-synced here after an address write -- the hourly pincode sweep
+    re-flags them (owner decision 2026-12-22)."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_details_update", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    controls = await load_controls(c.config)
+    try:
+        outcome = await apply_order_details(c, auth, controls, body)
+    except OrderEditRefused as exc:
+        _audit("order_details_update", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409, detail=REFUSAL_MESSAGES.get(exc.reason, "This order cannot be edited.")
+        ) from exc
+    except OrderEditInvalid as exc:
+        _audit("order_details_update", "invalid", resource=res)
+        raise HTTPException(status_code=422, detail={"field_errors": exc.field_errors}) from exc
+    except SystemTagForbidden as exc:
+        _audit("order_details_update", "forbidden", resource=res)
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Bot-managed tags cannot be changed here.", "tags": exc.tags},
+        ) from exc
+    except TagEditInvalid as exc:
+        _audit("order_details_update", "invalid", resource=res)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except OrderEditPartiallyApplied as exc:
+        _audit(
+            "order_details_update", "partial", resource=res, detail=f"applied={len(exc.applied)}"
+        )
+        response.status_code = 502
+        return {
+            "ok": False,
+            "partial": True,
+            "applied": exc.applied,
+            "error": (
+                "Only part of the change reached Shopify (applied: "
+                + ", ".join(exc.applied)
+                + f"; failed: {exc.failed}). Reload to see the current state."
+            ),
+        }
+    except ShopifyThrottled:
+        _audit("order_details_update", "throttled", resource=res)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyUserError as exc:
+        # Field-level validation messages ("Zip is not valid") are meant for display -- safe.
+        _audit("order_details_update", "shopify_error", resource=res)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    except ShopifyGraphQLError as exc:
+        # A TOP-LEVEL GraphQL error may carry internal detail -- never leak its text to the panel.
+        # Log only the error codes (type/codes, no tokens) and show a generic message.
+        logger.warning("order_details_update top-level graphql error codes=%s", exc.codes)
+        _audit("order_details_update", "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change."}
+    except ShopifyError:
+        _audit("order_details_update", "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not reach Shopify. Nothing was changed."}
+    fresh = outcome.order
+    result: dict[str, object] = {
+        "ok": True,
+        "order_name": fresh.name,
+        "shipping_address": shipping_address_dict(fresh),
+        "tags": list(fresh.tags),
+    }
+    if outcome.confirmed:
+        _audit("order_details_update", "success", resource=res)
+    else:
+        _audit("order_details_update", "saved_unconfirmed", resource=res)
+        result["saved_unconfirmed"] = True
+        result["note"] = (
+            "Saved to Shopify, but the read-back failed. Reload to confirm the new values."
+        )
+    return result
+
+
+@admin_router.get("/orders/{order_name}/exchange", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_exchange_dialog(
+    request: Request, order_name: str, thread_id: int = Query(..., ge=1, le=_MAX_THREAD_ID)
+) -> dict[str, object]:
+    """Dialog data for the manual "Start exchange" action (sub-project B).
+
+    Read-only: one live Shopify order read (ownership-checked) + one ``get_product_variants`` per
+    distinct product on the order, so it only runs when the admin opens the dialog. Returns the
+    eligibility result in plain words, any existing exchange request for the order (so the panel can
+    show it instead of offering a new one), and -- per live line -- the swap sizes with stock.
+    Rate-limited 60/minute (same as the sibling order-details prefill). Not audited: like every
+    other admin GET in this router, reads carry no audit line -- only mutations do."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    try:
+        return await build_exchange_dialog(c, auth, _now())
+    except ExchangeStoreError as exc:
+        raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.post("/orders/{order_name}/exchange", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def create_exchange_start(
+    request: Request, order_name: str, body: ExchangeStartRequest, response: Response
+) -> dict[str, object]:
+    """Create an exchange request from the order panel -- deterministic admin action, no LLM, and NO
+    customer/WhatsApp message in v1 (owner decision): the record is created and nothing is sent.
+
+    Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404) before anything.
+    The server re-enforces eligibility itself: a CANCELLED order is refused outright (409, no
+    override), while any other ineligible reason (outside the 48-hour window / not delivered yet)
+    needs an explicit ``override=true`` (409 + ``needs_override`` otherwise). The size is validated
+    against the live variant list and stock is re-checked at click time (422 unknown size, 409 out
+    of stock -- even with override). A duplicate is blocked and the existing request returned (409).
+    Every branch is audited WITH the requested ``override`` flag; the item title/variant appears in
+    the audit detail only (the record stores just order + size)."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit(
+            "exchange_start",
+            "failure",
+            resource=f"thread:{body.thread_id}",
+            detail=f"override={'true' if body.override else 'false'}",
+        )
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    # The override the admin REQUESTED (every branch records it; the success branch instead records
+    # whether an override was actually APPLIED, which differs only for an already-eligible order).
+    ov = f"override={'true' if body.override else 'false'}"
+    try:
+        outcome = await start_exchange(c, auth, body, _now())
+    except ExchangeStartDuplicate as exc:
+        _audit("exchange_start", "duplicate", resource=res, detail=ov)
+        response.status_code = 409
+        return {
+            "ok": False,
+            "already_exchanged": exchange_dict(exc.existing),
+            "error": "An exchange request already exists for this order.",
+        }
+    except ExchangeCancelled as exc:
+        # Cancelled orders are a HARD block -- no override box, no needs_override flag.
+        _audit("exchange_start", "cancelled", resource=res, detail=ov)
+        response.status_code = 409
+        return {"ok": False, "error": exc.reason}
+    except ExchangeNotEligible as exc:
+        _audit("exchange_start", "ineligible", resource=res, detail=ov)
+        response.status_code = 409
+        return {"ok": False, "needs_override": True, "error": exc.reason}
+    except ExchangeSizeUnavailable:
+        _audit("exchange_start", "out_of_stock", resource=res, detail=ov)
+        response.status_code = 409
+        return {"ok": False, "error": "That size is out of stock. Choose an in-stock size."}
+    except ExchangeStartInvalid as exc:
+        _audit("exchange_start", "invalid", resource=res, detail=ov)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except ExchangeStoreError:
+        _audit("exchange_start", "store_error", resource=res, detail=ov)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": "Could not save the exchange request. Nothing was created.",
+        }
+    except ShopifyThrottled:
+        _audit("exchange_start", "throttled", resource=res, detail=ov)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyError:
+        _audit("exchange_start", "shopify_error", resource=res, detail=ov)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not reach Shopify. Nothing was created."}
+    # Success. The item identity is non-PII product data, but sanitize it anyway (a Shopify-sourced
+    # title must never inject a newline/forged line into the single audit record), and mark whether
+    # the eligibility window was overridden.
+    detail = _sanitize_path(
+        f"override={'true' if outcome.override_used else 'false'} "
+        f"item={outcome.item_title} variant={outcome.item_variant_title or ''}"
+    )
+    _audit("exchange_start", "success", resource=res, detail=detail)
+    return {
+        "ok": True,
+        "override_used": outcome.override_used,
+        "exchange": exchange_dict(outcome.exchange),
+    }
+
+
+def _shopify_action_error(
+    action: str, res: str, exc: ShopifyError, response: Response
+) -> dict[str, object]:
+    """Map a Shopify failure from an admin Order-action write to a {"ok": false, ...} body + status.
+
+    Shared by the Dispatch / Cancel / Mark-as-paid endpoints: a field-level ``userErrors`` message
+    is safe to show; a throttle is a distinct 503; a top-level GraphQL error may carry internal
+    detail, so only its codes are logged and the panel gets a generic message. Audited per call."""
+    if isinstance(exc, ShopifyThrottled):
+        _audit(action, "throttled", resource=res)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    if isinstance(exc, ShopifyUserError):
+        _audit(action, "shopify_error", resource=res)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    if isinstance(exc, ShopifyGraphQLError):
+        logger.warning("%s top-level graphql error codes=%s", action, exc.codes)
+        _audit(action, "shopify_error", resource=res)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change."}
+    _audit(action, "shopify_error", resource=res)
+    response.status_code = 502
+    return {"ok": False, "error": "Could not reach Shopify. Please try again."}
+
+
+_SAVED_UNCONFIRMED_NOTE = (
+    "Saved to Shopify, but the read-back failed. Reload to confirm the new values."
+)
+
+
+@admin_router.post("/orders/{order_name}/dispatch", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def dispatch_order(
+    request: Request, order_name: str, body: DispatchRequest, response: Response
+) -> dict[str, object]:
+    """Create (or update the tracking of) the order's Shopify fulfillment, never notifying the
+    customer. Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404) before
+    any mutation; refuses a cancelled order or one with nothing left to dispatch (409). Shows
+    success only after Shopify confirms; a committed write whose mirror read-back failed returns
+    ``saved_unconfirmed``."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_dispatch", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_dispatch(c, auth, body)
+    except DispatchRefused as exc:
+        _audit("order_dispatch", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=DISPATCH_REFUSAL_MESSAGES.get(exc.reason, "This order cannot be dispatched."),
+        ) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_dispatch", res, exc, response)
+    result: dict[str, object] = {"ok": True, "action": outcome.action}
+    if outcome.confirmed:
+        _audit("order_dispatch", "success", resource=res, detail=f"action={outcome.action}")
+    else:
+        _audit("order_dispatch", "saved_unconfirmed", resource=res)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    return result
+
+
+@admin_router.post("/orders/{order_name}/cancel", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def cancel_order_action(
+    request: Request, order_name: str, body: CancelRequest, response: Response
+) -> dict[str, object]:
+    """Cancel the order (notifyCustomer pinned false) and record a customer-facing cancellation
+    reason (in our order_actions store for the bot to relay, plus a human-readable note copy).
+    Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404); refuses an
+    already-cancelled order (409) and a cancel already in progress (409, fix F). ``refund`` is
+    honoured only for a paid order. Shows success only after Shopify confirms.
+
+    Unlike the customer-facing cancel flow, an admin cancel of an ALREADY-DISPATCHED order is
+    intentionally allowed (an admin may need to cancel a shipped order) -- NOT refused here."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_cancel", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_cancel(c, auth, body)
+    except CancelAlreadyCancelled as exc:
+        _audit("order_cancel", "refused", resource=res, detail="reason=already_cancelled")
+        raise HTTPException(
+            status_code=409, detail="This order is already cancelled."
+        ) from exc
+    except CancelAlreadyPending as exc:
+        _audit("order_cancel", "refused", resource=res, detail="reason=cancel_pending")
+        raise HTTPException(status_code=409, detail=exc.hint) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_cancel", res, exc, response)
+    refund_flag = "true" if outcome.refund_applied else "false"
+    detail = f"category={body.reason_category} refund={refund_flag}"
+    result: dict[str, object] = {
+        "ok": True,
+        "refund_applied": outcome.refund_applied,
+        "reason_stored": outcome.reason_stored,
+    }
+    if outcome.confirmed:
+        _audit("order_cancel", "success", resource=res, detail=detail)
+    else:
+        _audit("order_cancel", "saved_unconfirmed", resource=res, detail=detail)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    if not outcome.reason_stored:
+        # The cancel committed, but recording the customer-facing reason (our authoritative
+        # order_actions provenance row, which the bot reads back -- NOT the Shopify note) failed, so
+        # the bot cannot relay the admin's exact wording and will give a general reason instead.
+        # Combine with any saved_unconfirmed note already set above rather than clobbering it.
+        reason_note = (
+            "The customer-facing reason could not be recorded, so the bot will give a "
+            "general reason if asked."
+        )
+        existing = result.get("note")
+        result["note"] = f"{existing} {reason_note}" if isinstance(existing, str) else reason_note
+    return result
+
+
+@admin_router.post("/orders/{order_name}/mark-paid", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def mark_order_paid_action(
+    request: Request, order_name: str, body: MarkPaidRequest, response: Response
+) -> dict[str, object]:
+    """Mark a COD / payment-pending order as paid (IRREVERSIBLE). Re-fetches the order LIVE and
+    ownership-checks it (single non-enumerable 404); refuses a cancelled or already-settled order
+    (409). Shows success only after Shopify confirms."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_mark_paid", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    try:
+        outcome = await apply_mark_paid(c, auth)
+    except MarkPaidRefused as exc:
+        _audit("order_mark_paid", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=MARK_PAID_REFUSAL_MESSAGES.get(
+                exc.reason, "This order cannot be marked as paid."
+            ),
+        ) from exc
+    except ShopifyError as exc:
+        return _shopify_action_error("order_mark_paid", res, exc, response)
+    result: dict[str, object] = {"ok": True}
+    if outcome.confirmed:
+        _audit("order_mark_paid", "success", resource=res)
+    else:
+        _audit("order_mark_paid", "saved_unconfirmed", resource=res)
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    return result
+
+
+@admin_router.get("/products/search", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def search_products_for_add(
+    request: Request, q: str = Query(..., max_length=200)
+) -> dict[str, object]:
+    """Catalog search for the Order Items "Add product" picker -- active products with their
+    sellable variants inline. Read-only, admin-only; no order/thread context (the catalog is not
+    customer-specific), so no ownership check. Rate-limited 60/minute like the sibling reads. Not
+    audited (a read). A blank/unsearchable query returns an empty list, never an error."""
+    c = get_container()
+    try:
+        return await build_product_search(c, q)
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.get("/orders/{order_name}/items", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_order_items(
+    request: Request, order_name: str, thread_id: int = Query(..., ge=1, le=_MAX_THREAD_ID)
+) -> dict[str, object]:
+    """Dialog data for the editable Order Items panel (NEW feature).
+
+    Read-only: one live Shopify order read (ownership-checked) + one ``get_product_variants`` per
+    distinct product on the order, so it only runs when the admin opens the dialog. Returns each
+    live line with its product's variants (for the swap picker), the live total (pre-fill for the
+    "New total" field), and whether the order is still editable. Rate-limited 60/minute (same as the
+    sibling order-details / exchange reads). Not audited: like every other admin GET, reads carry no
+    audit line -- only mutations do."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    try:
+        return await build_order_items_dialog(c, auth)
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.post("/orders/{order_name}/items", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def update_order_items(
+    request: Request, order_name: str, body: OrderItemsEditRequest, response: Response
+) -> dict[str, object]:
+    """Apply the admin's product + amount edits to Shopify as ONE atomic order edit, then refresh
+    the local mirror. Deterministic admin action -- no LLM, no customer message (the commit always
+    runs with ``notifyCustomer: false``). Re-fetches the order LIVE and ownership-checks it before
+    anything; refuses a cancelled/dispatched order (409); validates lines, variants, quantities and
+    the target amount (422). A true no-op returns ``{"ok": true}`` with no Shopify call.
+
+    Outcome reporting: Shopify's order-editing model stages every change and applies them only on
+    commit, so this edit is all-or-nothing -- there is no partial state. A commit success with a
+    failed read-back returns 200 ``{"ok": true, "saved_unconfirmed": true}`` (the edit stands;
+    reload). Any Shopify failure (nothing committed) returns 502 ``{"ok": false, ...}`` -- a
+    field-level ``userErrors`` message is safe to show; a top-level GraphQL error is never leaked; a
+    throttle is a distinct 503."""
+    c = get_container()
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit("order_items_update", "failure", resource=f"thread:{body.thread_id}")
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    detail = (
+        f"line_edits={len(body.line_edits)} additions={len(body.additions)} "
+        f"target={'yes' if body.target_total else 'no'}"
+    )
+    try:
+        outcome = await apply_order_items_edit(c, auth, body)
+    except OrderItemsEditRefused as exc:
+        _audit("order_items_update", "refused", resource=res, detail=f"reason={exc.reason}")
+        raise HTTPException(
+            status_code=409,
+            detail=ITEMS_REFUSAL_MESSAGES.get(exc.reason, "This order cannot be edited."),
+        ) from exc
+    except OrderItemsEditStale as exc:
+        # The dialog's view is stale / the payload was replayed: force a reload (409), nothing done.
+        _audit("order_items_update", "stale", resource=res, detail=detail)
+        raise HTTPException(status_code=409, detail={"error": exc.message}) from exc
+    except OrderItemsEditInvalid as exc:
+        _audit("order_items_update", "invalid", resource=res, detail=detail)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except ShopifyThrottled:
+        _audit("order_items_update", "throttled", resource=res, detail=detail)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyUserError as exc:
+        # Field-level validation messages are meant for display -- safe to pass through.
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    except ShopifyGraphQLError as exc:
+        # A TOP-LEVEL GraphQL error may carry internal detail -- never leak its text to the panel.
+        logger.warning("order_items_update top-level graphql error codes=%s", exc.codes)
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change. Nothing was changed."}
+    except (SizeEditError, ShopifyError):
+        # A self-check (missing/ambiguous line, no line to discount) or any other Shopify failure --
+        # nothing was committed (the atomic session is abandoned before commit). Generic message.
+        _audit("order_items_update", "shopify_error", resource=res, detail=detail)
+        response.status_code = 502
+        return {"ok": False, "error": "Could not apply the edit. Nothing was changed."}
+    fresh = outcome.order
+    result: dict[str, object] = {
+        "ok": True,
+        "order_name": fresh.name,
+        "changed": outcome.changed,
+        "old_total": outcome.old_total.amount if outcome.old_total else None,
+        "new_total": outcome.new_total.amount if outcome.new_total else None,
+        "total_currency": fresh.total.currency if fresh.total else None,
+    }
+    if outcome.confirmed:
+        _audit("order_items_update", "success", resource=res, detail=detail)
+    else:
+        _audit("order_items_update", "saved_unconfirmed", resource=res, detail=detail)
+        result["saved_unconfirmed"] = True
+        result["note"] = "Saved to Shopify, but the read-back failed. Reload to confirm."
+    return result
 
 
 @admin_router.post("/conversations/{thread_id}/messages", dependencies=[Depends(require_admin)])

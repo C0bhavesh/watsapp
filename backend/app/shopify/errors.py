@@ -19,20 +19,44 @@ class TokenGrantError(ShopifyError):
 
 
 class ShopifyGraphQLError(ShopifyError):
+    """A GraphQL failure. The base class is a TOP-LEVEL ``errors`` response (a query/permission/
+    server problem): its ``messages`` may carry internal detail and must NOT be shown to a UI --
+    log ``codes`` instead. Field-level ``userErrors`` (safe, human-readable validation messages)
+    are the ``ShopifyUserError`` subclass, which a UI MAY surface."""
+
     def __init__(self, messages: list[str], codes: tuple[str, ...] = ()) -> None:
         super().__init__("; ".join(messages))
         self.messages = messages
         self.codes = codes
 
 
-class SizeEditError(ShopifyError):
-    """A size edit was refused by our own pre-commit checks; nothing was committed.
+class ShopifyUserError(ShopifyGraphQLError):
+    """A mutation's ``userErrors`` -- field-level validation messages Shopify intends for display
+    (e.g. "Zip is not valid"). Safe to pass through to the admin panel, unlike a top-level
+    ``ShopifyGraphQLError``."""
 
-    ``reason`` is one of ``line_not_found``, ``ambiguous_line``, ``total_changed``,
-    ``missing_ids`` -- a self-check failure distinct from a Shopify ``userErrors`` rejection
-    (which stays a ``ShopifyGraphQLError``).
+
+class SizeEditError(ShopifyError):
+    """An order edit was refused by our own pre-commit checks; nothing was committed.
+
+    ``reason`` is one of:
+    - ``line_not_found`` -- no calculated line matched the variant to edit.
+    - ``ambiguous_line`` -- two order lines share the variant, so the edit cannot target one.
+    - ``missing_ids`` -- the calculated order / line id was absent from the begin response.
+    - ``total_changed`` -- (size change) the staged total drifted from the expected total.
+    - ``currency_mismatch`` -- (items edit) the target total's currency != the calculated order's.
+    - ``no_discount_target`` -- (items edit) no still-active line remains to host a discount.
+    - ``discount_exceeds_line`` -- (items edit) the lowering discount exceeds the host subtotal.
+    - ``total_unknown`` -- (items edit) a target was requested but Shopify returned no running
+      total, so the target could not be applied/verified.
+    - ``total_mismatch`` -- (items edit) the staged total did not land on the target.
+    A self-check failure distinct from a Shopify ``userErrors`` rejection (``ShopifyGraphQLError``).
+
+    ``detail`` is an optional human-readable suffix (e.g. the staged vs target amounts for
+    ``total_mismatch``) the orchestration appends to the admin-facing message.
     """
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(f"{reason} {detail}" if detail else reason)
         self.reason = reason
+        self.detail = detail

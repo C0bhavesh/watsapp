@@ -16,6 +16,7 @@ from app.shopify.errors import (
     ShopifyGraphQLError,
     ShopifyThrottled,
     ShopifyUnavailable,
+    ShopifyUserError,
     SizeEditError,
 )
 from app.shopify.models import (
@@ -24,6 +25,9 @@ from app.shopify.models import (
     Customer,
     Fulfillment,
     FulfillmentEvent,
+    FulfillmentOrderInfo,
+    LineAdd,
+    LineEdit,
     LineItem,
     Money,
     Order,
@@ -68,6 +72,11 @@ ORDER_FIELDS = (
     # `updated_at = NULL`, which the guard treats as "always overwritable", so a later stale
     # webhook replay could revert it.
     "displayFulfillmentStatus cancelledAt customerLocale createdAt updatedAt "
+    # note: a free-text staff note; the admin Cancel action stores a delimited customer-facing
+    # cancellation reason here and the bot relays it (core/cancel_source). cancelReason: Shopify's
+    # own OrderCancelReason enum, set by orderCancel. Both are standard read_orders scalars (no
+    # scope); additive to every ORDER_FIELDS caller, defaulting None on webhook/mirror parses.
+    "note cancelReason "
     "totalPriceSet { shopMoney { amount currencyCode } } "
     # The balance still unpaid -- below totalPriceSet on a partial-COD order (an advance paid
     # online, the rest due on delivery). Read so the out-for-delivery cash-ready line can show it.
@@ -140,12 +149,161 @@ _ORDER_UPDATE_ADDRESS = (
     "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
     "order { id } userErrors { message } } }"
 )
+# Admin Order Details actions (admin-only, deterministic, no LLM). notifyCustomer is pinned false
+# everywhere (owner decision: Shopify's own customer emails stay OFF). All take an AuthorizedOrder.
+_FULFILLMENT_ORDERS = (
+    "query($id: ID!) { order(id: $id) { fulfillmentOrders(first: 25) { "
+    "nodes { id status } } } }"
+)
+# fulfillmentCreate fulfills by fulfillment-order id; omitting fulfillmentOrderLineItems fulfills
+# every remaining line in that fulfillment order.
+_FULFILLMENT_CREATE = (
+    "mutation($fulfillment: FulfillmentInput!) { fulfillmentCreate(fulfillment: $fulfillment) { "
+    "fulfillment { id } userErrors { message } } }"
+)
+_FULFILLMENT_TRACKING_UPDATE = (
+    "mutation($fulfillmentId: ID!, $trackingInfoInput: FulfillmentTrackingInput!, "
+    "$notifyCustomer: Boolean!) { fulfillmentTrackingInfoUpdate(fulfillmentId: $fulfillmentId, "
+    "trackingInfoInput: $trackingInfoInput, notifyCustomer: $notifyCustomer) { "
+    "fulfillment { id } userErrors { message } } }"
+)
+_ORDER_MARK_AS_PAID = (
+    "mutation($input: OrderMarkAsPaidInput!) { orderMarkAsPaid(input: $input) { "
+    "order { id displayFinancialStatus } userErrors { message } } }"
+)
+_ORDER_UPDATE_NOTE = (
+    "mutation($input: OrderInput!) { orderUpdate(input: $input) { "
+    "order { id } userErrors { message } } }"
+)
+# orderCancel's refund is NOT a `refund: Boolean` argument (that name does not exist on the schema);
+# it is `refundMethod: OrderCancelRefundMethodInput`. We refund to the original payment method when
+# the caller asks (paid/prepaid orders only); omitting refundMethod entirely still voids an
+# authorized payment and is correct for a COD order (nothing captured to refund). notifyCustomer is
+# pinned false (owner: Shopify's own customer emails stay OFF). Built as a function so the exact arg
+# set is unit-testable and schema drift is caught.
+def _order_cancel_mutation(refund: bool) -> str:
+    args = [
+        "orderId: $orderId",
+        "reason: $reason",
+        "restock: $restock",
+        "notifyCustomer: false",
+    ]
+    if refund:
+        args.append("refundMethod: {originalPaymentMethodsRefund: true}")
+    return (
+        "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!) { orderCancel("
+        + ", ".join(args)
+        + ") { job { id } orderCancelUserErrors { message } } }"
+    )
+
+
+# Admin items-edit session (NEW feature): a multi-op order edit applied as ONE atomic
+# orderEditBegin -> apply ops -> orderEditCommit transaction. Nothing is committed unless every
+# pre-commit step succeeds (a failure simply abandons the uncommitted session). These constants are
+# SEPARATE from the size-change _EDIT_* ones above so that path is untouched; the begin query here
+# additionally selects the running calculated total and each line's unit price (needed to compute
+# the "set target total" delta and to pick a line to host a lowering discount). The two
+# total-change mutations (orderEditAddLineItemDiscount, orderEditAddCustomItem) have NOT been
+# exercised on a live order -- their shapes are fake-validated only; confirm via the schema.
+_SHOP_MONEY = "shopMoney { amount currencyCode }"
+_ITEMS_EDIT_BEGIN = (
+    "mutation($id: ID!) { orderEditBegin(id: $id) { calculatedOrder { id "
+    f"totalPriceSet {{ {_SHOP_MONEY} }} "
+    "lineItems(first: 100) { nodes { id quantity variant { id } "
+    f"originalUnitPriceSet {{ {_SHOP_MONEY} }} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_ADD_VARIANT = (
+    "mutation($id: ID!, $variantId: ID!, $quantity: Int!) { orderEditAddVariant("
+    "id: $id, variantId: $variantId, quantity: $quantity, allowDuplicates: true) "
+    f"{{ calculatedLineItem {{ id }} calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_SET_QTY = (
+    "mutation($id: ID!, $lineItemId: ID!, $quantity: Int!, $restock: Boolean!) { "
+    "orderEditSetQuantity(id: $id, lineItemId: $lineItemId, quantity: $quantity, "
+    f"restock: $restock) {{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} "
+    "userErrors { message } } }"
+)
+_ITEMS_EDIT_ADD_DISCOUNT = (
+    "mutation($id: ID!, $lineItemId: ID!, $discount: OrderEditAppliedDiscountInput!) { "
+    "orderEditAddLineItemDiscount(id: $id, lineItemId: $lineItemId, discount: $discount) "
+    f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
+)
+_ITEMS_EDIT_ADD_CUSTOM = (
+    "mutation($id: ID!, $title: String!, $quantity: Int!, $price: MoneyInput!, "
+    "$taxable: Boolean!, $requiresShipping: Boolean!) { "
+    "orderEditAddCustomItem(id: $id, title: $title, quantity: $quantity, price: $price, "
+    "taxable: $taxable, requiresShipping: $requiresShipping) "
+    f"{{ calculatedOrder {{ totalPriceSet {{ {_SHOP_MONEY} }} }} userErrors {{ message }} }} }}"
+)
+
+# Title of the synthetic line added to RAISE an order total to the admin's target (no stock, no
+# shipping); also the description on a lowering line-item discount. No customer notice (owner).
+_PRICE_ADJUSTMENT_TITLE = "Price adjustment"
 
 
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
     errors = node.get("userErrors") or []
     if errors:
-        raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+        raise ShopifyUserError([str(e.get("message", "")) for e in errors])
+
+
+def _money_from_total(total_node: Any) -> Money | None:
+    """A ``Money`` from a ``{ shopMoney { amount currencyCode } }`` node, or ``None`` if absent."""
+    if not isinstance(total_node, dict):
+        return None
+    shop = total_node.get("shopMoney")
+    if not isinstance(shop, dict):
+        return None
+    amount = shop.get("amount")
+    currency = shop.get("currencyCode")
+    if amount is None or currency is None:
+        return None
+    return Money(amount=str(amount), currency=str(currency))
+
+
+def _fmt_amount(value: Decimal) -> str:
+    """Format a Decimal as a 2-dp Money string (Shopify's Money/Decimal scalar shape)."""
+    return str(value.quantize(Decimal("0.01")))
+
+
+def _match_calc_line(nodes: list[dict[str, Any]], variant_gid: str) -> str:
+    """The single calculated line id whose variant matches ``variant_gid`` with quantity >= 1.
+
+    Mirrors ``edit_order_variant``'s matching: no match -> ``line_not_found``; more than one ->
+    ``ambiguous_line`` (two order lines share the variant, so the edit cannot target one); a match
+    with no id -> ``missing_ids``. All are ``SizeEditError`` -- a self-check, distinct from a
+    Shopify ``userErrors`` rejection -- raised before any mutation, so nothing is committed."""
+    matches = [
+        n
+        for n in nodes
+        if (n.get("variant") or {}).get("id") == variant_gid and int(n.get("quantity") or 0) >= 1
+    ]
+    if not matches:
+        raise SizeEditError("line_not_found")
+    if len(matches) > 1:
+        raise SizeEditError("ambiguous_line")
+    calc_line_id = matches[0].get("id")
+    if not calc_line_id:
+        raise SizeEditError("missing_ids")
+    return str(calc_line_id)
+
+
+def _discount_host(resulting: dict[str, int], unit_price: dict[str, Decimal]) -> str | None:
+    """The calculated line id best able to host a lowering discount: the still-active line (final
+    quantity > 0) with the largest subtotal (unit price x quantity), so a reasonable reduction
+    fits within one line. ``None`` when no original line remains active (nothing to discount)."""
+    best: str | None = None
+    best_subtotal = Decimal(-1)
+    for cid, qty in resulting.items():
+        if qty <= 0:
+            continue
+        subtotal = unit_price.get(cid, Decimal(0)) * qty
+        if subtotal > best_subtotal:
+            best_subtotal = subtotal
+            best = cid
+    return best
 
 
 def _totals_match(money: dict[str, Any], expected: Money) -> bool:
@@ -296,6 +454,8 @@ def _order_from_node(node: dict[str, Any]) -> Order:
         updated_at=node.get("updatedAt"),  # selected by ORDER_FIELDS; see the note there
         created_at=node.get("createdAt"),  # selected by ORDER_FIELDS; see the note there
         shipping_address=_shipping_address_from_node(node),
+        note=node.get("note"),
+        cancel_reason=node.get("cancelReason"),
         # fulfillments are fetched separately (get_order_fulfillments) and attached by the caller,
         # so a missing read_fulfillments scope can never fail the core order query.
     )
@@ -655,6 +815,20 @@ class ShopifyClient:
             raise ShopifyGraphQLError(["variants truncated"])
         return [_variant_from_node(n) for n in variants.get("nodes") or []]
 
+    async def get_product_status(self, product_gid: str) -> str | None:
+        """The product's publication ``status`` (ACTIVE / DRAFT / ARCHIVED), or None when the
+        product is missing. Used by the admin items-edit "Add product" path to refuse adding a
+        draft/archived product even if a stale/forged request references it (the search picker
+        already filters to active, but the commit must re-check)."""
+        data = await self._graphql(
+            "query($id: ID!) { product(id: $id) { status } }", {"id": product_gid}
+        )
+        product = data.get("product")
+        if not product:
+            return None
+        status = product.get("status")
+        return str(status) if status is not None else None
+
     async def add_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(
             "mutation($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) "
@@ -663,7 +837,7 @@ class ShopifyClient:
         )
         errors = (data.get("tagsAdd") or {}).get("userErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
 
     async def remove_tags(self, auth: AuthorizedOrder, tags: Sequence[str]) -> None:
         data = await self._graphql(
@@ -673,7 +847,7 @@ class ShopifyClient:
         )
         errors = (data.get("tagsRemove") or {}).get("userErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
 
     async def update_shipping_address(
         self, auth: AuthorizedOrder, address: ShippingAddress
@@ -704,18 +878,26 @@ class ShopifyClient:
         _raise_on_user_errors(data.get("orderUpdate") or {})
 
     async def cancel_order(
-        self, auth: AuthorizedOrder, *, reason: str = "CUSTOMER", restock: bool = True
+        self,
+        auth: AuthorizedOrder,
+        *,
+        reason: str = "CUSTOMER",
+        restock: bool = True,
+        refund: bool = False,
     ) -> CancelRequested:
+        """Cancel ``auth.order`` via ``orderCancel``. ``notifyCustomer`` is pinned false (owner
+        decision: Shopify's own customer emails stay OFF everywhere); ``refund=True`` sends
+        ``refundMethod: {originalPaymentMethodsRefund: true}`` (only meaningful for a prepaid/paid
+        order -- the caller gates it; omitting it still voids an authorized payment and is correct
+        for COD). ``reason`` is a Shopify ``OrderCancelReason``. Returns the async job handle."""
         data = await self._graphql(
-            "mutation($orderId: ID!, $reason: OrderCancelReason!, $restock: Boolean!) "
-            "{ orderCancel(orderId: $orderId, reason: $reason, restock: $restock) "
-            "{ job { id } orderCancelUserErrors { message } } }",
+            _order_cancel_mutation(refund),
             {"orderId": auth.order.gid, "reason": reason, "restock": restock},
         )
         node = data.get("orderCancel") or {}
         errors = node.get("orderCancelUserErrors") or []
         if errors:
-            raise ShopifyGraphQLError([str(e.get("message", "")) for e in errors])
+            raise ShopifyUserError([str(e.get("message", "")) for e in errors])
         job = node.get("job") or {}
         return CancelRequested(job_id=job.get("id"))
 
@@ -784,3 +966,285 @@ class ShopifyClient:
             },
         )
         _raise_on_user_errors(commit.get("orderEditCommit") or {})
+
+    async def get_fulfillment_orders(self, gid: str) -> list[FulfillmentOrderInfo]:
+        """Every fulfillment order of ``gid`` with its status (the admin Dispatch flow filters to
+        the fulfillable ones). A top-level/transport error propagates typed -- a failed read must
+        NOT be mistaken for "no fulfillment orders" (which would wrongly refuse a create)."""
+        data = await self._graphql(_FULFILLMENT_ORDERS, {"id": gid})
+        nodes = ((data.get("order") or {}).get("fulfillmentOrders") or {}).get("nodes") or []
+        return [
+            FulfillmentOrderInfo(gid=str(n.get("id") or ""), status=n.get("status"))
+            for n in nodes
+            if isinstance(n, dict) and n.get("id")
+        ]
+
+    async def create_fulfillment(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        fulfillment_order_ids: Sequence[str],
+        company: str,
+        number: str,
+        url: str | None,
+    ) -> None:
+        """Create a Shopify fulfillment for the given fulfillment orders with tracking, never
+        notifying the customer (owner decision). ``userErrors`` surface as ``ShopifyUserError``.
+
+        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). The ``fulfillment_order_ids`` are the
+        caller-validated fulfillable fulfillment orders of ``auth.order``; omitting per-line detail
+        fulfills every remaining line. A blank URL is omitted rather than sent as null."""
+        tracking: dict[str, str] = {"company": company, "number": number}
+        if url:
+            tracking["url"] = url
+        fulfillment = {
+            "lineItemsByFulfillmentOrder": [
+                {"fulfillmentOrderId": fo_id} for fo_id in fulfillment_order_ids
+            ],
+            "trackingInfo": tracking,
+            "notifyCustomer": False,
+        }
+        data = await self._graphql(_FULFILLMENT_CREATE, {"fulfillment": fulfillment})
+        _raise_on_user_errors(data.get("fulfillmentCreate") or {})
+
+    async def update_fulfillment_tracking(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        fulfillment_id: str,
+        company: str,
+        number: str,
+        url: str | None,
+    ) -> None:
+        """Replace an existing fulfillment's tracking info, never notifying the customer. Takes an
+        ``AuthorizedOrder`` (ADR-004). ``userErrors`` surface as ``ShopifyUserError``."""
+        tracking: dict[str, str] = {"company": company, "number": number}
+        if url:
+            tracking["url"] = url
+        data = await self._graphql(
+            _FULFILLMENT_TRACKING_UPDATE,
+            {
+                "fulfillmentId": fulfillment_id,
+                "trackingInfoInput": tracking,
+                "notifyCustomer": False,
+            },
+        )
+        _raise_on_user_errors(data.get("fulfillmentTrackingInfoUpdate") or {})
+
+    async def mark_order_paid(self, auth: AuthorizedOrder) -> None:
+        """Mark a COD / payment-pending order as paid (irreversible). Takes an ``AuthorizedOrder``
+        (ADR-004). ``userErrors`` surface as ``ShopifyUserError``."""
+        data = await self._graphql(_ORDER_MARK_AS_PAID, {"input": {"id": auth.order.gid}})
+        _raise_on_user_errors(data.get("orderMarkAsPaid") or {})
+
+    async def set_order_note(self, auth: AuthorizedOrder, note: str) -> None:
+        """Overwrite the order's staff note with ``note`` (orderUpdate replaces it, so the caller
+        passes the FULL merged note). Takes an ``AuthorizedOrder`` (ADR-004). ``userErrors`` surface
+        as ``ShopifyUserError``; a top-level GraphQL error stays a ``ShopifyGraphQLError``."""
+        data = await self._graphql(
+            _ORDER_UPDATE_NOTE, {"input": {"id": auth.order.gid, "note": note}}
+        )
+        _raise_on_user_errors(data.get("orderUpdate") or {})
+
+    async def edit_order_items(
+        self,
+        auth: AuthorizedOrder,
+        *,
+        line_edits: Sequence[LineEdit],
+        additions: Sequence[LineAdd],
+        target_total: Money | None,
+        note: str = "Order items edited by admin",
+    ) -> Money | None:
+        """Apply a whole admin items-edit session ATOMICALLY and return the committed total.
+
+        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). The sequence is
+        ``orderEditBegin`` -> every requested op (variant swap / quantity change / line removal /
+        product addition / the single "set target total" discount or custom item) -> a FINAL
+        ``orderEditCommit(notifyCustomer: false)`` (owner decision: never notify). Shopify's
+        order-editing model stages every change and applies them together ONLY on commit, so a
+        failure at any step before commit leaves the real order untouched: the uncommitted session
+        is simply abandoned (nothing is half-written). A ``SizeEditError`` (a self-check: missing/
+        ambiguous line, no line to discount) or a Shopify ``userErrors`` (``ShopifyUserError``) at
+        any step propagates with nothing committed.
+
+        Set-target-total: after the item ops, the server-computed running total is compared to
+        ``target_total``. A lower target becomes a fixed-amount ``orderEditAddLineItemDiscount`` on
+        the largest still-active line; a higher target becomes an ``orderEditAddCustomItem``
+        "Price adjustment" line for the difference; an equal target changes nothing. No stock check
+        is done at any point (owner decision 2026-12-12: the catalog is not stock-tracked).
+        """
+        begin = await self._graphql(_ITEMS_EDIT_BEGIN, {"id": auth.order.gid})
+        begin_node = begin.get("orderEditBegin") or {}
+        _raise_on_user_errors(begin_node)
+        calc = begin_node.get("calculatedOrder") or {}
+        calc_id = calc.get("id")
+        if not calc_id:
+            raise SizeEditError("missing_ids")
+        nodes: list[dict[str, Any]] = (calc.get("lineItems") or {}).get("nodes") or []
+        current_total = _money_from_total(calc.get("totalPriceSet"))
+
+        # Resulting quantity + unit price per begin line, so a lowering discount can be hosted on
+        # the largest still-active line after the item edits are staged.
+        resulting: dict[str, int] = {}
+        unit_price: dict[str, Decimal] = {}
+        for n in nodes:
+            cid = n.get("id")
+            if not cid:
+                continue
+            resulting[str(cid)] = int(n.get("quantity") or 0)
+            price_node = (n.get("originalUnitPriceSet") or {}).get("shopMoney") or {}
+            try:
+                unit_price[str(cid)] = Decimal(str(price_node.get("amount", "0")))
+            except InvalidOperation:
+                unit_price[str(cid)] = Decimal(0)
+
+        for edit in line_edits:
+            calc_line_id = _match_calc_line(nodes, edit.variant_gid)
+            swap = edit.new_variant_gid is not None and edit.new_variant_gid != edit.variant_gid
+            if swap:
+                current_total = await self._items_add_variant(
+                    calc_id, str(edit.new_variant_gid), edit.quantity
+                )
+                current_total = await self._items_set_quantity(calc_id, calc_line_id, 0)
+                resulting[calc_line_id] = 0
+            else:
+                current_total = await self._items_set_quantity(
+                    calc_id, calc_line_id, edit.quantity
+                )
+                resulting[calc_line_id] = edit.quantity
+
+        for add_op in additions:
+            current_total = await self._items_add_variant(
+                calc_id, add_op.variant_gid, add_op.quantity
+            )
+
+        if target_total is not None:
+            # A target needs a KNOWN running total to compute the delta from AND to verify against.
+            # ``current_total is None`` means Shopify's latest step returned no total -- the figure
+            # is unknown, so the target can neither be applied nor verified. Abort before commit
+            # rather than apply/verify a target against a stale or absent total (item 1).
+            if current_total is None:
+                raise SizeEditError("total_unknown")
+            # The target must be stated in the SAME currency as the calculated order -- a mismatch
+            # would silently compare/raise across currencies. Abort before any adjustment.
+            if target_total.currency != current_total.currency:
+                raise SizeEditError("currency_mismatch")
+            # A malformed amount (bad decimal string) is a total we cannot reason about -> a clean
+            # total_unknown (router -> 422), never an uncaught InvalidOperation 500 (item 2).
+            try:
+                wanted = Decimal(target_total.amount)
+                delta = (wanted - Decimal(current_total.amount)).quantize(Decimal("0.01"))
+            except InvalidOperation as exc:
+                raise SizeEditError("total_unknown") from exc
+            if delta < 0:
+                host = _discount_host(resulting, unit_price)
+                if host is None:
+                    raise SizeEditError("no_discount_target")
+                # A fixed-amount line-item discount cannot exceed the host line's own subtotal;
+                # Shopify would reject or clamp it, silently missing the target. Pre-check and abort
+                # with a clear, user-correctable reason (router -> 422) before any mutation.
+                host_subtotal = (
+                    unit_price.get(host, Decimal(0)) * resulting.get(host, 0)
+                ).quantize(Decimal("0.01"))
+                if -delta > host_subtotal:
+                    raise SizeEditError("discount_exceeds_line")
+                current_total = await self._items_add_discount(
+                    calc_id, host, -delta, target_total.currency
+                )
+            elif delta > 0:
+                current_total = await self._items_add_custom(
+                    calc_id, delta, target_total.currency
+                )
+            # Verify the staged total now lands on the target BEFORE committing. Tax/shipping
+            # recomputed on top of a discount or custom line can shift the total off target; only
+            # a sub-paisa rounding drift (<= 0.01) is tolerated. If the adjustment step returned no
+            # total the staged figure is unknown -> total_unknown (never commit unverified). A
+            # mismatch aborts nothing-committed (the session is abandoned) and names the staged vs
+            # target amounts so the admin sees WHY, rather than committing a total they did not ask.
+            if current_total is None:
+                raise SizeEditError("total_unknown")
+            try:
+                staged = Decimal(current_total.amount)
+            except InvalidOperation as exc:
+                raise SizeEditError("total_unknown") from exc
+            if current_total.currency != target_total.currency or abs(staged - wanted) > Decimal(
+                "0.01"
+            ):
+                raise SizeEditError(
+                    "total_mismatch",
+                    f"(the order would total {current_total.amount} "
+                    f"{current_total.currency}, not {target_total.amount} "
+                    f"{target_total.currency})",
+                )
+
+        commit = await self._graphql(
+            _EDIT_COMMIT, {"id": calc_id, "notify": False, "note": note}
+        )
+        _raise_on_user_errors(commit.get("orderEditCommit") or {})
+        return current_total
+
+    # Each step returns the calculated order's running total AFTER its mutation, or None when
+    # Shopify's response carried no totalPriceSet. It is deliberately NOT falling back to the prior
+    # total: a missing total means the latest figure is UNKNOWN, and the caller must treat it as
+    # such (abort a targeted edit with total_unknown) rather than verify a target against a stale
+    # figure and commit the wrong amount.
+    async def _items_add_variant(
+        self, calc_id: str, variant_gid: str, quantity: int
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_VARIANT,
+            {"id": calc_id, "variantId": variant_gid, "quantity": quantity},
+        )
+        node = data.get("orderEditAddVariant") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
+
+    async def _items_set_quantity(
+        self, calc_id: str, line_item_id: str, quantity: int
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_SET_QTY,
+            {"id": calc_id, "lineItemId": line_item_id, "quantity": quantity, "restock": True},
+        )
+        node = data.get("orderEditSetQuantity") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
+
+    async def _items_add_discount(
+        self, calc_id: str, line_item_id: str, amount: Decimal, currency: str
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_DISCOUNT,
+            {
+                "id": calc_id,
+                "lineItemId": line_item_id,
+                "discount": {
+                    "description": _PRICE_ADJUSTMENT_TITLE,
+                    "fixedValue": {"amount": _fmt_amount(amount), "currencyCode": currency},
+                },
+            },
+        )
+        node = data.get("orderEditAddLineItemDiscount") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))
+
+    async def _items_add_custom(
+        self, calc_id: str, amount: Decimal, currency: str
+    ) -> Money | None:
+        data = await self._graphql(
+            _ITEMS_EDIT_ADD_CUSTOM,
+            {
+                "id": calc_id,
+                "title": _PRICE_ADJUSTMENT_TITLE,
+                "quantity": 1,
+                "price": {"amount": _fmt_amount(amount), "currencyCode": currency},
+                # A "Price adjustment" line is a pure total-delta, not a real good: no tax, no
+                # shipping. Pinning both false keeps the staged total EXACTLY the delta so the
+                # pre-commit total check holds (fix B).
+                "taxable": False,
+                "requiresShipping": False,
+            },
+        )
+        node = data.get("orderEditAddCustomItem") or {}
+        _raise_on_user_errors(node)
+        return _money_from_total((node.get("calculatedOrder") or {}).get("totalPriceSet"))

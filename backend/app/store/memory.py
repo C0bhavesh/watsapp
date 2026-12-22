@@ -37,6 +37,7 @@ from app.store.base import (
     DeletionResult,
     DueAddressPrompt,
     DuePincodeWarning,
+    ExchangeOrderConflict,
     InboundImageEntry,
     IngestResult,
     MappingUpsert,
@@ -618,6 +619,29 @@ class InMemoryIngestStore:
             for dedupe_key, draft in matches[-limit:]
         ]
 
+    async def templates_sent_by_phones(self, phones: list[str]) -> dict[str, list[str]]:
+        # {phone_e164: sorted distinct template names} across ACTUALLY-sent rows (state == 'sent',
+        # mirroring find_last_v2_outbound's "went out" check). See the ExchangeStore.list_for_phones
+        # sibling and the IngestStore protocol docstring. A phone with no sent template is absent.
+        if not phones:
+            return {}
+        wanted = set(phones)
+        grouped: dict[str, set[str]] = {}
+        for dedupe_key, draft in self.outbound.items():
+            if draft.phone_e164 not in wanted:
+                continue
+            if self._outbound_meta[dedupe_key].state != "sent":
+                continue
+            try:
+                data = json.loads(draft.payload_json)
+            except (ValueError, TypeError):
+                continue
+            name = data.get("template") if isinstance(data, dict) else None
+            if not isinstance(name, str):
+                continue
+            grouped.setdefault(draft.phone_e164, set()).add(name)
+        return {phone: sorted(names) for phone, names in grouped.items()}
+
     async def save_inbound_image(
         self, phone_e164: str, wamid: str, mime_type: str, image_bytes: bytes
     ) -> int:
@@ -687,6 +711,7 @@ class InMemoryIngestStore:
                 action=str(row["action"]),
                 result=str(row["result"]),
                 created_at=row.get("created_at"),
+                detail=row.get("user_errors_json"),
             )
             for row in matches[-limit:]
         ]
@@ -1918,6 +1943,11 @@ class InMemoryExchangeStore:
         phone_e164: str,
         requested_size: str,
     ) -> ExchangeRequest:
+        # Mirror the DB-level ``ux_exchange_requests_active_order`` unique index (one row per
+        # order_gid): a second create for an order that already has one raises the typed conflict,
+        # so the in-memory store behaves like Postgres for the admin duplicate/race guard.
+        if any(r.order_gid == order_gid for r in self._rows.values()):
+            raise ExchangeOrderConflict(order_gid)
         now = datetime.now(UTC).isoformat()
         row = ExchangeRequest(
             id=self._next_id,
@@ -1937,6 +1967,9 @@ class InMemoryExchangeStore:
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]:
         return [r for r in self._rows.values() if r.phone_e164 == phone_e164]
+
+    async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None:
+        return next((r for r in self._rows.values() if r.order_gid == order_gid), None)
 
     async def list_for_phones(self, phones: list[str]) -> dict[str, list[ExchangeRequest]]:
         wanted = set(phones)

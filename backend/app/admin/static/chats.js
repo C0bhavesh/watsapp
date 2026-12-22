@@ -406,28 +406,8 @@ function renderDateDivider(dateLabel) {
 function renderOrderDetail(order) {
   el("order-number").textContent = order.order_name;
 
-  const customerContainer = el("order-customer");
-  customerContainer.innerHTML = "";
-  if (order.customer_name || order.address_line1 || order.city) {
-    const heading = document.createElement("h4");
-    heading.textContent = "Customer Details";
-    customerContainer.appendChild(heading);
-    const custFields = [
-      ["Name", order.customer_name],
-      ["Address", [order.address_line1, order.address_line2].filter(Boolean).join(", ")],
-      ["City", order.city],
-      ["State", order.state],
-      ["Pincode", order.postal_code],
-    ];
-    for (const [label, value] of custFields) {
-      if (!value) continue;
-      const row = document.createElement("div");
-      row.className = "order-field";
-      row.innerHTML = "<span class='label'>" + label + ":</span> ";
-      row.appendChild(document.createTextNode(value));
-      customerContainer.appendChild(row);
-    }
-  }
+  // Customer Details + Tags are rendered (and made editable) by order_edit.js at the end of this
+  // function, into #order-customer and #order-tags. Kept there so the edit code stays isolated.
 
   const productsContainer = el("order-products");
   productsContainer.innerHTML = "";
@@ -458,7 +438,6 @@ function renderOrderDetail(order) {
     ["Cancelled", order.cancelled_at ? "yes" : "no"],
     ["Payment", order.is_cod ? "COD" : "prepaid"],
     ["Amount", order.total_amount ? order.total_amount + " " + (order.total_currency || "") : "-"],
-    ["Tags", order.tags && order.tags.length ? order.tags.join(", ") : "-"],
     ["Courier", order.tracking_company || "-"],
     ["Tracking #", order.tracking_number || "-"],
   ];
@@ -487,6 +466,44 @@ function renderOrderDetail(order) {
   }
 
   renderExchangeDetail(order);
+
+  // Editable Customer Details + Tags (order_edit.js). Guarded so a missing script never breaks
+  // the rest of the panel. reload re-fetches the thread so the panel re-renders Shopify's truth.
+  if (window.OrderEdit) {
+    window.OrderEdit.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
+
+  // Manual "Start exchange" action (exchange_start.js). Guarded like OrderEdit so a missing script
+  // never breaks the rest of the panel.
+  if (window.ExchangeStart) {
+    window.ExchangeStart.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
+
+  // Admin Order Details write actions (order_fulfil.js / order_paid.js / order_cancel.js). Each is
+  // guarded like OrderEdit so a missing script never breaks the rest of the panel; each re-fetches
+  // + ownership-checks + re-validates the order server-side and reloads the thread on success.
+  const actionCtx = {
+    threadId: currentThreadId,
+    reload: () => loadThread(currentThreadId, currentPhone),
+  };
+  if (window.OrderFulfil) window.OrderFulfil.render(order, actionCtx);
+  if (window.OrderPaid) window.OrderPaid.render(order, actionCtx);
+  if (window.OrderCancel) window.OrderCancel.render(order, actionCtx);
+
+  // Editable Products + Amount (order_items_edit.js). Guarded like the others so a missing script
+  // never breaks the panel. reload re-fetches the thread so the panel re-renders Shopify's truth.
+  if (window.OrderItemsEdit) {
+    window.OrderItemsEdit.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
 }
 
 // The 6 fixed stages of ExchangeStatus (app/core/exchange_models.py) -- no courier/QC
@@ -601,8 +618,19 @@ function renderOrderPanel(orders) {
     el("order-number").textContent = "";
     el("order-customer").innerHTML = "";
     el("order-products").innerHTML = "";
+    if (el("order-items-edit")) el("order-items-edit").innerHTML = "";
+    // Clear the action panels too (Dispatch / Mark-as-paid / Cancel): leaving a previous customer's
+    // action controls on screen is a wrong-customer mutation risk (fix I).
+    if (el("order-fulfil")) el("order-fulfil").innerHTML = "";
+    if (el("order-paid")) el("order-paid").innerHTML = "";
+    if (el("order-cancel")) el("order-cancel").innerHTML = "";
+    if (el("order-tags")) el("order-tags").innerHTML = "";
     el("order-exchange").innerHTML = "";
     el("order-exchange").style.display = "none";
+    if (el("order-exchange-start")) {
+      el("order-exchange-start").innerHTML = "";
+      el("order-exchange-start").style.display = "none";
+    }
     return;
   }
   empty.style.display = "none";
@@ -700,6 +728,85 @@ const FILTERS = [
   { id: "exchange_processed", label: "Exchanged", predicate: (t) => !!t.exchange_processed },
 ];
 let activeFilterId = "all";
+// Template dropdown selection ("" = All templates). Kept as module state so it survives the
+// renderFilterChips() rebuild on every poll/page render (the dropdown's DOM is recreated each time,
+// like the chips, but its value is restored from here).
+let templateFilterValue = "";
+
+// Readable labels for the v2 templates (app/channels/v2_templates.py); Meta's approved copy isn't
+// exposed to this page. Only v2 templates are listed here and offered in the dropdown (owner
+// decision 2026-12-22): v1 names still appear in older threads' templates_sent but are filtered out
+// (see isV2TemplateName) so each readable label shows once, not duplicated by a v1 + v2 pair. Any
+// future v2 template falls back to underscores -> spaces, first letter capitalized, until labelled.
+// Kept in sync by test_template_filter_js.py, which fails if any V2_* constant has no label here.
+const TEMPLATE_LABELS = {
+  v2_address: "Address confirmation",
+  v2_pincode_warning: "Pincode warning",
+  v2_prepaid: "Prepaid order",
+  v2_cod: "COD confirmation",
+  v2_dispatched: "Dispatched",
+  v2_out_for_delivery: "Out for delivery",
+  v2_delivered: "Delivered",
+  v2_delayed: "Delayed in transit",
+  v2_in_city: "In your city",
+  v2_rto: "Returned (RTO)",
+};
+
+function templateLabel(name) {
+  if (TEMPLATE_LABELS[name]) return TEMPLATE_LABELS[name];
+  const spaced = String(name).replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+// The single allowlist for the Template dropdown: a v2 template name carries the `v2_` prefix (the
+// V2_* constants in app/channels/v2_templates.py). Using the prefix means a future v2 template shows
+// automatically, and v1 names (cod_confirmation, order_shipped, ...) are excluded without a list.
+function isV2TemplateName(name) {
+  return typeof name === "string" && name.startsWith("v2_");
+}
+
+function distinctTemplateNames(threads) {
+  const names = new Set();
+  for (const t of threads) {
+    for (const name of (t.templates_sent || [])) {
+      if (isV2TemplateName(name)) names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
+function renderTemplateFilter(container) {
+  // Appended after the chips so it wraps onto its own line with them at the narrow (~400px) pane
+  // width. Like the chips, this filter is purely client-side: it narrows the LOADED threads (see
+  // applyThreadFilters), it does not re-query the server. Options are the distinct template names
+  // seen across all loaded threads PLUS the current selection even when no loaded thread carries it
+  // right now (a poll refreshing only newer rows must never drop the chosen option and silently
+  // widen the view back to "All templates"); selection is restored from templateFilterValue.
+  // A selection persisted from the old v1 dropdown (or any non-v2 name) snaps back to "All
+  // templates" rather than lingering as a dead option that would hide every thread.
+  if (templateFilterValue && !isV2TemplateName(templateFilterValue)) templateFilterValue = "";
+  const names = distinctTemplateNames(allThreads);
+  if (templateFilterValue && !names.includes(templateFilterValue)) names.push(templateFilterValue);
+  const select = document.createElement("select");
+  select.id = "template-filter";
+  select.className = "template-filter";
+  const allOpt = document.createElement("option");
+  allOpt.value = "";
+  allOpt.textContent = "All templates";
+  select.appendChild(allOpt);
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = templateLabel(name);
+    select.appendChild(opt);
+  }
+  select.value = templateFilterValue;
+  select.addEventListener("change", () => {
+    templateFilterValue = select.value;
+    renderThreadRows(applyThreadFilters(allThreads));
+  });
+  container.appendChild(select);
+}
 
 function renderFilterChips() {
   const container = el("thread-filters");
@@ -719,13 +826,19 @@ function renderFilterChips() {
     });
     container.appendChild(btn);
   }
+  renderTemplateFilter(container);
 }
 
 function applyThreadFilters(threads) {
   // Search is now server-side (the `q` query param), so a match over the loaded page can no longer
-  // hide older chats -- only the client-only chips (Unread / Handed to human) filter here.
+  // hide older chats -- only the client-only chips (Unread / Handed to human) and the Template
+  // dropdown filter here. The template filter combines with the active chip (both must match).
   const chip = FILTERS.find((f) => f.id === activeFilterId) || FILTERS[0];
-  return threads.filter((t) => chip.predicate(t));
+  return threads.filter(
+    (t) =>
+      chip.predicate(t) &&
+      (templateFilterValue === "" || (t.templates_sent || []).includes(templateFilterValue))
+  );
 }
 
 // The full set of threads currently loaded into the pane: the first page plus every "Load older"
@@ -1030,8 +1143,11 @@ let threadSnapshotKey = "";
 let threadActivitySnapshot = null;
 
 function threadListKey(threads) {
+  // templates_sent is folded in so a NEW template send to an already-loaded thread flips the key
+  // and the poll re-renders -- keeping the Template dropdown's option list fresh (per the
+  // error_learnings lesson: a diff key must cover every field the UI renders).
   return threads
-    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted)
+    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted + ":" + (t.templates_sent || []).join(","))
     .join("|");
 }
 

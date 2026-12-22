@@ -283,6 +283,10 @@ class OrderActionEntry:
     action: str
     result: str
     created_at: str | None
+    # The row's free-form ``user_errors_json`` payload column (reused to carry an admin-authored
+    # customer-facing cancel reason, core/cancel_source). Populated only by readers that SELECT it
+    # (find_order_actions_by_order_gid); defaulted None so existing construction sites stay valid.
+    detail: str | None = None
 
 
 # find_last_v2_outbound only looks back this far: a language switch weeks after the last
@@ -501,8 +505,8 @@ class IngestStore(Protocol):
 
     # Stamps pincode_status / pincode_checked_at. For a hard status (invalid, state_mismatch) the
     # warning due time keeps an existing value else takes ``warn_due_at`` (a re-check never pushes
-    # it back); every other status (ok, city_mismatch, unlisted, skipped, gave_up) clears it. Deliberately
-    # does NOT touch updated_at: the reminder sweep ages off that column.
+    # it back); every other status (ok, city_mismatch, unlisted, skipped, gave_up) clears it.
+    # Deliberately does NOT touch updated_at: the reminder sweep ages off that column.
     async def record_pincode_check(
         self, order_gid: str, status: str, now: datetime, warn_due_at: datetime | None
     ) -> None: ...
@@ -602,6 +606,15 @@ class IngestStore(Protocol):
     async def find_outbound_by_phone(
         self, phone_e164: str, limit: int = 100
     ) -> list[OutboundEntry]: ...
+
+    # Page-wide batched template-name lookup for the admin thread-list Template filter: returns
+    # {phone_e164: sorted distinct template names} across outbound rows that ACTUALLY went out
+    # (state == 'sent', the same "went out" definition find_last_v2_outbound uses -- a queued /
+    # suppressed / failed / undeliverable row never reached the customer). The template name lives
+    # in payload_json under "template" (language is a separate field, so Hindi and English sends of
+    # the same template collapse to one name). A phone with no such row is absent from the dict;
+    # an empty `phones` returns {}. ONE round trip, mirroring ExchangeStore.list_for_phones.
+    async def templates_sent_by_phones(self, phones: list[str]) -> dict[str, list[str]]: ...
 
     async def save_inbound_image(
         self, phone_e164: str, wamid: str, mime_type: str, image_bytes: bytes
@@ -955,6 +968,19 @@ class ConversationStore(Protocol):
     async def thread_activity(self, conversation_id: int) -> ThreadActivity | None: ...
 
 
+class ExchangeOrderConflict(Exception):
+    """An exchange request already exists for this ``order_gid``.
+
+    Raised by ``ExchangeStore.create`` when the ``ux_exchange_requests_active_order`` unique index
+    (or the in-memory equivalent) rejects a second row for the same order, so a race between two
+    concurrent creates surfaces as a typed conflict here rather than leaking an asyncpg
+    ``UniqueViolationError`` to the caller."""
+
+    def __init__(self, order_gid: str) -> None:
+        super().__init__(f"an exchange request already exists for {order_gid}")
+        self.order_gid = order_gid
+
+
 class ExchangeStore(Protocol):
     """Size-exchange requests: create, look up by customer phone, advance status/tracking.
 
@@ -972,6 +998,12 @@ class ExchangeStore(Protocol):
     ) -> ExchangeRequest: ...
 
     async def list_for_phone(self, phone_e164: str) -> list[ExchangeRequest]: ...
+
+    # The single exchange request for one order, regardless of phone or status (the unique index is
+    # on order_gid alone). Used by the admin "Start exchange" duplicate guard so an order already
+    # under exchange by ANOTHER phone is still found, and to re-read the winner after a create race
+    # loses on the unique index. None when the order has no exchange request.
+    async def get_by_order_gid(self, order_gid: str) -> ExchangeRequest | None: ...
 
     # Page-wide batched list_for_phone for the admin thread LIST (2026-08-29 egress work):
     # {phone_e164: [ExchangeRequest, ...]} for every phone, in ONE round trip. A phone with no

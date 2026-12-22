@@ -236,7 +236,9 @@ def test_chats_page_has_customer_details_container(client: TestClient) -> None:
 
 
 def test_chats_js_renders_customer_address_fields(client: TestClient) -> None:
-    resp = client.get("/admin/ui/chats.js")
+    # The Customer Details rendering moved to order_edit.js (editable panel, sub-project A);
+    # chats.js now delegates that section to it.
+    resp = client.get("/admin/ui/order_edit.js")
     js = resp.text
     assert "customer_name" in js
     assert "address_line1" in js
@@ -396,6 +398,29 @@ def test_chats_js_renders_customer_image_bubbles(client: TestClient) -> None:
     assert "bubble-image" in html
 
 
+def test_exchange_start_js_served_and_calls_the_exchange_endpoint(client: TestClient) -> None:
+    # Manual "Start exchange" action (sub-project B): its own script posts to the exchange endpoint
+    # and exposes the ExchangeStart global that chats.js calls.
+    r = client.get("/admin/ui/exchange_start.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "/exchange" in js
+    assert "window.ExchangeStart" in js
+    assert "override" in js  # the Start-anyway override path exists client-side
+
+
+def test_chats_page_has_exchange_start_container_and_script(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    assert 'id="order-exchange-start"' in html
+    assert 'src="exchange_start.js"' in html
+
+
+def test_chats_js_renders_exchange_start(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    assert "window.ExchangeStart" in js
+    assert "order-exchange-start" in js
+
+
 def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> None:
     # The reply box used to be a single-line <input>, so typing a long message scrolled earlier
     # text out of view. It's now a <textarea> that grows with content (up to a cap, then scrolls
@@ -406,3 +431,48 @@ def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> No
     js = client.get("/admin/ui/chats.js").text
     assert "autoGrowReplyInput" in js
     assert "e.shiftKey" in js
+
+
+def test_chats_js_has_template_filter_dropdown(client: TestClient) -> None:
+    # A "Template" dropdown next to the chips filters threads to those sent a chosen template
+    # (Hindi + English together -- the filter is by template NAME, not language). "All templates"
+    # is the default option; selection is held in templateFilterValue so it survives re-renders.
+    js = client.get("/admin/ui/chats.js").text
+    assert "template-filter" in js
+    assert "templateFilterValue" in js
+    assert "distinctTemplateNames" in js
+    assert "All templates" in js
+    assert "templates_sent" in js
+
+
+def test_chats_js_template_filter_combines_with_chips(client: TestClient) -> None:
+    # The template dropdown must AND with the active chip predicate in applyThreadFilters, not
+    # replace it, so "Unread" + "COD confirmation" shows only unread COD-sent threads.
+    js = client.get("/admin/ui/chats.js").text
+    assert "chip.predicate(t)" in js
+    assert 'templateFilterValue === ""' in js
+
+
+def test_chats_js_template_filter_is_v2_only(client: TestClient) -> None:
+    # The Template dropdown lists only v2 templates (owner decision 2026-12-22): the v2_ prefix
+    # allowlist gates the options and every old v1 label key was dropped, so no readable label
+    # (e.g. "COD confirmation") appears twice from a v1 + v2 pair.
+    js = client.get("/admin/ui/chats.js").text
+    assert "isV2TemplateName" in js
+    assert 'startsWith("v2_")' in js
+    for v1_label_key in (
+        "cod_confirmation:",
+        "cod_confirmmsg:",
+        "cod_cancel:",
+        "prepaid_order:",
+        "order_shipped:",
+        "order_delivered:",
+        "order_out_for_delivery:",
+        "order_delayed_in_transit:",
+    ):
+        assert v1_label_key not in js
+
+
+def test_chats_html_has_template_filter_css(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    assert ".template-filter" in html

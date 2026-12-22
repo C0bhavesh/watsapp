@@ -42,6 +42,7 @@ def test_cancelled_order_is_not_eligible() -> None:
     result = check_exchange_eligibility(order, now=datetime(2026, 8, 10, tzinfo=UTC))
     assert result.eligible is False
     assert "cancelled" in result.reason
+    assert result.code == "cancelled"
 
 
 def test_undelivered_order_is_not_eligible() -> None:
@@ -49,6 +50,7 @@ def test_undelivered_order_is_not_eligible() -> None:
     result = check_exchange_eligibility(order, now=datetime(2026, 8, 10, tzinfo=UTC))
     assert result.eligible is False
     assert "not been delivered" in result.reason
+    assert result.code == "not_delivered"
 
 
 def test_delivered_within_window_is_eligible() -> None:
@@ -57,6 +59,15 @@ def test_delivered_within_window_is_eligible() -> None:
     result = check_exchange_eligibility(order, now=now)
     assert result.eligible is True
     assert "2026-08-10" in result.reason
+    assert result.code == "eligible"
+
+
+def test_outside_window_has_outside_window_code() -> None:
+    order = _order(fulfillments=(_delivered("2026-08-10T00:00:00+00:00"),))
+    now = datetime(2026, 8, 12, 0, 1, tzinfo=UTC)  # 48h1m later
+    result = check_exchange_eligibility(order, now=now)
+    assert result.eligible is False
+    assert result.code == "outside_window"
 
 
 def test_delivered_exactly_at_the_48_hour_boundary_is_still_eligible() -> None:

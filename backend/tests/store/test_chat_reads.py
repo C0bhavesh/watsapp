@@ -1141,3 +1141,120 @@ async def test_exchange_list_for_phones_empty_returns_empty() -> None:
     store = InMemoryExchangeStore()
     assert await store.list_for_phones([]) == {}
     assert await store.latest_activity_for_phone("+910000000000") is None
+
+
+# --- IngestStore.templates_sent_by_phones (admin thread-list Template filter) ---
+
+
+async def _enqueue_sent_template(
+    store: InMemoryIngestStore,
+    dedupe_key: str,
+    phone_e164: str,
+    payload_json: str,
+    *,
+    mark: str = "sent",
+) -> None:
+    rid = await store.enqueue_outbound(
+        OutboundDraft(
+            dedupe_key=dedupe_key,
+            kind="order_confirmation",
+            phone_e164=phone_e164,
+            payload_json=payload_json,
+        )
+    )
+    assert rid is not None
+    if mark == "sent":
+        await store.mark_outbound_sent(rid, f"wamid.{dedupe_key}")
+    elif mark == "suppressed":
+        await store.mark_outbound_suppressed(rid)
+    elif mark == "undeliverable":
+        await store.mark_outbound_undeliverable(rid, "131026")
+    # mark == "queued": left queued (never sent)
+
+
+async def test_templates_sent_by_phones_groups_distinct_sorted_names() -> None:
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(store, "a1", "+919664290413", '{"template": "cod_confirmation"}')
+    await _enqueue_sent_template(store, "a2", "+919664290413", '{"template": "prepaid_order"}')
+    await _enqueue_sent_template(store, "b1", "+911111111111", '{"template": "order_shipped"}')
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413", "+911111111111"])
+
+    assert by_phone["+919664290413"] == ["cod_confirmation", "prepaid_order"]
+    assert by_phone["+911111111111"] == ["order_shipped"]
+
+
+async def test_templates_sent_by_phones_dedupes_hindi_and_english_same_name() -> None:
+    # Hindi and English sends of the SAME template share a template NAME (language is a separate
+    # payload field) -> one entry, so picking a template surfaces both-language customers at once.
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(
+        store, "h", "+919664290413", '{"template": "cod_confirmation", "language": "hi"}'
+    )
+    await _enqueue_sent_template(
+        store, "e", "+919664290413", '{"template": "cod_confirmation", "language": "en"}'
+    )
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413"])
+
+    assert by_phone["+919664290413"] == ["cod_confirmation"]
+
+
+async def test_templates_sent_by_phones_excludes_not_sent_states() -> None:
+    # Only sends that ACTUALLY went out (state == "sent") count -- a queued/suppressed/undeliverable
+    # row never reached the customer, so it must not surface the template.
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(
+        store, "q", "+919664290413", '{"template": "cod_confirmation"}', mark="queued"
+    )
+    await _enqueue_sent_template(
+        store, "s", "+919664290413", '{"template": "prepaid_order"}', mark="suppressed"
+    )
+    await _enqueue_sent_template(
+        store, "u", "+919664290413", '{"template": "order_shipped"}', mark="undeliverable"
+    )
+    await _enqueue_sent_template(
+        store, "ok", "+919664290413", '{"template": "order_delivered"}', mark="sent"
+    )
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413"])
+
+    assert by_phone["+919664290413"] == ["order_delivered"]
+
+
+async def test_templates_sent_by_phones_phone_with_no_sent_template_absent() -> None:
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(
+        store, "q", "+919664290413", '{"template": "cod_confirmation"}', mark="queued"
+    )
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413", "+911111111111"])
+
+    assert by_phone == {}
+
+
+async def test_templates_sent_by_phones_unlisted_phone_excluded() -> None:
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(store, "a", "+919664290413", '{"template": "cod_confirmation"}')
+    await _enqueue_sent_template(store, "b", "+911111111111", '{"template": "prepaid_order"}')
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413"])
+
+    assert set(by_phone) == {"+919664290413"}
+
+
+async def test_templates_sent_by_phones_empty_phones_returns_empty() -> None:
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(store, "a", "+919664290413", '{"template": "cod_confirmation"}')
+    assert await store.templates_sent_by_phones([]) == {}
+
+
+async def test_templates_sent_by_phones_malformed_or_missing_template_skipped() -> None:
+    store = InMemoryIngestStore()
+    await _enqueue_sent_template(store, "bad", "+919664290413", "not json")
+    await _enqueue_sent_template(store, "notemplate", "+919664290413", '{"body_params": {}}')
+    await _enqueue_sent_template(store, "good", "+919664290413", '{"template": "cod_confirmation"}')
+
+    by_phone = await store.templates_sent_by_phones(["+919664290413"])
+
+    assert by_phone["+919664290413"] == ["cod_confirmation"]

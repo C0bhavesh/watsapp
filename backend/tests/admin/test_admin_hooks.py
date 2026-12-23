@@ -36,16 +36,7 @@ def test_page_keeps_js_hook_ids(client: TestClient, page: str, ids: list[str]) -
     assert not missing, missing
 
 
-@pytest.mark.parametrize(
-    "page",
-    [
-        "chats.html",
-        pytest.param(
-            "",
-            marks=pytest.mark.xfail(reason="settings page migrated in Task 8", strict=True),
-        ),
-    ],
-)
+@pytest.mark.parametrize("page", ["chats.html", ""])
 def test_page_links_design_system_and_has_no_inline_style_block(
     client: TestClient, page: str
 ) -> None:
@@ -53,3 +44,57 @@ def test_page_links_design_system_and_has_no_inline_style_block(
     assert 'href="tokens.css"' in html
     assert 'href="base.css"' in html
     assert "<style>" not in html
+
+
+def test_settings_page_links_admin_css_and_has_no_inline_style_attribute(
+    client: TestClient,
+) -> None:
+    html = client.get("/admin/ui/").text
+    assert 'href="admin.css"' in html
+    assert " style=" not in html
+
+
+def test_settings_page_has_section_index_linking_every_card(client: TestClient) -> None:
+    html = client.get("/admin/ui/").text
+    assert '<nav class="section-index"' in html
+    for card in (
+        "shopify-card wa-card llm-card knowledge-card alias-card controls-card views-card"
+    ).split():
+        assert f'href="#{card}"' in html
+        assert f'id="{card}"' in html
+    assert html.count('class="card-desc"') == 7
+
+
+def test_settings_page_uses_dark_brand_mark_with_dimensions(client: TestClient) -> None:
+    html = client.get("/admin/ui/").text
+    assert html.count('src="brand-mark-dark.png"') == 2
+    assert 'src="brand-mark.png"' not in html
+    assert client.get("/admin/ui/brand-mark-dark.png").status_code == 200
+
+
+def test_section_index_script_is_served_and_registered(client: TestClient) -> None:
+    assert 'src="section_index.js"' in client.get("/admin/ui/").text
+    r = client.get("/admin/ui/section_index.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "IntersectionObserver" in js
+    assert "fetch(" not in js and "XMLHttpRequest" not in js
+
+
+def test_admin_css_keeps_js_toggled_classes_and_visible_focus(client: TestClient) -> None:
+    css = client.get("/admin/ui/admin.css").text
+    for sel in (
+        ".screen.active",
+        ".badge.on",
+        ".status.ok",
+        ".status.err",
+        ".status.warn",
+        ".tabs button.active",
+        ".kn-pane.active",
+        "button.small",
+        ".row-size",
+        ".section-index a.active",
+    ):
+        assert sel in css
+    assert "outline: none" not in css and "outline:none" not in css
+    assert "prefers-reduced-motion" in css

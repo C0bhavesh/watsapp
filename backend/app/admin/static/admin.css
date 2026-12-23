@@ -1,0 +1,110 @@
+/* Settings page (index.html). Tokens and shared components come from tokens.css / base.css. */
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.screen { display: none; }
+.screen.active { display: block; }
+
+/* ---- login ---- */
+#login-screen.active { display: flex; min-height: 100vh; align-items: center;
+  justify-content: center; padding: var(--s-4); }
+.login-card { width: 100%; max-width: 360px; padding: var(--s-6) var(--s-5);
+  border-radius: var(--r-lg); }
+.login-logo { display: block; margin: 0 auto var(--s-4); max-width: 100%; height: auto; }
+.login-title { font-size: 1.4rem; text-align: center; margin-bottom: var(--s-5); }
+.login-card .btn { width: 100%; }
+.login-card .status { min-height: 1.3rem; text-align: center; }
+
+/* ---- shell: sticky section index + sections ---- */
+#panel-screen { padding: var(--s-5) var(--s-5) 4rem; }
+.shell { display: grid; grid-template-columns: 220px minmax(0, 860px); gap: var(--s-6);
+  justify-content: center; align-items: start; max-width: 1180px; margin: 0 auto; }
+.section-index { position: sticky; top: 2rem; }
+.index-logo { display: block; max-width: 100%; height: auto; margin-bottom: var(--s-5); }
+.section-index ul { list-style: none; border-left: 1px solid var(--c-line); }
+.section-index a { display: block; padding: 0.4rem 0 0.4rem var(--s-4); margin-left: -1px;
+  border-left: 3px solid transparent; color: var(--c-muted); text-decoration: none;
+  font-size: 0.85rem; font-weight: 500; }
+.section-index a:hover { color: var(--c-primary); }
+.section-index a.active { color: var(--c-primary); font-weight: 600;
+  border-left-color: var(--c-focus); }
+
+.page-title { font-size: 1.6rem; margin-bottom: var(--s-5); }
+.sections .card { margin-bottom: var(--s-5); scroll-margin-top: var(--s-5); }
+.sections .card:target { border-color: var(--c-focus); }
+.card h2 { font-size: 1.2rem; margin-bottom: var(--s-1); }
+.card-desc { color: var(--c-muted); font-size: 0.85rem; margin-bottom: var(--s-4); }
+.sub-heading { font-size: 1rem; margin: var(--s-4) 0 var(--s-2); }
+.field-label { display: block; font-size: 0.8rem; font-weight: 500; color: var(--c-muted);
+  margin-bottom: 0.3rem; }
+
+/* ---- forms ---- */
+textarea { resize: vertical; min-height: 110px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--s-4); }
+.grid2-spaced { margin-top: var(--s-4); }
+.field-spaced { margin-top: var(--s-4); }
+.save-row { margin-top: var(--s-4); }
+.checks { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); }
+.check { display: flex; align-items: center; gap: var(--s-2); margin: 0; font-size: 0.85rem;
+  color: var(--c-text); }
+.check input { width: auto; }
+
+/* ---- status line (classes toggled by admin.js) ---- */
+.status { font-size: 0.8rem; margin-top: var(--s-2); min-height: 1.1rem; color: var(--c-muted); }
+.status.ok { color: var(--c-ok); }
+.status.err { color: var(--c-danger); }
+.status.warn { color: var(--c-warn); }
+
+/* ---- badges (admin.js sets "badge" or "badge on") ---- */
+.badge { margin-bottom: var(--s-4); }
+.badge.on { background: rgba(47, 107, 63, 0.12); color: var(--c-ok); }
+
+/* ---- small buttons (also created by admin.js with class "small") ---- */
+button.small { font: inherit; font-size: 0.78rem; font-weight: 500; padding: 0.25rem 0.7rem;
+  border-radius: var(--r-sm); border: 1px solid var(--c-primary); background: transparent;
+  color: var(--c-primary); cursor: pointer; }
+button.small:hover { background: var(--c-primary-tint); }
+#views-refresh { margin-bottom: var(--s-2); }
+#faq-add, #pat-add, #sc-add { margin-top: var(--s-1); }
+
+/* ---- knowledge tabs (class "active" toggled by admin.js) ---- */
+.tabs { gap: var(--s-1) var(--s-5); }
+.tabs button { font: inherit; font-size: 0.85rem; font-weight: 500; padding: 0.5rem 0;
+  margin-bottom: -1px; background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--c-muted); cursor: pointer; }
+.tabs button:hover { color: var(--c-primary); }
+.tabs button.active { color: var(--c-primary); font-weight: 600;
+  border-bottom-color: var(--c-primary); }
+.kn-pane { display: none; }
+.kn-pane.active { display: block; }
+
+/* ---- knowledge editor rows (built by admin.js) ---- */
+.row { display: grid; grid-template-columns: 1fr 1fr auto; gap: var(--s-2);
+  margin-bottom: var(--s-2); align-items: center; }
+.row3 { display: grid; grid-template-columns: 1fr 2fr 2fr auto; gap: var(--s-2);
+  margin-bottom: var(--s-2); align-items: center; }
+.row-size { display: grid; grid-template-columns: 0.6fr repeat(6, 1fr) auto auto; gap: var(--s-2);
+  margin-bottom: var(--s-2); align-items: center; }
+.row-size label { display: flex; align-items: center; gap: var(--s-1); margin: 0;
+  font-size: 0.78rem; white-space: nowrap; }
+.row-size label input { width: auto; }
+
+/* ---- tables ---- */
+.scroll { overflow-x: auto; }
+
+@media (max-width: 1100px) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); max-width: 860px; }
+  .section-index { position: static; }
+  .index-logo { margin-bottom: var(--s-3); }
+  .section-index ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); border-left: 0;
+    border-bottom: 1px solid var(--c-line); }
+  .section-index a { margin: 0; padding: 0.4rem 0; border-left: 0;
+    border-bottom: 3px solid transparent; }
+  .section-index a.active { border-bottom-color: var(--c-focus); }
+}
+@media (max-width: 700px) {
+  #panel-screen { padding: var(--s-4) var(--s-3) 3rem; }
+  .grid2 { grid-template-columns: 1fr; }
+  .row, .row3 { grid-template-columns: 1fr; }
+  .row-size { grid-template-columns: repeat(2, 1fr); }
+}

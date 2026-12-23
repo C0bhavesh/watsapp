@@ -485,6 +485,15 @@ function renderOrderDetail(order) {
     });
   }
 
+  // Manual "Start return" action (return_start.js, sub-project C). Guarded like the others; the
+  // module itself only renders the button for a delivered, non-cancelled order.
+  if (window.ReturnStart) {
+    window.ReturnStart.render(order, {
+      threadId: currentThreadId,
+      reload: () => loadThread(currentThreadId, currentPhone),
+    });
+  }
+
   // Admin Order Details write actions (order_fulfil.js / order_paid.js / order_cancel.js). Each is
   // guarded like OrderEdit so a missing script never breaks the rest of the panel; each re-fetches
   // + ownership-checks + re-validates the order server-side and reloads the thread on success.
@@ -630,6 +639,10 @@ function renderOrderPanel(orders) {
     if (el("order-exchange-start")) {
       el("order-exchange-start").innerHTML = "";
       el("order-exchange-start").style.display = "none";
+    }
+    if (el("order-return")) {
+      el("order-return").innerHTML = "";
+      el("order-return").style.display = "none";
     }
     return;
   }

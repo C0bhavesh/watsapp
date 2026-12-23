@@ -33,6 +33,10 @@ from app.shopify.models import (
     Order,
     Product,
     ProductVariantInfo,
+    ReturnableLineItem,
+    ReturnContext,
+    ReturnInfo,
+    ReturnLineItemInput,
     ShippingAddress,
     normalize_order_name,
 )
@@ -242,6 +246,36 @@ _ITEMS_EDIT_ADD_CUSTOM = (
 # shipping); also the description on a lowering line-item discount. No customer notice (owner).
 _PRICE_ADJUSTMENT_TITLE = "Price adjustment"
 
+# ------------------------------------------------------------------------- returns (sub-project C)
+# UNVERIFIED-AGAINST-LIVE-SCHEMA: the Shopify MCP schema tool is not available, so the
+# field/arg/enum names in THIS block (the returnable-fulfillments + returns read and the
+# returnCreate mutation) are taken from Shopify's public Admin API docs and have NOT been
+# introspected on this store. Every
+# guessed name is isolated here so a go-live verification touches one place; see the GO-LIVE
+# checklist in docs. Reading returns needs the ``read_returns`` scope and ``returnCreate`` needs
+# ``write_returns`` -- a missing scope surfaces as a generic ACCESS_DENIED / "Shopify rejected the
+# change", NOT as an empty result.
+#
+# One read gives both the order's existing returns (to refuse a second return/exchange on top of an
+# open one) and its still-returnable lines with their REMAINING returnable quantity (Shopify nets
+# out anything already returned/requested). ``returnableFulfillmentLineItems.quantity`` is that
+# remaining amount -- the authoritative upper bound for a new return of the line.
+_RETURN_CONTEXT_QUERY = (
+    "query($id: ID!) { order(id: $id) { "
+    "returns(first: 20) { nodes { id status } } "
+    "returnableFulfillments(first: 20) { nodes { "
+    "returnableFulfillmentLineItems(first: 50) { nodes { "
+    "quantity fulfillmentLineItem { id lineItem { title variant { title } } } } } } } } }"
+)
+# returnCreate records a return against fulfillment line items. notifyCustomer is deliberately NOT
+# sent: ``returnCreate`` records the return without messaging the customer (owner decision: no
+# customer message anywhere in this flow), and adding an unverified ``notifyCustomer`` field would
+# risk breaking the whole mutation -- confirm on go-live that returnCreate sends no customer notice.
+_RETURN_CREATE = (
+    "mutation($returnInput: ReturnInput!) { returnCreate(returnInput: $returnInput) { "
+    "return { id status } userErrors { field message } } }"
+)
+
 
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
     errors = node.get("userErrors") or []
@@ -405,6 +439,48 @@ def _fulfillments_from_node(node: dict[str, Any]) -> tuple[Fulfillment, ...]:
             )
         )
     return tuple(result)
+
+
+def _return_context_from_node(node: dict[str, Any]) -> ReturnContext:
+    """Parse the order node of ``_RETURN_CONTEXT_QUERY`` into a ``ReturnContext``.
+
+    Every level is guarded so a short/odd payload degrades to empty tuples rather than raising. A
+    returnable line with no fulfillment-line-item id is skipped (it cannot be returned against)."""
+    return_nodes = (node.get("returns") or {}).get("nodes") or []
+    open_returns = tuple(
+        ReturnInfo(gid=str(r.get("id") or ""), status=r.get("status"))
+        for r in return_nodes
+        if isinstance(r, dict) and r.get("id")
+    )
+    lines: list[ReturnableLineItem] = []
+    fulfillment_nodes = (node.get("returnableFulfillments") or {}).get("nodes") or []
+    for rf in fulfillment_nodes:
+        if not isinstance(rf, dict):
+            continue
+        line_nodes = (rf.get("returnableFulfillmentLineItems") or {}).get("nodes") or []
+        for rl in line_nodes:
+            if not isinstance(rl, dict):
+                continue
+            fli = rl.get("fulfillmentLineItem")
+            if not isinstance(fli, dict) or not fli.get("id"):
+                continue
+            raw_line_item = fli.get("lineItem")
+            line_item: dict[str, Any] = raw_line_item if isinstance(raw_line_item, dict) else {}
+            raw_variant = line_item.get("variant")
+            variant: dict[str, Any] = raw_variant if isinstance(raw_variant, dict) else {}
+            try:
+                quantity = int(rl.get("quantity") or 0)
+            except (TypeError, ValueError):
+                quantity = 0
+            lines.append(
+                ReturnableLineItem(
+                    fulfillment_line_item_gid=str(fli["id"]),
+                    quantity=quantity,
+                    title=str(line_item.get("title") or ""),
+                    variant_title=variant.get("title"),
+                )
+            )
+    return ReturnContext(open_returns=open_returns, returnable_line_items=tuple(lines))
 
 
 def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
@@ -604,6 +680,20 @@ class ShopifyClient:
         if not isinstance(node, dict):
             return ()
         return _fulfillments_from_node(node)
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        """An order's existing returns + still-returnable lines, in one live read.
+
+        AUTHORITATIVE (unlike ``get_order_fulfillments``, which swallows errors): the admin return
+        gate must refuse on a failed read, never silently allow, so any ``ShopifyError`` (including
+        the ACCESS_DENIED a missing ``read_returns`` scope produces) propagates to the caller. See
+        ``_RETURN_CONTEXT_QUERY`` for the unverified-schema caveat. ``quantity`` on each returnable
+        line is the REMAINING returnable amount (Shopify nets out already-returned/requested)."""
+        data = await self._graphql(_RETURN_CONTEXT_QUERY, {"id": gid})
+        node = data.get("order")
+        if not isinstance(node, dict):
+            return ReturnContext(open_returns=(), returnable_line_items=())
+        return _return_context_from_node(node)
 
     async def get_product_image_url(
         self, product_gid: str, variant_gid: str | None = None
@@ -1045,6 +1135,37 @@ class ShopifyClient:
             _ORDER_UPDATE_NOTE, {"input": {"id": auth.order.gid, "note": note}}
         )
         _raise_on_user_errors(data.get("orderUpdate") or {})
+
+    async def create_return(
+        self, auth: AuthorizedOrder, items: Sequence[ReturnLineItemInput]
+    ) -> ReturnInfo:
+        """Record a Shopify return for ``auth.order`` against the given fulfillment line items.
+
+        Records the return ONLY -- no refund, no restock, no customer message (owner decision).
+        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). ``userErrors`` surface as
+        ``ShopifyUserError`` (safe to show); a top-level GraphQL error stays a
+        ``ShopifyGraphQLError`` (never leaked). See ``_RETURN_CREATE`` for the caveat: the
+        ``returnInput`` arg, ``ReturnLineItemInput`` keys and ``ReturnReason`` values are confirmed
+        on go-live.
+        The returned ``ReturnInfo`` is Shopify's committed return id + status."""
+        return_line_items: list[dict[str, Any]] = []
+        for item in items:
+            line: dict[str, Any] = {
+                "fulfillmentLineItemId": item.fulfillment_line_item_gid,
+                "quantity": item.quantity,
+                "returnReason": item.reason,
+            }
+            if item.note:
+                line["returnReasonNote"] = item.note
+            return_line_items.append(line)
+        data = await self._graphql(
+            _RETURN_CREATE,
+            {"returnInput": {"orderId": auth.order.gid, "returnLineItems": return_line_items}},
+        )
+        node = data.get("returnCreate") or {}
+        _raise_on_user_errors(node)
+        created = node.get("return") or {}
+        return ReturnInfo(gid=str(created.get("id") or ""), status=created.get("status"))
 
     async def edit_order_items(
         self,

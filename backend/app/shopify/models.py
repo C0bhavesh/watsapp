@@ -354,6 +354,78 @@ class FulfillmentOrderInfo:
         return (self.status or "").upper() in ("OPEN", "IN_PROGRESS", "SCHEDULED")
 
 
+# ------------------------------------------------------------------------- returns (sub-project C)
+# The admin "Start return" action (records a Shopify return only -- no refund, no restock, no
+# customer message). Reading returns needs the ``read_returns`` scope and creating one needs
+# ``write_returns`` (GO-LIVE checklist). The ``ReturnStatus`` string tokens here are Shopify's own
+# enum; a missing scope surfaces as ACCESS_DENIED, not as "no returns".
+
+# ReturnStatus values that mean a return is still live (so a new return must NOT be started on top).
+_OPEN_RETURN_STATUSES = frozenset({"OPEN", "REQUESTED"})
+
+
+@dataclass(frozen=True)
+class ReturnInfo:
+    """One of an order's existing Shopify ``Return`` records (``id`` + ``status``).
+
+    Read-only, used by the admin return/exchange gates to refuse starting work on an order that
+    already has an open return. ``status`` is Shopify's ``ReturnStatus`` enum
+    (OPEN / CLOSED / DECLINED / REQUESTED / CANCELED), stored raw.
+    """
+
+    gid: str
+    status: str | None
+
+    def is_open(self) -> bool:
+        """True while the return is still live (OPEN/REQUESTED) -- blocks a new return/exchange."""
+        return (self.status or "").upper() in _OPEN_RETURN_STATUSES
+
+
+@dataclass(frozen=True)
+class ReturnableLineItem:
+    """One still-returnable fulfillment line item (Shopify ``ReturnableFulfillmentLineItem``).
+
+    ``fulfillment_line_item_gid`` is the id a return is recorded against; ``quantity`` is the
+    REMAINING returnable amount Shopify reports (delivered quantity minus anything already
+    returned/requested), so it is the authoritative upper bound for a new return of that line.
+    ``title``/``variant_title`` are carried for the dialog only.
+    """
+
+    fulfillment_line_item_gid: str
+    quantity: int
+    title: str
+    variant_title: str | None
+
+
+@dataclass(frozen=True)
+class ReturnContext:
+    """An order's live return state: any existing returns plus every still-returnable line.
+
+    Fetched together in one Shopify read so the admin return dialog and both the return and
+    exchange gates share a single authoritative snapshot.
+    """
+
+    open_returns: tuple[ReturnInfo, ...]
+    returnable_line_items: tuple[ReturnableLineItem, ...]
+
+    def has_open_return(self) -> bool:
+        return any(r.is_open() for r in self.open_returns)
+
+
+@dataclass(frozen=True)
+class ReturnLineItemInput:
+    """One line of a ``returnCreate`` request (admin-validated before it reaches the client).
+
+    ``reason`` is a Shopify ``ReturnReason`` enum value; ``note`` is the optional
+    ``returnReasonNote`` (required by the caller for an OTHER reason; already sanitized/capped).
+    """
+
+    fulfillment_line_item_gid: str
+    quantity: int
+    reason: str
+    note: str | None = None
+
+
 @dataclass(frozen=True)
 class LineEdit:
     """One change to an EXISTING order line in an admin items-edit session.

@@ -142,11 +142,17 @@
     #order-empty { font-size: .82rem; color: #667781; }
     #order-number { font-size: .95rem; font-weight: 700; margin-bottom: .5rem; }
     #order-customer, #order-products, #order-detail, #order-tags, #order-exchange,
-    #order-exchange-start, #order-items-edit {
+    #order-exchange-start, #order-return, #order-items-edit {
       margin-top: .6rem; border-top: 1px solid #e9edef; padding-top: .6rem; }
     #order-customer h4, #order-products h4, #order-detail h4, #order-tags h4, #order-exchange h4,
-    #order-exchange-start h4, #order-items-edit h4 {
+    #order-exchange-start h4, #order-return h4, #order-items-edit h4 {
       font-size: .78rem; color: #667781; margin-bottom: .4rem; }
+    .rs-note { font-size: .74rem; color: #667781; margin-bottom: .5rem; }
+    .rs-item { font-size: .78rem; margin-bottom: .5rem; }
+    .rs-item-label { display: block; margin-bottom: .25rem; }
+    .rs-qty { width: 4rem; margin-right: .35rem; }
+    .rs-reason { margin-right: .35rem; }
+    .rs-note-input { display: block; width: 100%; margin-top: .25rem; }
     .ex-eligibility { font-size: .78rem; margin-bottom: .5rem; }
     .ex-eligibility.ex-ok { color: #00855f; }
     .ex-eligibility.ex-warn { color: #b06a00; }
@@ -274,6 +280,7 @@
       <div id="order-tags"></div>
       <div id="order-exchange" style="display:none"></div>
       <div id="order-exchange-start" style="display:none"></div>
+      <div id="order-return" style="display:none"></div>
       <div id="order-cancel" style="display:none"></div>
     </div>
   </div>
@@ -281,6 +288,7 @@
   <script src="tracking_label.js"></script>
   <script src="order_edit.js"></script>
   <script src="exchange_start.js"></script>
+  <script src="return_start.js"></script>
   <script src="order_fulfil.js"></script>
   <script src="order_paid.js"></script>
   <script src="order_cancel.js"></script>

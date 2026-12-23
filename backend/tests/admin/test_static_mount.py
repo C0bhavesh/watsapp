@@ -421,6 +421,28 @@ def test_chats_js_renders_exchange_start(client: TestClient) -> None:
     assert "order-exchange-start" in js
 
 
+def test_return_start_js_served_and_calls_the_return_endpoint(client: TestClient) -> None:
+    # Manual "Start return" action (sub-project C): its own script posts to the return endpoint and
+    # exposes the ReturnStart global that chats.js calls.
+    r = client.get("/admin/ui/return_start.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "/return" in js
+    assert "window.ReturnStart" in js
+
+
+def test_chats_page_has_return_container_and_script(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    assert 'id="order-return"' in html
+    assert 'src="return_start.js"' in html
+
+
+def test_chats_js_renders_return_start(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    assert "window.ReturnStart" in js
+    assert "order-return" in js
+
+
 def test_chats_reply_input_is_an_auto_growing_textarea(client: TestClient) -> None:
     # The reply box used to be a single-line <input>, so typing a long message scrolled earlier
     # text out of view. It's now a <textarea> that grows with content (up to a cap, then scrolls

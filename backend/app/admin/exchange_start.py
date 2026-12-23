@@ -53,6 +53,7 @@ from app.core.size_change import (
     variant_in_stock,
 )
 from app.deps import Container
+from app.shopify.errors import ShopifyError
 from app.shopify.models import AuthorizedOrder, LineItem, Order, ProductVariantInfo
 from app.store.base import ExchangeOrderConflict
 
@@ -162,6 +163,11 @@ class ExchangeStoreError(ExchangeStartError):
     """The exchange store could not be read or written (-> clean 502, never a 500)."""
 
 
+class ExchangeBlockedByOpenReturn(ExchangeStartError):
+    """The order already has an OPEN Shopify return (sub-project C reverse rule): a return and an
+    exchange are mutually exclusive on an order, so the exchange is refused outright (-> 409)."""
+
+
 # --------------------------------------------------------------------------- pure helpers
 
 
@@ -250,6 +256,23 @@ def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
 # --------------------------------------------------------------------------- orchestration
 
 
+async def _order_has_open_return(c: Container, order_gid: str) -> bool:
+    """Best-effort check for an OPEN Shopify return on the order (sub-project C reverse rule).
+
+    Deliberately best-effort: the returns read needs the ``read_returns`` scope, which the existing
+    exchange flow has never required. Failing CLOSED here would break every exchange the moment this
+    code ships but before the scope is granted, so a ``ShopifyError`` (ACCESS_DENIED / throttle /
+    outage) degrades to "no open return" and is logged -- the exchange is not blocked by a read it
+    cannot perform. Once ``read_returns`` is granted (GO-LIVE checklist) the guard is fully
+    effective."""
+    try:
+        ctx = await c.shopify.get_return_context(order_gid)
+    except ShopifyError as exc:
+        logger.warning("exchange: open-return check failed type=%s", type(exc).__name__)
+        return False
+    return ctx.has_open_return()
+
+
 async def _existing_for_order(c: Container, order_gid: str) -> ExchangeRequest | None:
     """The exchange request already on this order (any phone, any status), or None. A genuine store
     failure becomes a clean ``ExchangeStoreError`` (5xx upstream) -- but the typed
@@ -274,6 +297,7 @@ async def build_exchange_dialog(
     order = auth.order
     eligibility = check_exchange_eligibility(order, now)
     existing = await _existing_for_order(c, order.gid)
+    blocked_by_return = await _order_has_open_return(c, order.gid)
     base: dict[str, object] = {
         "order_name": order.name,
         "eligible": eligibility.eligible,
@@ -282,8 +306,10 @@ async def build_exchange_dialog(
         # order is never overridable, so the box is hidden and the create is not offered.
         "eligibility_code": eligibility.code,
         "already_exchanged": exchange_dict(existing) if existing is not None else None,
+        # Sub-project C reverse rule: an order with an OPEN return cannot also be exchanged.
+        "blocked_by_return": blocked_by_return,
     }
-    if existing is not None:
+    if existing is not None or blocked_by_return:
         base["items"] = []
         return base
 
@@ -351,6 +377,10 @@ async def start_exchange(
     existing = await _existing_for_order(c, order.gid)
     if existing is not None:
         raise ExchangeStartDuplicate(existing)
+
+    # Reverse rule (sub-project C): a return and an exchange are mutually exclusive on an order.
+    if await _order_has_open_return(c, order.gid):
+        raise ExchangeBlockedByOpenReturn()
 
     line = _resolve_line(order, req.item_index)
     if line.product_gid is None:

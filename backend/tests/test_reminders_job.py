@@ -12,6 +12,7 @@ from app.deps import get_container, reset_container
 from app.jobs import reminders as reminders_mod
 from app.jobs.outbox_drain import run_outbox_drain
 from app.jobs.reminders import run_send_reminders
+from app.shopify.models import Money, Order
 from app.store.base import MappingUpsert, OutboundDraft
 
 PHONE = "+919664290413"
@@ -463,3 +464,112 @@ async def test_outside_quiet_hours_runs_normally(monkeypatch: pytest.MonkeyPatch
 
     assert result == {"swept": 1, "queued": 1}
     assert await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}") is not None
+
+
+# Q17 recompute-at-send: a reminder must show the order_amount that is TRUE NOW (rebuilt from the
+# stored mirror order), not the figure captured when the order was first pushed. A partially-prepaid
+# COD order whose first push predated the balance-amount fix shows the full total in its stored
+# payload; the reminder must correct it to the still-outstanding balance.
+def _v2_amount_payload() -> dict[str, object]:
+    return {
+        "template": "v2_cod",
+        "language": "en",
+        "body_params": {"customer_name": "Suman", "order_amount": "1,049"},
+        "body_params_hi": {"customer_name": "Suman", "order_amount": "1,049"},
+        "buttons": ["order:confirm:x", "order:cancel:x"],
+    }
+
+
+def _mirror_order(
+    gid: str,
+    *,
+    total: str,
+    outstanding: str | None,
+    cod: bool,
+) -> Order:
+    return Order(
+        gid=gid,
+        name="tavas6581",
+        email=None,
+        phone=PHONE,
+        shipping_phone=None,
+        billing_phone=None,
+        financial_status="PARTIALLY_PAID",
+        fulfillment_status="UNFULFILLED",
+        cancelled_at=None,
+        tags=(),
+        payment_gateway_names=("Cash on Delivery (COD)",) if cod else ("Razorpay",),
+        total=Money(total, "INR"),
+        customer_locale="en",
+        total_outstanding=outstanding,
+    )
+
+
+async def _seed_v2_with_mirror(
+    gid: str,
+    payload: dict[str, object],
+    order: Order | None,
+) -> None:
+    await _seed_v2(gid, payload)
+    if order is not None:
+        await get_container().ingest.upsert_order_mirror(order)
+
+
+async def test_reminder_recomputes_cod_balance_in_both_languages() -> None:
+    # tavas6581: total 1,049, outstanding 950, COD -> the reminder must show 950 in EN and HI,
+    # overriding the stale 1,049 the original push captured before the balance-amount fix.
+    c = get_container()
+    gid = "gid://shopify/Order/partialcod"
+    await _seed_v2_with_mirror(
+        gid,
+        _v2_amount_payload(),
+        _mirror_order(gid, total="1049.00", outstanding="950.00", cod=True),
+    )
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    body = json.loads(reminder.payload_json)
+    assert body["body_params"]["order_amount"] == "950"
+    assert body["body_params_hi"]["order_amount"] == "950"
+
+
+async def test_reminder_keeps_total_when_non_cod_or_zero_outstanding() -> None:
+    c = get_container()
+    # Non-COD (prepaid): the amount stays the full total even though an outstanding is present.
+    prepaid_gid = "gid://shopify/Order/prepaidamount"
+    await _seed_v2_with_mirror(
+        prepaid_gid,
+        _v2_amount_payload(),
+        _mirror_order(prepaid_gid, total="1049.00", outstanding="950.00", cod=False),
+    )
+    # COD but fully paid in advance (zero outstanding) -> treated as non-COD-due, shows total.
+    zero_gid = "gid://shopify/Order/zeroout"
+    await _seed_v2_with_mirror(
+        zero_gid,
+        _v2_amount_payload(),
+        _mirror_order(zero_gid, total="1049.00", outstanding="0.00", cod=True),
+    )
+
+    await run_send_reminders(c)
+
+    for gid in (prepaid_gid, zero_gid):
+        reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+        assert reminder is not None
+        body = json.loads(reminder.payload_json)
+        assert body["body_params"]["order_amount"] == "1,049"
+        assert body["body_params_hi"]["order_amount"] == "1,049"
+
+
+async def test_reminder_keeps_original_payload_when_mirror_order_missing() -> None:
+    # No stored mirror order row -> keep the original payload verbatim (never a Shopify fetch).
+    c = get_container()
+    gid = "gid://shopify/Order/nomirror"
+    await _seed_v2_with_mirror(gid, _v2_amount_payload(), None)
+
+    await run_send_reminders(c)
+
+    reminder = await c.ingest.find_outbound_by_dedupe_key(f"order_reminder:{gid}")
+    assert reminder is not None
+    assert json.loads(reminder.payload_json) == _v2_amount_payload()

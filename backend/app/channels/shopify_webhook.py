@@ -42,7 +42,7 @@ from app.core.language_pref import Lang
 from app.core.phone import normalize_phone
 from app.deps import Container, get_container
 from app.jobs.outbox_drain import send_inline_outbound
-from app.shopify.models import Customer, Fulfillment, Order, is_zero_amount, parse_amount
+from app.shopify.models import Customer, Fulfillment, Order, order_confirmation_amount
 from app.shopify.subscriptions import REQUIRED_TOPICS
 from app.store.base import MappingUpsert, OutboundDraft
 
@@ -527,26 +527,17 @@ def _order_confirmation_amount(
     payload: dict[str, object],
     incoming: IncomingOrder,
 ) -> str:
-    """The rupee figure shown in the order-confirmation message.
-
-    A partially-prepaid COD order (e.g. a ₹99 advance paid online on a ₹1,049 order) must show the
-    ₹950 balance still due on delivery, not the full total — so for COD-by-gateway orders this reads
-    Shopify's ``total_outstanding`` (the REST ``orders/create`` analogue of GraphQL
-    ``totalOutstandingSet.shopMoney.amount``). Prepaid orders keep ``total_price`` (the message
-    states that figure as already paid). Falls back to ``total_price`` when ``total_outstanding`` is
-    absent or not a finite, non-negative amount, so a fully-unpaid COD order
-    (``total_outstanding == total_price``) is unchanged. A COD order whose outstanding is exactly
-    zero (fully paid in advance yet COD-charged) is treated as non-COD-due: it shows the full total
-    (the already-paid figure a prepaid order shows), never "₹0" (owner decision 2026-12-22).
+    """The rupee figure shown in the order-confirmation message, read from the REST
+    ``orders/create`` payload (``total_price`` and ``total_outstanding``, the analogues of GraphQL
+    ``totalPriceSet`` / ``totalOutstandingSet``). The COD-vs-prepaid rule lives in the shared
+    ``order_confirmation_amount`` helper (``app.shopify.models``), applied identically by the Q17
+    recompute-at-send reminder (``jobs.reminders``).
     """
     total_price = clip(str(payload.get("total_price") or "")) or ""
-    if not incoming.is_cod_by_gateway():
-        return total_price
     outstanding = clip(str(payload.get("total_outstanding") or "")) or ""
-    parsed = parse_amount(outstanding)
-    if parsed is None or is_zero_amount(parsed):
-        return total_price
-    return parsed
+    return order_confirmation_amount(
+        total_price, outstanding, is_cod_by_gateway=incoming.is_cod_by_gateway()
+    )
 
 
 async def _enqueue_and_send_fulfillment_notification(

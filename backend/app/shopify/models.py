@@ -44,6 +44,29 @@ def is_zero_amount(raw: str | None) -> bool:
     return value.is_finite() and value == 0
 
 
+def order_confirmation_amount(
+    total: str, outstanding: str | None, *, is_cod_by_gateway: bool
+) -> str:
+    """The raw rupee amount an order-confirmation / reminder message should show.
+
+    A COD-by-gateway order with a finite, non-zero ``total_outstanding`` shows that OUTSTANDING
+    balance -- a partially-prepaid COD order where an advance was paid online shows the balance
+    still due on delivery (e.g. ₹950 on a ₹1,049 order with a ₹99 advance). Every other case shows
+    the full ``total``: a prepaid order (the message states that figure as already paid), or a COD
+    order whose outstanding is missing, unparseable, non-finite, negative or exactly zero (fully
+    paid in advance yet COD-charged -- never surfaced as "₹0", owner decision 2026-12-22). Returned
+    UNFORMATTED; the caller applies ``format_amount``. The ONE rule shared by the order_created push
+    (``channels.shopify_webhook._order_confirmation_amount``) and the Q17 recompute-at-send reminder
+    (``jobs.reminders``) so both apply it identically.
+    """
+    if not is_cod_by_gateway:
+        return total
+    parsed = parse_amount(outstanding)
+    if parsed is None or is_zero_amount(parsed):
+        return total
+    return parsed
+
+
 @dataclass(frozen=True)
 class LineItem:
     title: str

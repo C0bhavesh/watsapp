@@ -15,8 +15,13 @@ Design (reuses the existing outbox pipeline, adds no parallel machinery):
   Q15) from being mass-reminded on the first run after this feature deploys. A Confirm/Cancel tap
   moves the status off ``template_sent`` (``core.order_actions``), so a tapped order is excluded
   automatically — no separate cancellation flag needed.
-- The reminder reuses the ORIGINAL push's queued payload verbatim (``order_created:{gid}``), never
-  a fresh Shopify fetch.
+- The reminder starts from the ORIGINAL push's queued payload (``order_created:{gid}``) and, for a
+  v2 payload carrying ``order_amount``, REBUILDS that amount from the stored mirror order so the
+  resend shows the figure true NOW -- a partially-prepaid COD order reminds with the balance still
+  due (e.g. ₹950), not the ₹1,049 total its first push captured before the balance-amount fix
+  (Q17 recompute-at-send, owner decision 2026-12-24). This reads only the mirror ``orders`` row
+  (``total_amount`` / ``total_outstanding`` / ``payment_gateway_names``), never a fresh Shopify
+  fetch; a missing mirror row or an unparseable amount keeps the original payload unchanged.
 - Exactly-once is the SAME UNIQUE ``dedupe_key`` guarantee the whole outbox relies on: the reminder
   is queued under ``order_reminder:{gid}`` with ``ON CONFLICT DO NOTHING``, so this sweep can run
   every tick (or overlap) and still queue at most one reminder per order — no "already reminded"
@@ -30,7 +35,9 @@ import logging
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+from app.channels.v2_templates import format_amount
 from app.deps import Container
+from app.shopify.models import order_confirmation_amount, parse_amount
 from app.store.base import OutboundDraft
 
 logger = logging.getLogger(__name__)
@@ -73,6 +80,44 @@ async def _in_current_language(c: Container, original: OutboundDraft) -> str:
         return original.payload_json
 
 
+async def _with_recomputed_amount(c: Container, order_gid: str, payload_json: str) -> str:
+    """Rebuild ``order_amount`` from the stored mirror order so a reminder shows the figure true
+    NOW (Q17 recompute-at-send). Only a payload carrying ``order_amount`` in BOTH ``body_params``
+    and ``body_params_hi`` is touched, using the SAME ``order_confirmation_amount`` rule the push
+    applies (COD-by-gateway with a non-zero outstanding -> balance; else the total). A missing
+    mirror row, a missing total, an unparseable amount, or any read/parse failure keeps the payload
+    verbatim -- never a fresh Shopify fetch, never a blocked reminder."""
+    try:
+        payload = json.loads(payload_json)
+        en = payload.get("body_params")
+        hi = payload.get("body_params_hi")
+        if not (isinstance(en, dict) and isinstance(hi, dict)):
+            return payload_json
+        if "order_amount" not in en or "order_amount" not in hi:
+            return payload_json
+        order = await c.ingest.get_mirrored_order(order_gid)
+        if order is None or order.total is None:
+            return payload_json
+        raw = order_confirmation_amount(
+            order.total.amount,
+            order.total_outstanding,
+            is_cod_by_gateway=order.is_cod_by_gateway(),
+        )
+        if parse_amount(raw) is None:
+            return payload_json
+        amount = format_amount(raw)
+        return json.dumps(
+            {
+                **payload,
+                "body_params": {**en, "order_amount": amount},
+                "body_params_hi": {**hi, "order_amount": amount},
+            }
+        )
+    except Exception as exc:  # fail soft: a recompute must never block the reminder
+        logger.warning("reminder amount recompute skipped: %s", type(exc).__name__)
+        return payload_json
+
+
 def _now_ist() -> datetime:
     """Current wall-clock time in IST. Isolated so the quiet-hours guard is deterministically
     testable without patching the whole datetime module."""
@@ -105,10 +150,15 @@ async def run_send_reminders(c: Container) -> dict[str, object]:
             # The original push row is gone (e.g. erased) — nothing to reuse; skip rather than
             # fabricate a payload.
             continue
+        # Rebuild order_amount from the stored mirror order FIRST (Q17 recompute-at-send), then
+        # switch the result to the customer's current language.
+        recomputed = replace(
+            original, payload_json=await _with_recomputed_amount(c, gid, original.payload_json)
+        )
         reminder = replace(
-            original,
+            recomputed,
             dedupe_key=f"{_REMINDER_PREFIX}{gid}",
-            payload_json=await _in_current_language(c, original),
+            payload_json=await _in_current_language(c, recomputed),
         )
         if await c.ingest.enqueue_outbound(reminder) is not None:
             queued += 1

@@ -9,6 +9,7 @@ from app.shopify.models import (
     Order,
     is_zero_amount,
     normalize_order_name,
+    order_confirmation_amount,
     parse_amount,
 )
 
@@ -227,6 +228,29 @@ def test_cod_balance_due_cod_no_total_is_none() -> None:
         total_outstanding="950.00",
     )
     assert o.cod_balance_due() is None
+
+
+# order_confirmation_amount(): the ONE rule shared by the order_created push
+# (channels.shopify_webhook) and the Q17 recompute-at-send reminder (jobs.reminders).
+def test_order_confirmation_amount_cod_partial_shows_outstanding() -> None:
+    # Partial-COD: ₹99 advance paid online on a ₹1,049 order -> show the ₹950 balance.
+    assert order_confirmation_amount("1049.00", "950.00", is_cod_by_gateway=True) == "950.00"
+
+
+def test_order_confirmation_amount_cod_zero_outstanding_shows_total() -> None:
+    # Fully prepaid yet COD-charged: a zero balance is treated as non-COD-due -> full total.
+    assert order_confirmation_amount("1049.00", "0.00", is_cod_by_gateway=True) == "1049.00"
+
+
+def test_order_confirmation_amount_cod_missing_or_unparseable_shows_total() -> None:
+    assert order_confirmation_amount("1049.00", None, is_cod_by_gateway=True) == "1049.00"
+    assert order_confirmation_amount("1049.00", "NaN", is_cod_by_gateway=True) == "1049.00"
+    assert order_confirmation_amount("1049.00", "-5.00", is_cod_by_gateway=True) == "1049.00"
+
+
+def test_order_confirmation_amount_prepaid_shows_total_ignoring_outstanding() -> None:
+    # A prepaid order never shows an outstanding figure, even if one happens to be present.
+    assert order_confirmation_amount("1049.00", "950.00", is_cod_by_gateway=False) == "1049.00"
 
 
 def test_is_cancelled() -> None:

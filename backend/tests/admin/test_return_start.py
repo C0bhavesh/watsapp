@@ -58,12 +58,36 @@ def _delivered_fulfillment() -> Fulfillment:
     )
 
 
+def _rto_fulfillment() -> Fulfillment:
+    # Marked DELIVERED but a LATER scan (returned to origin) means it is NOT genuinely delivered:
+    # the DELIVERED event is no longer the newest event, so it is not genuinely delivered.
+    return Fulfillment(
+        gid="gid://shopify/Fulfillment/1",
+        status="success",
+        tracking_company=None,
+        tracking_number=None,
+        tracking_url=None,
+        display_status="DELIVERED",
+        events=(
+            FulfillmentEvent(status="DELIVERED", happened_at="2026-12-20T10:00:00Z"),
+            FulfillmentEvent(status="ATTEMPTED_DELIVERY", happened_at="2026-12-21T10:00:00Z"),
+        ),
+    )
+
+
 def _order(
     *,
     phone: str = THREAD_PHONE,
     delivered: bool = True,
+    rto: bool = False,
     cancelled_at: str | None = None,
 ) -> Order:
+    if rto:
+        fulfillments: tuple[Fulfillment, ...] = (_rto_fulfillment(),)
+    elif delivered:
+        fulfillments = (_delivered_fulfillment(),)
+    else:
+        fulfillments = ()
     return Order(
         gid=ORDER_GID,
         name=ORDER_NAME,
@@ -86,7 +110,7 @@ def _order(
                 price=Money(amount="999.00", currency="INR"),
             ),
         ),
-        fulfillments=(_delivered_fulfillment(),) if delivered else (),
+        fulfillments=fulfillments,
     )
 
 
@@ -288,6 +312,44 @@ def test_other_reason_note_is_recorded(client: TestClient) -> None:
     assert fake.create_call[0].note == "zipper broke"
 
 
+def test_submitted_note_is_sanitised_before_create(client: TestClient) -> None:
+    """A note with a newline / Unicode separator is control-char-sanitised before it reaches
+    create_return (so a Shopify-bound note can never carry a forged line)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.post(
+        RETURN,
+        json={"thread_id": tid, "items": [_item(reason="OTHER", note="line1\nline2\u2028x")]},
+    )
+    assert r.status_code == 200, r.text
+    assert fake.create_call[0].note == "line1 line2 x"
+
+
+def test_rto_delivered_then_returned_is_refused_as_not_delivered(client: TestClient) -> None:
+    """RTO guard: a shipment marked DELIVERED but with a LATER return scan is NOT genuinely
+    delivered (RTO-aware rule), so a return is refused (409 not-delivered); nothing is created."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(delivered=False, rto=True))
+    r = client.post(RETURN, json={"thread_id": tid, "items": [_item()]})
+    assert r.status_code == 409, r.text
+    assert "not been delivered" in r.json()["error"]
+    assert fake.create_call == []
+
+
+def test_refusal_branches_are_audited_with_override_marker(client: TestClient, caplog) -> None:
+    """Every non-success branch writes an audit line carrying override=policy (not just success)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(delivered=False))
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(RETURN, json={"thread_id": tid, "items": [_item()]})
+    assert r.status_code == 409
+    audit = [rec.getMessage() for rec in caplog.records if "return_start" in rec.getMessage()]
+    assert any("outcome=not_delivered" in m and "override=policy" in m for m in audit), audit
+
+
 def test_not_delivered_refused(client: TestClient) -> None:
     login(client)
     tid = _thread_for(THREAD_PHONE)
@@ -481,3 +543,11 @@ def test_sanitize_note_strips_controls_and_caps() -> None:
     assert sanitize_note("   ") == ""
     assert sanitize_note(None) == ""
     assert len(sanitize_note("x" * 500)) == 255
+
+
+def test_sanitize_note_strips_unicode_separators_and_bidi() -> None:
+    from app.admin.return_start import sanitize_note
+
+    # U+2028 line sep, U+2029 paragraph sep, U+202E right-to-left override, U+2066 isolate.
+    assert sanitize_note("a\u2028b\u2029c") == "a b c"
+    assert sanitize_note("x\u202ey\u2066z") == "x y z"

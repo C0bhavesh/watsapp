@@ -100,9 +100,35 @@ async def test_get_return_context_parses_returns_and_returnable_lines(settings, 
     assert lines[FLI_2].variant_title is None
 
 
-async def test_get_return_context_empty_order_degrades_to_empty(settings, master_key) -> None:
+async def test_get_return_context_null_order_raises(settings, master_key) -> None:
+    """A null ``order`` (unreadable / not visible) is a read FAILURE, never "no returns" -- so a
+    gate reading it can't be tricked into treating an unreadable order as having no open return."""
+
     def gql(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": {"order": None}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError):
+        await client.get_return_context("gid://shopify/Order/1")
+
+
+async def test_get_return_context_order_with_no_returns_is_empty(settings, master_key) -> None:
+    """A real order node with empty connections is a legitimate "nothing open / nothing returnable"
+    -- distinct from a null order (which raises)."""
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "order": {
+                        "returns": {"nodes": []},
+                        "returnableFulfillments": {"nodes": []},
+                    }
+                }
+            },
+        )
 
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
@@ -195,6 +221,21 @@ async def test_create_return_user_errors_raise(settings, master_key) -> None:
     client, config = make_client(settings, master_key, grant_or(gql))
     await seed(config)
     with pytest.raises(ShopifyUserError):
+        await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
+
+
+async def test_create_return_empty_result_raises_not_silent_success(settings, master_key) -> None:
+    """No userErrors AND no return id: Shopify neither rejected nor created the return. We must NOT
+    report success with an empty id -- a top-level error is raised (generic 502 upstream)."""
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"data": {"returnCreate": {"return": None, "userErrors": []}}}
+        )
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError):
         await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
 
 

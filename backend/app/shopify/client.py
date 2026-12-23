@@ -260,11 +260,15 @@ _PRICE_ADJUSTMENT_TITLE = "Price adjustment"
 # open one) and its still-returnable lines with their REMAINING returnable quantity (Shopify nets
 # out anything already returned/requested). ``returnableFulfillmentLineItems.quantity`` is that
 # remaining amount -- the authoritative upper bound for a new return of the line.
+# Connection page sizes are kept small to bound the GraphQL query cost (the EXCHANGE dialog runs
+# this query too): ``returns(first: 10, reverse: true)`` fetches the NEWEST returns first so an open
+# return on a heavily-returned order is never paged out and missed. VERIFY the real
+# ``extensions.cost`` live on go-live (page sizes may need tuning).
 _RETURN_CONTEXT_QUERY = (
     "query($id: ID!) { order(id: $id) { "
-    "returns(first: 20) { nodes { id status } } "
-    "returnableFulfillments(first: 20) { nodes { "
-    "returnableFulfillmentLineItems(first: 50) { nodes { "
+    "returns(first: 10, reverse: true) { nodes { id status } } "
+    "returnableFulfillments(first: 5) { nodes { "
+    "returnableFulfillmentLineItems(first: 20) { nodes { "
     "quantity fulfillmentLineItem { id lineItem { title variant { title } } } } } } } } }"
 )
 # returnCreate records a return against fulfillment line items. notifyCustomer is deliberately NOT
@@ -688,11 +692,15 @@ class ShopifyClient:
         gate must refuse on a failed read, never silently allow, so any ``ShopifyError`` (including
         the ACCESS_DENIED a missing ``read_returns`` scope produces) propagates to the caller. See
         ``_RETURN_CONTEXT_QUERY`` for the unverified-schema caveat. ``quantity`` on each returnable
-        line is the REMAINING returnable amount (Shopify nets out already-returned/requested)."""
+        line is the REMAINING returnable amount (Shopify nets out already-returned/requested).
+
+        A null ``order`` (the id does not resolve / is not visible right now) is a genuine read
+        failure, NOT "no returns" -- it is raised as a ``ShopifyGraphQLError`` so a gate reading it
+        is never tricked into treating an unreadable order as having no open return."""
         data = await self._graphql(_RETURN_CONTEXT_QUERY, {"id": gid})
         node = data.get("order")
         if not isinstance(node, dict):
-            return ReturnContext(open_returns=(), returnable_line_items=())
+            raise ShopifyGraphQLError(["return context: order not found"])
         return _return_context_from_node(node)
 
     async def get_product_image_url(
@@ -1165,7 +1173,13 @@ class ShopifyClient:
         node = data.get("returnCreate") or {}
         _raise_on_user_errors(node)
         created = node.get("return") or {}
-        return ReturnInfo(gid=str(created.get("id") or ""), status=created.get("status"))
+        return_id = created.get("id")
+        if not return_id:
+            # No userErrors AND no return id: Shopify neither rejected nor created the return (an
+            # unexpected shape / silent failure). Never report success with an empty id -- raise a
+            # top-level error (generic 502 upstream, text not leaked) so nothing is claimed done.
+            raise ShopifyGraphQLError(["returnCreate returned no return"])
+        return ReturnInfo(gid=str(return_id), status=created.get("status"))
 
     async def edit_order_items(
         self,

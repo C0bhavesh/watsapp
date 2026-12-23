@@ -74,7 +74,11 @@ RETURN_REASONS: tuple[str, ...] = get_args(ReturnReason)
 _MAX_ITEMS = 50
 _MAX_QTY = 1000
 _NOTE_MAX = 255
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+# ASCII C0/DEL control chars PLUS the Unicode separators and bidi controls that a plain
+# "[\x00-\x1f\x7f]" misses: U+2028 line sep, U+2029 paragraph sep, U+202A-202E bidi embeddings/
+# overrides, U+2066-2069 bidi isolates -- all can forge a line break or spoof display direction in
+# a note shown to a human or sent to Shopify.
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 
 # A fulfillment-line-item gid as the panel echoes it back. Bounded for sanity; a value that is not
 # actually a returnable line of THIS order is rejected server-side (ReturnStartInvalid).

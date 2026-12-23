@@ -47,7 +47,10 @@
     return typeof msg === "string" ? msg : JSON.stringify(msg);
   }
 
-  // Delivered, non-cancelled order only: use the mirror's own normalized delivered token.
+  // Delivered, non-cancelled order only: use the mirror's own normalized delivered token. This is
+  // just a client-side gate for SHOWING the button -- the server re-checks eligibility with the
+  // authoritative RTO-aware rule (fulfillment_is_genuinely_delivered) on every GET and POST, so a
+  // stale/optimistic mirror can never actually record a return on a not-genuinely-delivered order.
   function isReturnable(order) {
     if (!order || order.cancelled_at) return false;
     const fs = order.fulfillments || [];
@@ -188,15 +191,19 @@
           thread_id: ctx.threadId, items: payloadItems,
         });
         if (resp.ok) {
+          // Committed: keep BOTH buttons disabled (no second submit) and await the reload so the
+          // panel re-renders Shopify's truth. Never re-enable on success.
           status.textContent = "Return recorded.";
           status.className = "oe-status oe-ok";
-          ctx.reload();  // forced reload after a committed response
+          await ctx.reload();
           return;
         }
+        // Failure: re-enable so the admin can correct and retry.
         fail(status, errorText(resp));
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
       } catch (e) {
         fail(status, e.message);
-      } finally {
         confirmBtn.disabled = false;
         cancelBtn.disabled = false;
       }

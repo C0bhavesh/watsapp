@@ -22,6 +22,7 @@ from app.admin.exchange_start import (
     ExchangeBlockedByOpenReturn,
     ExchangeCancelled,
     ExchangeNotEligible,
+    ExchangeReturnCheckUnavailable,
     ExchangeSizeUnavailable,
     ExchangeStartDuplicate,
     ExchangeStartInvalid,
@@ -1720,6 +1721,11 @@ async def get_exchange_dialog(
         return await build_exchange_dialog(c, auth, _now())
     except ExchangeStoreError as exc:
         raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
+    except ExchangeReturnCheckUnavailable as exc:
+        # Reverse-rule check failed for a non-scope reason: fail closed (do not show the form).
+        raise HTTPException(
+            status_code=503, detail="Could not check for an open return. Please try again."
+        ) from exc
     except ShopifyThrottled as exc:
         raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
     except ShopifyError as exc:
@@ -1781,6 +1787,14 @@ async def create_exchange_start(
                 "This order has an open return. Resolve the return before starting an exchange."
             ),
         }
+    except ExchangeReturnCheckUnavailable:
+        # Reverse-rule check failed for a non-scope reason: FAIL CLOSED (refuse, retryable).
+        _audit("exchange_start", "return_check_failed", resource=res, detail=ov)
+        response.status_code = 503
+        return {
+            "ok": False,
+            "error": "Could not check for an open return. Please try again in a moment.",
+        }
     except ExchangeNotEligible as exc:
         _audit("exchange_start", "ineligible", resource=res, detail=ov)
         response.status_code = 409
@@ -1814,6 +1828,10 @@ async def create_exchange_start(
         f"override={'true' if outcome.override_used else 'false'} "
         f"item={outcome.item_title} variant={outcome.item_variant_title or ''}"
     )
+    # The open-return reverse-rule check was skipped for a missing scope -- record the degraded
+    # allow so it is traceable (the exchange proceeded without confirming there is no open return).
+    if outcome.return_check_degraded:
+        _audit("exchange_start", "return_check_degraded", resource=res, detail=ov)
     _audit("exchange_start", "success", resource=res, detail=detail)
     return {
         "ok": True,
@@ -1842,7 +1860,11 @@ async def get_return_dialog(
     try:
         return await build_return_dialog(c, auth)
     except ReturnStoreError as exc:
-        raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
+        # Same status + message style as the POST's ReturnStoreError branch (502), so the two
+        # endpoints report an exchange-store read failure identically.
+        raise HTTPException(
+            status_code=502, detail="Could not read the order's exchange state."
+        ) from exc
     except ShopifyThrottled as exc:
         raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
     except ShopifyError as exc:

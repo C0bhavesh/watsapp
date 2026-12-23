@@ -141,11 +141,13 @@ async def test_eligible_open_return_declines_and_hands_off() -> None:
 
 async def test_scope_denied_on_eligible_order_hands_off_fail_closed() -> None:
     # A missing read_returns scope now FAILS CLOSED exactly like an unavailable read: decline +
-    # hand off, and flag scope_denied so the caller records the owner-visible scope-loss event.
+    # hand off, and flag scope_denied so the caller records the owner-visible scope-loss event. The
+    # state is UNKNOWN (no return was actually read), so the NEUTRAL copy is used -- it must never
+    # claim a return is open.
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
     decision = await _decide(_FakeReturns(error=denied), [_eligible()])
     assert decision.reply is not None and decision.reply.handoff is True
-    assert decision.reply.text == copy_for("exchange_blocked_open_return", "en")
+    assert decision.reply.text == copy_for("exchange_blocked_unavailable", "en")
     assert decision.scope_denied is True
 
 
@@ -154,8 +156,10 @@ async def test_scope_denied_on_eligible_order_hands_off_fail_closed() -> None:
     [ShopifyThrottled("busy"), ShopifyUnavailable("net"), ShopifyGraphQLError(["order not found"])],
 )
 async def test_unavailable_on_eligible_order_hands_off(error: Exception) -> None:
+    # An unavailable read also leaves the state UNKNOWN -> hand off with the NEUTRAL copy.
     decision = await _decide(_FakeReturns(error=error), [_eligible()])
     assert decision.reply is not None and decision.reply.handoff is True
+    assert decision.reply.text == copy_for("exchange_blocked_unavailable", "en")
     assert decision.scope_denied is False
 
 
@@ -336,7 +340,9 @@ async def test_run_turn_scope_denied_hands_off_and_records_a_scope_denied_event(
     from app.core.health_rules import TURN_KINDS
 
     assert h.contexts == []
-    assert h.sent[:1] == [copy_for("exchange_blocked_open_return", "en")]
+    # State UNKNOWN (no return was read), so the NEUTRAL copy is sent -- never the open-return copy
+    # that would falsely claim a return is already open.
+    assert h.sent[:1] == [copy_for("exchange_blocked_unavailable", "en")]
     cid = await h.conversation_id()
     assert await h.c.cases.get_open(cid) is not None
     assert events == [(KIND_RETURN_SCOPE_DENIED, "exchange_return_scope_denied")]
@@ -352,7 +358,8 @@ async def test_run_turn_unavailable_hands_off(
     )
     await conv.run_turn(h.c, event("exchange please", "wamid.unavail"))
     assert h.contexts == []  # a non-scope failure hands off before the agent
-    assert h.sent[:1] == [copy_for("exchange_blocked_open_return", "en")]
+    # Unavailable read -> state UNKNOWN -> NEUTRAL copy (must not claim a return is open).
+    assert h.sent[:1] == [copy_for("exchange_blocked_unavailable", "en")]
     cid = await h.conversation_id()
     assert await h.c.cases.get_open(cid) is not None
 

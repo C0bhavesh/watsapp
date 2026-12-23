@@ -262,6 +262,29 @@ def test_size_change_open_variant_names_a_return_neutral_variant_does_not(langua
     assert word not in copy_for("size_change_blocked_unavailable", language), language
 
 
+# The same OPEN vs NEUTRAL split on the CUSTOMER exchange reverse rule (sub-project C cleanup): an
+# OPEN return names a return; the NEUTRAL variant (used when the returns read was UNAVAILABLE or
+# SCOPE-DENIED, i.e. the state is UNKNOWN) must NOT -- it only says the exchange cannot be processed
+# right now and the team will help.
+_EXCHANGE_REFUSAL_KEYS = ("exchange_blocked_open_return", "exchange_blocked_unavailable")
+
+
+@pytest.mark.parametrize("key", _EXCHANGE_REFUSAL_KEYS)
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_exchange_refusal_variants_present_no_emoji(key: str, language: str) -> None:
+    text = copy_for(key, language)
+    assert isinstance(text, str) and text.strip(), (key, language)
+    assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_exchange_open_variant_names_a_return_neutral_variant_does_not(language: str) -> None:
+    word = _RETURN_WORD[language]
+    assert word in copy_for("exchange_blocked_open_return", language), language
+    # The NEUTRAL variant (unavailable / scope-denied read) must never claim a return is open.
+    assert word not in copy_for("exchange_blocked_unavailable", language), language
+
+
 # Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
 ADDRESS_KEYS_WITH_ORDER = [
     "address_confirmed",

@@ -1742,7 +1742,10 @@ async def get_exchange_dialog(
     except ExchangeStoreError as exc:
         raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
     except ExchangeReturnCheckUnavailable as exc:
-        # Reverse-rule check failed for a non-scope reason: fail closed (do not show the form).
+        # Reverse-rule check failed: FAIL CLOSED (do not show the form). This base handler also
+        # catches the ExchangeReturnScopeDenied subclass (a missing read_returns scope) -- the
+        # dialog GET makes no distinct audit, so scope-denied and other unavailable reasons share
+        # this one 503 (the scope-loss health event is still recorded in the classifier).
         raise HTTPException(
             status_code=503, detail="Could not check for an open return. Please try again."
         ) from exc

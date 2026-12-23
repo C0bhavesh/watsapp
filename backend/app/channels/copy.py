@@ -606,6 +606,29 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "અમારી ટીમ તેને જોઈને જલ્દી તમારી મદદ કરશે."
         ),
     },
+    # Customer exchange declined because the open-return reverse-rule read was UNAVAILABLE
+    # (throttle / transport / unreadable order) or SCOPE-DENIED (missing read_returns) -- the state
+    # is UNKNOWN, so we fail closed. NEUTRAL copy: it must NOT claim a return is open (we could not
+    # read one), only that the exchange cannot be processed right now and the team will help. Fixed
+    # copy, no emoji. Sent as a FIRST message, then the standard case_opened 48-hour ack (handoff).
+    "exchange_blocked_unavailable": {
+        "en": (
+            "We are not able to process an exchange on this order right now. "
+            "Our team will look into it and help you shortly."
+        ),
+        "hi": (
+            "हम अभी इस ऑर्डर पर एक्सचेंज प्रोसेस नहीं कर सकते। "
+            "हमारी टीम इसे देखकर जल्द ही आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Hum abhi is order par exchange process nahi kar sakte. "
+            "Hamari team ise dekhkar jaldi aapki madad karegi."
+        ),
+        "gu": (
+            "અમે અત્યારે આ ઓર્ડર પર એક્સચેન્જ પ્રોસેસ કરી શકતા નથી. "
+            "અમારી ટીમ તેને જોઈને જલ્દી તમારી મદદ કરશે."
+        ),
+    },
     # Size-change confirm tap refused because the order now has an OPEN Shopify return (a return
     # opened between the offer and the tap). Fixed copy, no emoji; reveals only that a return is
     # already open. No mutation happens.

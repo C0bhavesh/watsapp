@@ -751,7 +751,8 @@ class ShopifyClient:
         for a null/missing ``returns`` connection on an otherwise-present order: that is a PARTIAL
         response (a field-level error, e.g. ACCESS_DENIED for ``read_returns``), never an empty
         "no returns". Both carry any partial ``errors`` codes so the caller can classify a
-        missing-scope denial as degraded rather than failing closed."""
+        missing-scope denial as ``scope_denied`` -- reported distinctly, but still FAILING CLOSED
+        (never trusted as an empty "no returns")."""
         data, error_codes = await self._graphql_data_and_errors(_RETURN_CONTEXT_QUERY, {"id": gid})
         node = data.get("order")
         if not isinstance(node, dict):

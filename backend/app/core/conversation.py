@@ -267,7 +267,12 @@ async def _exchange_blocked_by_open_return(
             "open" if "open" in statuses else ("scope_denied" if scope_denied else "unavailable")
         )
         logger.info("exchange declined (reverse rule): classification=%s; handing off", decisive)
-        message = copy_for("exchange_blocked_open_return", language)
+        # Only a GENUINELY OPEN return may name a return; an unavailable / scope-denied read leaves
+        # the state UNKNOWN, so use the NEUTRAL copy (never claims a return is open).
+        copy_key = (
+            "exchange_blocked_open_return" if decisive == "open" else "exchange_blocked_unavailable"
+        )
+        message = copy_for(copy_key, language)
         return _ExchangeReturnDecision(
             reply=AgentReply(text=message, handoff=True, handoff_pre_ack=message),
             scope_denied=scope_denied,

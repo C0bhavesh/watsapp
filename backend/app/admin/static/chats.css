@@ -1,27 +1,37 @@
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: var(--font-ui); color: var(--c-text); background: var(--c-bg);
       height: 100vh; overflow: hidden; }
-    #app { display: flex; height: 100vh; }
+    :root { --chat-raised: #fffdfa; --chat-rose-soft: rgba(138, 95, 90, 0.14);
+      --chat-burg-soft: rgba(99, 24, 47, 0.07); --chat-burg-edge: rgba(99, 24, 47, 0.22);
+      --chat-ink-2: #5c4c46; }
+    #app { display: grid; height: 100vh;
+      grid-template-columns: 336px minmax(0, 1fr) 372px;
+      grid-template-rows: 48px auto minmax(0, 1fr); }
+    #app-bar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 28px;
+      padding: 0 20px; border-bottom: 1px solid var(--c-line); background: var(--c-bg); }
+    #app-bar img { display: block; height: 20px; width: auto; }
+    #app-bar nav { display: flex; gap: 20px; height: 100%; }
+    #app-bar nav a { display: flex; align-items: center; color: var(--c-muted); text-decoration: none;
+      font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    #app-bar nav a[aria-current="page"] { color: var(--c-primary); border-color: var(--c-primary); }
 
     button { touch-action: manipulation; }
-    #thread-list-pane { width: 320px; flex-shrink: 0; background: var(--c-surface);
+    #thread-list-pane { grid-column: 1; grid-row: 2 / span 2; min-height: 0; background: var(--c-surface);
       border-right: 1px solid var(--c-line); display: flex; flex-direction: column; }
-    #thread-list-header { background: var(--c-primary); color: #fff; padding: .9rem 1rem;
+    #queue-toolbar { flex-shrink: 0; }
+    #thread-list-header { background: transparent; color: var(--c-text); padding: .55rem 1rem;
       display: flex; justify-content: space-between; align-items: center; }
-    #thread-list-header .brand { display: flex; align-items: center; gap: .6rem; }
-    #thread-list-header .brand img { display: block; height: 24px; width: auto; }
-    #thread-list-header .brand span { font-family: var(--font-display); font-size: 1.15rem;
+    #thread-list-header .brand span { font-family: var(--font-display); font-size: 1.05rem;
       font-weight: 500; }
-    #refresh-btn { background: rgba(255,255,255,.16); color: #fff; border: none; }
-    #refresh-btn:hover:not(:disabled) { background: rgba(255,255,255,.26); }
+    #refresh-btn { background: transparent; color: var(--c-primary);
+      border: 1px solid var(--c-input-border); }
+    #refresh-btn:hover:not(:disabled) { background: var(--c-primary-tint); }
     #thread-search { width: 100%; border: none; border-bottom: 1px solid var(--c-line);
       background: var(--c-surface); color: var(--c-text); padding: .6rem 1rem;
       font-family: inherit; font-size: .82rem; outline: none; }
     #thread-search:focus-visible { box-shadow: inset 0 -2px 0 var(--c-focus); }
     /* full-bleed controls: an outset ring would be clipped by the pane edge */
     #load-older-btn:focus-visible { outline-offset: -2px; }
-    /* the maroon header needs a light ring (dark focus gold is 2.5:1 on it) */
-    #thread-list-header :focus-visible { outline-color: var(--c-focus-inverse); }
     #thread-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
     #load-older-btn { flex-shrink: 0; width: 100%; border: none; border-top: 1px solid var(--c-line);
       background: transparent; color: var(--c-muted); padding: .6rem 1rem; font-family: inherit;
@@ -51,8 +61,8 @@
       text-align: center; border-radius: 999px; background: var(--c-primary); color: #fff;
       font-size: .68rem; font-weight: 600; margin-left: .4rem; padding: 0 .3rem; }
 
-    #chat-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--c-bg); }
-    #chat-header { background: var(--c-surface); padding: var(--s-3) var(--s-5); font-weight: 600;
+    #chat-pane { grid-column: 2; grid-row: 3; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--c-bg); }
+    #chat-header { grid-column: 2 / span 2; grid-row: 2; background: var(--c-surface); padding: var(--s-3) var(--s-5); font-weight: 600;
       border-bottom: 1px solid var(--c-line); min-height: 2.2rem;
       display: flex; align-items: center; justify-content: space-between; }
     #chat-header-phone { font-family: var(--font-display); font-size: 1.1rem; font-weight: 600;
@@ -162,18 +172,27 @@
       white-space: pre-wrap; }
     .template-field-row input:disabled { background: var(--c-primary-tint); color: var(--c-muted); }
 
-    #order-panel { width: 300px; flex-shrink: 0; background: var(--c-surface);
-      border-left: 1px solid var(--c-line); padding: 1.25rem; overflow-y: auto;
-      color: var(--c-text); }
-    #order-panel h3 { font-family: var(--font-display); font-size: 1.05rem; font-weight: 600;
-      color: var(--c-primary); margin-bottom: var(--s-3); }
-    #order-select { margin-bottom: var(--s-3); font-size: .82rem; padding: .4rem .5rem; }
+    #order-panel { grid-column: 3; grid-row: 3; min-height: 0; overflow-y: auto;
+      background: var(--c-surface); border-left: 1px solid var(--c-line); color: var(--c-text); }
+    #order-next-step { margin: 16px 20px 0; padding-left: 12px; border-left: 3px solid var(--c-gold);
+      color: var(--chat-ink-2); font-size: .85rem; }
+    #order-next-step:empty { display: none; }
+    #order-pick { display: flex; align-items: center; gap: var(--s-3); padding: 14px 20px 0; }
+    #order-body { padding: 0 20px 24px; }
+    #order-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--c-line); margin-top: 8px; }
+    #order-tabs [role=tab] { font: inherit; font-size: .85rem; font-weight: 500; background: none;
+      border: none; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: .5rem 0;
+      color: var(--c-muted); cursor: pointer; }
+    #order-tabs [role=tab][aria-selected="true"] { color: var(--c-primary);
+      border-bottom-color: var(--c-primary); }
+    [role=tabpanel][hidden] { display: none; }
+    #order-select { font-size: .82rem; padding: .4rem .5rem; width: auto; }
     .order-field { font-size: .8rem; color: var(--c-text); margin-bottom: .4rem; }
     .order-field .label { color: var(--c-muted); }
     #order-empty { font-family: var(--font-display); font-style: italic; font-size: .9rem;
       color: var(--c-muted); text-align: center; padding: var(--s-5) 0; }
     #order-number { font-family: var(--font-display); font-size: 1.15rem; font-weight: 600;
-      color: var(--c-text); margin-bottom: var(--s-2); }
+      color: var(--c-text); }
 
     /* Every section: hairline rule above, 1.25rem rhythm, serif subheading. */
     #order-customer, #order-products, #order-detail, #order-tags, #order-exchange,
@@ -290,11 +309,8 @@
     .status { font-size: .78rem; padding: .3rem 1rem; color: var(--c-danger); }
 
     /* narrower desktops: give the conversation pane the room */
+    @media (max-width: 1180px) { #app { grid-template-columns: 290px minmax(0, 1fr) 320px; } }
     @media (max-width: 1100px) {
-      #thread-list-pane { width: 280px; }
-      #thread-list-header { padding: .9rem .75rem; gap: var(--s-2); }
-      #thread-list-header .brand { min-width: 0; gap: .4rem; }
-      #thread-list-header .brand img { height: 20px; }
       #chat-header { padding: var(--s-3); gap: var(--s-2); }
       #chat-header-phone, #chat-header-actions { white-space: nowrap; }
       #reply-bar { padding: var(--s-3); gap: var(--s-1); }

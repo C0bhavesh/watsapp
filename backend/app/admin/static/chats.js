@@ -633,6 +633,8 @@ function renderExchangeDetail(order) {
 
 function renderOrderPanel(orders) {
   currentOrders = orders;
+  el("order-body").style.display = orders.length ? "block" : "none";
+  el("order-next-step").textContent = "";
   const empty = el("order-empty");
   const select = el("order-select");
   if (!orders.length) {
@@ -673,6 +675,7 @@ function renderOrderPanel(orders) {
     select.appendChild(opt);
   });
   select.onchange = () => renderOrderDetail(currentOrders[Number(select.value)]);
+  OrderTabs.select("customer");
   renderOrderDetail(orders[0]);
 }
 

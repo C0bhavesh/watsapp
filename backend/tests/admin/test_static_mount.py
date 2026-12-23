@@ -232,7 +232,7 @@ def test_chats_js_formats_bubble_timestamp_as_12h(client: TestClient) -> None:
 def test_chats_page_has_customer_details_container(client: TestClient) -> None:
     resp = client.get("/admin/ui/chats.html")
     assert 'id="order-customer"' in resp.text
-    assert "Order Details" in resp.text
+    assert 'id="order-body"' in resp.text
 
 
 def test_chats_js_renders_customer_address_fields(client: TestClient) -> None:

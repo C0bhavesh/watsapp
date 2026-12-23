@@ -18,26 +18,35 @@
 </head>
 <body>
   <div id="app">
+    <header id="app-bar">
+      <img src="brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+      <nav aria-label="Sections">
+        <a href="/admin/ui/chats.html" aria-current="page">Chats</a>
+        <a href="/admin/ui/">Settings</a>
+      </nav>
+    </header>
     <div id="thread-list-pane">
-      <div id="thread-list-header">
-        <span class="brand"><img src="brand-mark.png" alt="Thetavas" width="118" height="24" /><span>Chats</span></span>
-        <button id="refresh-btn" class="btn btn-sm">Refresh</button>
+      <div id="queue-toolbar">
+        <div id="thread-list-header">
+          <span class="brand"><span>Conversations</span></span>
+          <button id="refresh-btn" class="btn btn-sm">Refresh</button>
+        </div>
+        <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
+        <div id="thread-filters"></div>
       </div>
-      <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
-      <div id="thread-filters"></div>
       <div id="thread-list"></div>
       <button id="load-older-btn" style="display:none">Load older chats</button>
       <div class="status" id="list-status" aria-live="polite"></div>
     </div>
+    <div id="chat-header">
+      <span id="chat-header-phone"></span>
+      <span id="chat-header-actions">
+        <span id="no-ai-indicator" style="display:none">No AI</span>
+        <button id="no-more-ai-btn" style="display:none">No more AI</button>
+        <button id="resume-ai-btn" style="display:none">Resume AI</button>
+      </span>
+    </div>
     <div id="chat-pane">
-      <div id="chat-header">
-        <span id="chat-header-phone"></span>
-        <span id="chat-header-actions">
-          <span id="no-ai-indicator" style="display:none">No AI</span>
-          <button id="no-more-ai-btn" style="display:none">No more AI</button>
-          <button id="resume-ai-btn" style="display:none">Resume AI</button>
-        </span>
-      </div>
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>
       <div class="status" id="thread-status" aria-live="polite"></div>
       <div id="reply-bar">
@@ -59,21 +68,39 @@
       <div class="status" id="reply-status" aria-live="polite"></div>
     </div>
     <div id="order-panel">
-      <h3>Order Details</h3>
+      <p id="order-next-step"></p>
       <div id="order-empty">No orders for this customer</div>
-      <select id="order-select" style="display:none"></select>
-      <div id="order-number"></div>
-      <div id="order-customer"></div>
-      <div id="order-products"></div>
-      <div id="order-items-edit"></div>
-      <div id="order-detail"></div>
-      <div id="order-fulfil" style="display:none"></div>
-      <div id="order-paid" style="display:none"></div>
-      <div id="order-tags"></div>
-      <div id="order-exchange" style="display:none"></div>
-      <div id="order-exchange-start" style="display:none"></div>
-      <div id="order-return" style="display:none"></div>
-      <div id="order-cancel" style="display:none"></div>
+      <div id="order-pick">
+        <span id="order-number"></span>
+        <select id="order-select" style="display:none"></select>
+      </div>
+      <div id="order-body">
+        <div id="order-tabs" role="tablist" aria-label="Order sections">
+          <button id="tabbtn-customer" role="tab" type="button" aria-selected="true" aria-controls="tab-customer">Customer</button>
+          <button id="tabbtn-items" role="tab" type="button" aria-selected="false" aria-controls="tab-items" tabindex="-1">Items</button>
+          <button id="tabbtn-fulfilment" role="tab" type="button" aria-selected="false" aria-controls="tab-fulfilment" tabindex="-1">Fulfilment</button>
+          <button id="tabbtn-tags" role="tab" type="button" aria-selected="false" aria-controls="tab-tags" tabindex="-1">Tags</button>
+        </div>
+        <div id="tab-customer" role="tabpanel" aria-labelledby="tabbtn-customer">
+          <div id="order-customer"></div>
+        </div>
+        <div id="tab-items" role="tabpanel" aria-labelledby="tabbtn-items" hidden>
+          <div id="order-products"></div>
+          <div id="order-items-edit"></div>
+        </div>
+        <div id="tab-fulfilment" role="tabpanel" aria-labelledby="tabbtn-fulfilment" hidden>
+          <div id="order-detail"></div>
+          <div id="order-fulfil" style="display:none"></div>
+          <div id="order-paid" style="display:none"></div>
+          <div id="order-exchange" style="display:none"></div>
+          <div id="order-exchange-start" style="display:none"></div>
+          <div id="order-return" style="display:none"></div>
+          <div id="order-cancel" style="display:none"></div>
+        </div>
+        <div id="tab-tags" role="tabpanel" aria-labelledby="tabbtn-tags" hidden>
+          <div id="order-tags"></div>
+        </div>
+      </div>
     </div>
   </div>
   <script src="wa_format.js"></script>
@@ -85,6 +112,9 @@
   <script src="order_paid.js"></script>
   <script src="order_cancel.js"></script>
   <script src="order_items_edit.js"></script>
+  <script src="chat_state.js"></script>
+  <script src="order_tabs.js"></script>
+  <script src="chat_bar.js"></script>
   <script src="chats.js"></script>
 </body>
 </html>

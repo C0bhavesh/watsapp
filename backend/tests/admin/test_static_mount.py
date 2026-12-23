@@ -264,10 +264,9 @@ def test_chats_js_shows_clock_icon_for_processing_status(client: TestClient) -> 
 
 def test_chats_html_has_processing_mark_css(client: TestClient) -> None:
     # The clock icon for processing status must have a CSS rule defining its color.
-    resp = client.get("/admin/ui/chats.html")
-    html = resp.text
-    assert "delivery-mark-processing" in html
-    assert "#8696a0" in html
+    css = client.get("/admin/ui/chats.css").text
+    assert "delivery-mark-processing" in css
+    assert "#8696a0" in css
 
 
 def test_chats_js_excludes_processing_from_status_text(client: TestClient) -> None:
@@ -394,8 +393,8 @@ def test_chats_js_renders_customer_image_bubbles(client: TestClient) -> None:
     assert '"customer_image"' in js
     assert "bubble-image" in js
     assert "/images/" in js
-    html = client.get("/admin/ui/chats.html").text
-    assert "bubble-image" in html
+    css = client.get("/admin/ui/chats.css").text
+    assert "bubble-image" in css
 
 
 def test_exchange_start_js_served_and_calls_the_exchange_endpoint(client: TestClient) -> None:
@@ -474,5 +473,5 @@ def test_chats_js_template_filter_is_v2_only(client: TestClient) -> None:
 
 
 def test_chats_html_has_template_filter_css(client: TestClient) -> None:
-    html = client.get("/admin/ui/chats.html").text
-    assert ".template-filter" in html
+    css = client.get("/admin/ui/chats.css").text
+    assert ".template-filter" in css

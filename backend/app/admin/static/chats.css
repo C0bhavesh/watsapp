@@ -38,13 +38,25 @@
       font-size: .8rem; cursor: pointer; }
     #load-older-btn:hover:not(:disabled) { background: var(--c-primary-tint); color: var(--c-primary); }
     #load-older-btn:disabled { cursor: default; opacity: .6; }
-    .thread-row { padding: .75rem 1rem; border-bottom: 1px solid var(--c-line); cursor: pointer; }
+    .lane-title { margin: 0; }
+    .lane-head { display: flex; justify-content: space-between; align-items: baseline; width: 100%;
+      padding: 18px 16px 8px; background: none; border: 0; cursor: pointer; font: inherit; }
+    .lane-name { font-family: var(--font-display, inherit); font-size: 17px; font-weight: 600; color: var(--c-primary); }
+    .lane-count { font-size: 13px; color: var(--c-muted); }
+    .lane.collapsed .lane-rows { display: none; }
+    .lane.collapsed .lane-name { color: var(--c-muted); }
+    .thread-row { padding: .75rem 1rem; border-bottom: 1px solid var(--c-line); cursor: pointer;
+      border-left: 3px solid transparent; }
+    .lane-needs .thread-row { border-left-color: var(--chat-burg-edge); }
     .thread-row:hover { background: var(--c-primary-tint); }
-    .thread-row.active { background: var(--c-primary-tint); box-shadow: inset 3px 0 0 var(--c-primary); }
+    .thread-row.active { background: var(--chat-raised); border-left-color: var(--c-primary); }
     .thread-row:focus-visible { outline-offset: -2px; }
     .thread-row .phone { font-weight: 600; font-size: .88rem; color: var(--c-text); }
     .thread-row .preview { font-size: .78rem; color: var(--c-muted); margin-top: .15rem;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .thread-row .reason { font-size: .78rem; color: var(--c-muted); margin-top: .15rem; }
+    .lane-needs .thread-row .reason { color: var(--c-primary); font-weight: 600; }
+    .reason-order { margin-left: .5rem; font-weight: 400; color: var(--c-muted); }
     .thread-row .ts { font-size: .7rem; color: var(--c-muted); float: right; }
 
     #thread-filters { display: flex; flex-wrap: wrap; gap: .4rem; padding: .5rem 1rem;

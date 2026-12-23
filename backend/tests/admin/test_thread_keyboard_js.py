@@ -6,6 +6,7 @@ out of the real ``chats.js`` by name and run against a minimal DOM stub (same ap
 CSS assertions run everywhere. Real browser :focus-visible rendering is NOT exercised here.
 """
 
+# ruff: noqa: E501  (the embedded node harness has long JS lines)
 import json
 import re
 import shutil
@@ -36,11 +37,15 @@ function sliceBraced(marker) {
   throw new Error("unbalanced " + marker);
 }
 
+const ChatState = require(process.argv[2]);   // path to chat_state.js, passed by the Python runner
+
 const pieces = [
   sliceBraced("function el("),
   sliceBraced("function threadRowLabel("),
   sliceBraced("function markActiveThreadRow("),
+  sliceBraced("function visibleThreadRows("),
   sliceBraced("function onThreadRowKeydown("),
+  sliceBraced("function buildThreadRow("),
   sliceBraced("function renderThreadRows("),
 ].join("\n");
 
@@ -51,16 +56,21 @@ class El {
     this.classList = {
       add: (c) => this.cls.add(c),
       contains: (c) => this.cls.has(c) || this.className.split(" ").includes(c),
-      toggle: (c, on) => (on ? this.cls.add(c) : this.cls.delete(c)),
+      toggle: (c, on) => {
+        if (on) this.cls.add(c);
+        else { this.cls.delete(c); this.className = this.className.split(" ").filter((x) => x !== c).join(" "); }
+      },
     };
   }
   appendChild(c) { c.parentElement = this; this.children.push(c); }
-  contains(n) { return this.children.includes(n); }
+  contains(n) { return this.children.some((c) => c === n || c.contains(n)); }
   set innerHTML(v) {
-    for (const c of this.children) {
+    const drop = (c) => {
       c.parentElement = null;
       if (doc.activeElement === c) doc.activeElement = doc.body;
-    }
+      c.children.forEach(drop); // removing a lane removes its rows too
+    };
+    this.children.forEach(drop);
     this.children = [];
   }
   get firstElementChild() { return this.children[0] || null; }
@@ -76,7 +86,22 @@ class El {
   removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(t, f) { this.listeners[t] = f; }
   focus() { doc.activeElement = this; doc.focusCalls++; }
-  get textContent() { return this._t || ""; }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n, inCollapsed) => {
+      for (const c of n.children) {
+        const collapsed = inCollapsed || c.classList.contains("collapsed");
+        if (c.classList.contains("thread-row")) {
+          if (sel === ".thread-row" || !collapsed) out.push(c);
+        } else walk(c, collapsed);
+      }
+    };
+    walk(this, false);
+    return out;
+  }
+  get textContent() {
+    return (this._t || "") + this.children.map((c) => c.textContent).join("");
+  }
   set textContent(v) { this._t = v; }
 }
 
@@ -91,7 +116,7 @@ Object.defineProperty(list, "innerHTML", {
 const search = new El("input");
 doc.createElement = (t) => new El(t);
 doc.getElementById = (id) => (id === "thread-list" ? list : null);
-doc.querySelectorAll = () => list.children;
+doc.querySelectorAll = () => list.querySelectorAll(".thread-row");
 
 const loads = [];
 const makeKey = (key, extra) => ({
@@ -100,15 +125,15 @@ const makeKey = (key, extra) => ({
 });
 
 const build = new Function(
-  "document", "currentThreadId", "loadThread",
-  pieces + "\nreturn { renderThreadRows, onThreadRowKeydown, markActiveThreadRow, threadRowLabel };"
+  "document", "currentThreadId", "loadThread", "ChatState",
+  "const collapsedLanes = new Set();\n" + pieces + "\nreturn { renderThreadRows, onThreadRowKeydown, markActiveThreadRow, threadRowLabel };"
 );
 
 let s = "";
 process.stdin.on("data", (d) => (s += d)).on("end", () => {
   const job = JSON.parse(s);
-  const api = build(doc, job.currentThreadId ?? null, (id, phone) => loads.push([id, phone]));
-  const rows = () => list.children;
+  const api = build(doc, job.currentThreadId ?? null, (id, phone) => loads.push([id, phone]), ChatState);
+  const rows = () => list.querySelectorAll(".thread-row");
   const attrs = (r) => ({
     tabindex: r.getAttribute("tabindex"), role: r.getAttribute("role"),
     label: r.getAttribute("aria-label"), current: r.getAttribute("aria-current"),
@@ -119,13 +144,14 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
     out = rows().map(attrs);
   } else if (job.op === "key") {
     api.renderThreadRows(job.threads);
+    if (job.collapse) list.children.find((l) => l.dataset.lane === job.collapse).children[0].children[0].listeners.click();
     const row = rows()[job.from];
     doc.activeElement = row;
     const ev = makeKey(job.key, job.mods);
     row.listeners.keydown(ev);
     out = {
       prevented: ev.prevented, loads,
-      focusedIndex: rows().indexOf(doc.activeElement),
+      focusedIndex: list.querySelectorAll(".lane:not(.collapsed) .thread-row").indexOf(doc.activeElement),
     };
   } else if (job.op === "rerender") {
     api.renderThreadRows(job.threads);
@@ -150,6 +176,17 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
     api.markActiveThreadRow(job.id);
     out = rows().map((r) => ({
       active: r.classList.contains("active"), current: r.getAttribute("aria-current"),
+    }));
+  } else if (job.op === "lanes") {
+    api.renderThreadRows(job.threads);
+    if (job.collapse) list.children.find((l) => l.dataset.lane === job.collapse).children[0].children[0].listeners.click();
+    if (job.rerender) api.renderThreadRows(job.threads);
+    out = list.children.map((l) => ({
+      lane: l.dataset.lane,
+      collapsed: l.classList.contains("collapsed"),
+      expanded: l.children[0].children[0].getAttribute("aria-expanded"),
+      count: l.children[0].children[0].children[1].textContent,
+      rows: l.children[1].children.map((r) => ({ id: r.dataset.threadId, reason: r.children[2].textContent })),
     }));
   }
   console.log(JSON.stringify(out));
@@ -186,7 +223,7 @@ T = [
 
 def _run(job: dict[str, object]) -> object:
     proc = subprocess.run(
-        [NODE, "-e", _HARNESS, str(CHATS_JS)],
+        [NODE, "-e", _HARNESS, str(CHATS_JS), str(STATIC / "chat_state.js")],
         input=json.dumps(job),
         capture_output=True,
         text=True,
@@ -308,3 +345,55 @@ def test_rerender_resets_scroll_by_default() -> None:
 def test_poll_and_load_older_refresh_keep_scroll() -> None:
     src = CHATS_JS.read_text(encoding="utf-8")
     assert src.count("renderThreadRows(applyThreadFilters(allThreads), true)") == 3
+
+
+LT = [
+    {"thread_id": "p", "phone": "1", "ai_paused": True, "order_names": ["tavas1"], "preview": "a"},
+    {"thread_id": "q", "phone": "2", "order_state": "open", "order_names": [], "preview": "b"},
+    {
+        "thread_id": "r",
+        "phone": "3",
+        "order_state": "delivered",
+        "order_names": ["tavas3"],
+        "preview": "c",
+    },
+]
+
+
+@needs_node
+def test_threads_are_grouped_into_lanes_with_counts_and_reasons() -> None:
+    lanes = _run({"op": "lanes", "threads": LT})
+    assert [(lane["lane"], lane["count"]) for lane in lanes] == [  # type: ignore[index, union-attr]
+        ("needs", "1"),
+        ("bot", "1"),
+        ("done", "1"),
+    ]
+    assert lanes[0]["rows"] == [{"id": "p", "reason": "Waiting for you tavas1"}]  # type: ignore[index]
+    assert lanes[1]["rows"] == [{"id": "q", "reason": "Not dispatched"}]  # type: ignore[index]
+    assert lanes[2]["rows"] == [{"id": "r", "reason": "Delivered tavas3"}]  # type: ignore[index]
+
+
+@needs_node
+def test_no_threads_render_no_lanes() -> None:
+    assert _run({"op": "lanes", "threads": []}) == []
+
+
+@needs_node
+def test_arrow_keys_cross_lanes_in_visual_order() -> None:
+    # needs(p) -> bot(q) -> done(r): rows() order is p, q, r
+    down = _run({"op": "key", "threads": LT, "from": 0, "key": "ArrowDown"})
+    assert down["focusedIndex"] == 1  # type: ignore[index]
+    end = _run({"op": "key", "threads": LT, "from": 0, "key": "End"})
+    assert end["focusedIndex"] == 2  # type: ignore[index]
+    home = _run({"op": "key", "threads": LT, "from": 2, "key": "Home"})
+    assert home["focusedIndex"] == 0  # type: ignore[index]
+
+
+@needs_node
+def test_collapsed_lane_survives_rerender_and_is_skipped_by_arrows() -> None:
+    lanes = _run({"op": "lanes", "threads": LT, "collapse": "bot", "rerender": True})
+    bot = next(lane for lane in lanes if lane["lane"] == "bot")  # type: ignore[index, union-attr]
+    assert bot["collapsed"] is True and bot["expanded"] == "false"
+    # q is collapsed away, so ArrowDown from p lands on r (index 1 of the visible rows)
+    down = _run({"op": "key", "threads": LT, "from": 0, "key": "ArrowDown", "collapse": "bot"})
+    assert down["focusedIndex"] == 1  # type: ignore[index]

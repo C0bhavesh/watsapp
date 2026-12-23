@@ -1382,7 +1382,11 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         logger.warning(
             "failed to load exchanges for thread %s: type=%s", thread_id, type(exc).__name__
         )
-    order_summaries = [_order_summary(o, exchanges_by_order_gid.get(o.gid)) for o in orders_sorted]
+    order_summaries: list[dict[str, object]] = []
+    for o in orders_sorted:
+        summary = _order_summary(o, exchanges_by_order_gid.get(o.gid))
+        summary["confirmation_status"] = await _confirmation_status(c, o.gid)
+        order_summaries.append(summary)
 
     paused_until = await c.conversations.get_paused_until(thread_id)
     ai_muted = await c.conversations.get_ai_muted(thread_id)
@@ -1413,6 +1417,19 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         "case_open": await _case_open(c, thread_id),
         "return_button_enabled": return_button_enabled,
     }
+
+
+async def _confirmation_status(c: Container, order_gid: str) -> str | None:
+    """The order's confirmation status (order_mappings.status), or None if unknown.
+
+    Read-only and best-effort: a failed lookup degrades to None (the header bar then shows the
+    Confirmed step as not reached) and never fails the thread detail.
+    """
+    try:
+        return await c.ingest.get_mapping_status(order_gid)
+    except Exception as exc:
+        logger.warning("admin mapping-status lookup degraded: type=%s", type(exc).__name__)
+        return None
 
 
 async def _case_open(c: Container, thread_id: int) -> bool:

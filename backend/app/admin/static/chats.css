@@ -188,7 +188,9 @@
       gap: var(--s-3); }
     #order-panel .oe-section-head h4 { margin-bottom: 0; }
     #order-customer .oe-section-head, #order-tags .oe-section-head,
-    #order-items-edit .oe-section-head, #order-exchange-start .oe-section-head {
+    #order-items-edit .oe-section-head, #order-exchange-start .oe-section-head,
+    #order-fulfil .oe-section-head, #order-paid .oe-section-head,
+    #order-cancel .oe-section-head {
       margin-bottom: var(--s-3); }
 
     .ex-eligibility { font-size: .78rem; font-weight: 600; padding: .3rem .6rem;
@@ -279,7 +281,6 @@
     /* narrower desktops: give the conversation pane the room */
     @media (max-width: 1100px) {
       #thread-list-pane { width: 280px; }
-      #order-panel { width: 300px; }
       #thread-list-header { padding: .9rem .75rem; gap: var(--s-2); }
       #thread-list-header .brand { min-width: 0; gap: .4rem; }
       #thread-list-header .brand img { height: 20px; }

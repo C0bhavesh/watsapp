@@ -194,4 +194,31 @@ def test_narrow_viewport_media_query_shrinks_side_panes(client: TestClient) -> N
     assert m
     body = m.group(1)
     assert re.search(r"#thread-list-pane\s*\{\s*width:\s*280px", body)
-    assert re.search(r"#order-panel\s*\{\s*width:\s*300px", body)
+    assert "#order-panel" not in body  # base width is already 300px
+
+
+def test_base_inputs_keep_a_visible_focus_ring(client: TestClient) -> None:
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/base.css").text, flags=re.S)
+    assert "outline: none" not in css
+    ring = _rule_for(
+        css, "input:focus-visible, select:focus-visible, textarea:focus-visible"
+    )
+    assert "outline: 2px solid var(--c-focus)" in ring
+
+
+def test_chats_css_never_removes_outline_without_replacement(client: TestClient) -> None:
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
+    assert "outline: none" in _rule_for(css, "#thread-search")  # replaced by inset underline
+    assert "inset 0 -2px 0 var(--c-focus)" in _rule_for(css, "#thread-search:focus-visible")
+
+
+def test_action_section_heads_have_gap_to_content(client: TestClient) -> None:
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
+    for block in css.split("}"):
+        head, _, body = block.partition("{")
+        if "#order-fulfil .oe-section-head" in head:
+            for sel in ("#order-paid", "#order-cancel"):
+                assert f"{sel} .oe-section-head" in head
+            assert "margin-bottom: var(--s-3)" in body
+            return
+    raise AssertionError("no spacing rule for fulfil/paid/cancel heads")

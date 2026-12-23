@@ -138,6 +138,63 @@ async def test_get_return_context_order_with_no_returns_is_empty(settings, maste
     assert ctx.has_open_return() is False
 
 
+async def test_get_return_context_partial_null_returns_with_access_denied_is_degraded(
+    settings, master_key
+) -> None:
+    """A PARTIAL response -- order present but the `returns` connection nulled by a field-level
+    ACCESS_DENIED (missing read_returns) -- must NOT be read as an empty "no returns". It raises,
+    carrying the ACCESS_DENIED code, so the shared classifier treats it as degraded (missing scope)
+    rather than failing closed."""
+    from app.core.return_guard import classify_open_return, is_scope_denied
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": {"order": {"returns": None, "returnableFulfillments": {"nodes": []}}},
+                "errors": [
+                    {
+                        "message": "access denied",
+                        "path": ["order", "returns"],
+                        "extensions": {"code": "ACCESS_DENIED"},
+                    }
+                ],
+            },
+        )
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError) as ei:
+        await client.get_return_context("gid://shopify/Order/1")
+    assert is_scope_denied(ei.value) is True
+    assert await classify_open_return(client, "gid://shopify/Order/1") == "degraded"
+
+
+async def test_get_return_context_partial_null_returns_without_codes_is_unavailable(
+    settings, master_key
+) -> None:
+    """A partial response that nulls `returns` WITHOUT an ACCESS_DENIED code is a genuine unknown:
+    it raises with no scope code, so the classifier treats it as unavailable (fail closed), never
+    clear."""
+    from app.core.return_guard import classify_open_return, is_scope_denied
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": {"order": {"returns": None}},
+                "errors": [{"message": "something odd"}],
+            },
+        )
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError) as ei:
+        await client.get_return_context("gid://shopify/Order/1")
+    assert is_scope_denied(ei.value) is False
+    assert await classify_open_return(client, "gid://shopify/Order/1") == "unavailable"
+
+
 async def test_get_return_context_propagates_shopify_error(settings, master_key) -> None:
     """Authoritative read: a top-level error (e.g. ACCESS_DENIED from a missing read_returns scope)
     must propagate so the gate refuses -- it is NEVER swallowed into "no returns"."""

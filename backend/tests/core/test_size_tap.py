@@ -17,7 +17,14 @@ from app.core import order_actions
 from app.core.order_actions import dispatch_button
 from app.core.size_change import encode_size_payload
 from app.shopify.errors import ShopifyGraphQLError, ShopifyUnavailable, SizeEditError
-from app.shopify.models import LineItem, Money, Order, ProductVariantInfo
+from app.shopify.models import (
+    LineItem,
+    Money,
+    Order,
+    ProductVariantInfo,
+    ReturnContext,
+    ReturnInfo,
+)
 from tests.core.test_button_dispatch import (
     GID,
     OWNER,
@@ -82,17 +89,41 @@ def _size_order(**kw: object) -> Order:
     return replace(base, **kw)  # type: ignore[arg-type]
 
 
+_CLEAR_RETURNS = ReturnContext(open_returns=(), returnable_line_items=())
+_OPEN_RETURNS = ReturnContext(
+    open_returns=(ReturnInfo("gid://shopify/Return/1", "OPEN"),), returnable_line_items=()
+)
+
+
 class SizeShopify(FakeShopify):
-    def __init__(self, order, variants=_VARIANTS, *, edit_raises=None, **kw):  # type: ignore[no-untyped-def]
+    def __init__(  # type: ignore[no-untyped-def]
+        self,
+        order,
+        variants=_VARIANTS,
+        *,
+        edit_raises=None,
+        return_ctx=_CLEAR_RETURNS,
+        return_raises=None,
+        **kw,
+    ):
         super().__init__(order, **kw)
         self.variants = variants
         self.edit_raises = edit_raises
+        self.return_ctx = return_ctx
+        self.return_raises = return_raises
         self.edit_calls: list[dict] = []
         self.variant_reads: list[str] = []
+        self.return_reads: list[str] = []
 
     async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
         self.variant_reads.append(product_gid)
         return list(self.variants)
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        self.return_reads.append(gid)
+        if self.return_raises:
+            raise self.return_raises
+        return self.return_ctx
 
     async def edit_order_variant(
         self,
@@ -278,6 +309,53 @@ async def test_cancelled_between_offer_and_tap(master_key: str, sends, handovers
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("already_cancelled", "en")
     assert shopify.edit_calls == []
+
+
+async def test_open_return_between_offer_and_tap_refuses_no_mutation(
+    master_key: str, sends, handovers
+) -> None:
+    # A return was opened on the order between the size offer and the Confirm tap. The reverse rule
+    # (shared classify_open_return) must refuse with the fixed customer message and perform NO edit,
+    # no tag, no case -- a return and a size change are mutually exclusive on one order.
+    shopify = SizeShopify(_size_order(), return_ctx=_OPEN_RETURNS)
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_blocked_open_return", "en")
+    assert shopify.return_reads == [GID]
+    assert shopify.edit_calls == [] and shopify.add_tags_calls == []
+    assert c.ingest.order_actions == [] and handovers == []
+
+
+async def test_unavailable_return_read_refuses_no_mutation(
+    master_key: str, sends, handovers
+) -> None:
+    # The returns read fails on a throttle/transport error (UNKNOWN state) -> fail closed: refuse
+    # the size change rather than silently mutate an order that may have an open return.
+    shopify = SizeShopify(_size_order(), return_raises=ShopifyUnavailable("returns down"))
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert sends.last_text == copy_for("size_change_blocked_open_return", "en")
+    assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
+
+
+async def test_scope_denied_return_read_proceeds_with_edit(
+    master_key: str, sends, handovers
+) -> None:
+    # A missing-scope ACCESS_DENIED returns read degrades (same policy as the exchange surfaces):
+    # the size change proceeds as today until read_returns is granted.
+    shopify = SizeShopify(
+        _size_order(),
+        return_raises=ShopifyGraphQLError(["returns: access denied"], ("ACCESS_DENIED",)),
+    )
+    c = await _container_on(master_key, shopify)
+    await dispatch_button(c, _button(CONFIRM))
+    assert shopify.edit_calls == [
+        dict(order=GID, old=OLD, new=NEW, quantity=1, total=Money("1099.00", "INR"))
+    ]
+    assert sends.last_text == copy_for("size_change_done", "en").format(
+        order="tavas1", product="Kurta", new="L"
+    )
+    assert handovers == []
 
 
 async def test_line_gone_refuses_as_already_changed(master_key: str, sends, handovers) -> None:

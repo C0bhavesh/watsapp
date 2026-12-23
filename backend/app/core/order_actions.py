@@ -53,6 +53,7 @@ from app.core.pincode_check import (
 )
 from app.core.pincode_payloads import decode_review_payload, encode_review_payload
 from app.core.pincode_sync import check_address
+from app.core.return_guard import classify_open_return
 from app.core.send_policy import send_decision
 from app.core.size_change import (
     SIZE_CHANGE_ACTION,
@@ -751,6 +752,19 @@ async def _handle_size_confirm(
         # or the total can no longer be guarded. Open a case; never claim the edit happened.
         reason = decision.reason if decision.reason != "ok" else "price_differs"
         await _size_change_case(c, cfg, event, controls, gid, lang, reason, requested_size)
+        return
+
+    # Reverse rule (sub-project C): a Shopify return opened between the offer and this tap makes a
+    # size change mutually exclusive with it -- refuse BEFORE the mutation (the deterministic
+    # button-only mutation rule is preserved; this only adds a block). Same shared classifier +
+    # scope-degrade policy as the exchange surfaces: an OPEN return, or an UNAVAILABLE read
+    # (throttle / transport / unreadable-null order), refuses with a fixed message and NO mutation;
+    # a missing-scope ACCESS_DENIED (degraded) proceeds as today. (Owner follow-up: fail closed on
+    # degraded once read_returns is granted.)
+    return_status = await classify_open_return(c.shopify, gid)
+    if return_status in ("open", "unavailable"):
+        logger.info("size-change tap: declined (reverse rule) classification=%s", return_status)
+        await safe_send_text(c, cfg, event.wa_id, copy_for("size_change_blocked_open_return", lang))
         return
 
     # Eligible. Atomically claim the single allowed edit for this order (inserts `started`) BEFORE

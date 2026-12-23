@@ -606,6 +606,27 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "અમારી ટીમ તેને જોઈને જલ્દી તમારી મદદ કરશે."
         ),
     },
+    # Size-change confirm tap refused because the order now has an OPEN Shopify return (a return
+    # opened between the offer and the tap). Fixed copy, no emoji; reveals only that a return is
+    # already open. No mutation happens.
+    "size_change_blocked_open_return": {
+        "en": (
+            "A return is already open on this order, so we cannot change the size here. "
+            "Our team will help you with this."
+        ),
+        "hi": (
+            "इस ऑर्डर पर पहले से एक रिटर्न चालू है, इसलिए हम यहाँ साइज़ नहीं बदल सकते। "
+            "हमारी टीम इसमें आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Is order par pehle se ek return chalu hai, isliye hum yahan size nahi badal sakte. "
+            "Hamari team isme aapki madad karegi."
+        ),
+        "gu": (
+            "આ ઓર્ડર પર પહેલેથી એક રિટર્ન ચાલુ છે, તેથી અમે અહીં સાઇઝ બદલી શકતા નથી. "
+            "અમારી ટીમ આમાં તમારી મદદ કરશે."
+        ),
+    },
     # --- Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
     "address_confirmed": {
         "en": "Thank you! Your delivery address for order {order_name} is confirmed.",

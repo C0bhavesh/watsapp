@@ -44,18 +44,27 @@ def is_scope_denied(exc: ShopifyError) -> bool:
     return isinstance(exc, ShopifyGraphQLError) and "ACCESS_DENIED" in exc.codes
 
 
-async def classify_open_return(reader: ReturnContextReader, order_gid: str) -> OpenReturnCheck:
+async def classify_open_return(
+    reader: ReturnContextReader, order_gid: str, *, log: bool = True
+) -> OpenReturnCheck:
     """Classify one order's open-return state for the reverse rule. Never raises -- a read failure
     is folded into ``degraded`` (scope-denied only) or ``unavailable`` (everything else) so each
-    caller can apply its own fail-open / fail-closed policy."""
+    caller can apply its own fail-open / fail-closed policy.
+
+    ``log`` may be set False by a caller that checks SEVERAL orders in one turn and emits a single
+    de-duplicated warning (plus a durable event) itself -- the customer exchange path does this so
+    a multi-order turn does not warn once per order. The admin single-order callers keep the
+    default per-call warning."""
     try:
         ctx = await reader.get_return_context(order_gid)
     except ShopifyError as exc:
         if is_scope_denied(exc):
-            logger.warning(
-                "open-return check degraded (missing scope) type=%s", type(exc).__name__
-            )
+            if log:
+                logger.warning(
+                    "open-return check degraded (missing scope) type=%s", type(exc).__name__
+                )
             return "degraded"
-        logger.warning("open-return check unavailable type=%s", type(exc).__name__)
+        if log:
+            logger.warning("open-return check unavailable type=%s", type(exc).__name__)
         return "unavailable"
     return "open" if ctx.has_open_return() else "clear"

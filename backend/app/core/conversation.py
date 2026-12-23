@@ -60,6 +60,7 @@ from app.core.case_triage import (
     is_strong_threat_language,
     is_threat_language,
 )
+from app.core.exchange_eligibility import check_exchange_eligibility
 from app.core.exchange_models import ExchangeRequest
 from app.core.greeting_menu import (
     MenuChoice,
@@ -92,7 +93,7 @@ from app.core.memory import history_for, inbound_created_at, open_conversation, 
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
-from app.core.return_guard import ReturnContextReader, classify_open_return
+from app.core.return_guard import OpenReturnCheck, ReturnContextReader, classify_open_return
 from app.core.sanitize import strip_markdown, strip_reasoning
 from app.core.send_policy import send_decision
 from app.core.size_change_flow import evaluate_size_change
@@ -201,37 +202,74 @@ def _extract_order_number_candidate(text: str) -> str | None:
     return candidates[0]
 
 
+# At most this many eligible orders' return reads run concurrently in one exchange turn -- a small
+# bound so a customer with several eligible orders cannot fan out a burst of Shopify reads.
+_MAX_CONCURRENT_RETURN_READS = 3
+
+
+@dataclass(frozen=True)
+class _ExchangeReturnDecision:
+    """Outcome of the customer-path open-return reverse rule for one turn.
+
+    ``reply`` is a decline+handoff ``AgentReply`` when the exchange must be refused, else ``None``
+    to let the exchange agent proceed. ``degraded_allow`` is True when the rule was SKIPPED
+    (allowed) because the returns read was denied for a missing scope on an otherwise-eligible
+    order -- the caller emits ONE owner-visible health event for it, per turn."""
+
+    reply: AgentReply | None
+    degraded_allow: bool = False
+
+
 async def _exchange_blocked_by_open_return(
-    reader: ReturnContextReader, orders: list[AuthorizedOrder], language: str
-) -> AgentReply | None:
+    reader: ReturnContextReader,
+    orders: list[AuthorizedOrder],
+    language: str,
+    now: datetime,
+) -> _ExchangeReturnDecision:
     """Deterministic reverse rule for the CUSTOMER exchange path (gap M1 closed, owner decision
-    2026-12-23): if ANY of the sender's own ownership-checked orders already has an OPEN Shopify
-    return, DECLINE the exchange and hand off to a human. The LLM is never asked and no exchange
-    is created. Returns the handoff reply (fixed copy, so no mutation and no model promise), or
-    ``None`` to let the exchange agent proceed.
+    2026-12-23). Reads the open-return state ONLY of the orders the exchange flow could actually
+    act on -- not cancelled and inside the 48h window, per the SAME ``check_exchange_eligibility``
+    the exchange flow enforces -- so an old / cancelled / out-of-window order with an open return
+    can never block or hand off an exchange on a newer, eligible one. If the eligible set is empty
+    nothing is read.
 
-    Failure policy for the returns read (shared ``return_guard`` classifier): a missing-scope
-    ``ACCESS_DENIED`` DEGRADES to allow (so the shipped exchange flow keeps working before
-    ``read_returns`` is granted -- logged); ANY other failure (throttle / transport / unreadable
-    null order) hands off too -- a human checks rather than the bot guessing. Ownership is already
-    enforced upstream: only the sender's own ``orders`` are ever read, so another customer's open
-    return can never affect this sender.
+    Among the eligible orders: an OPEN return (or an UNAVAILABLE read -- throttle / transport /
+    unreadable-null order) DECLINES the exchange and hands off to a human (the LLM is never asked,
+    no exchange created); a missing-scope ``ACCESS_DENIED`` DEGRADES to allow (so the shipped flow
+    keeps working before ``read_returns`` is granted). The reads run concurrently with a small
+    bound. Ownership is already enforced upstream: only the sender's own ``orders`` are ever read,
+    so another customer's open return can never affect this sender.
 
-    The reply carries ``handoff_pre_ack`` so the specific reason is sent as the first message and
-    the standard ``case_opened`` 48-hour ack follows (the same two-message handoff shape the
-    size-change offer uses)."""
-    hand_off = False
-    for order in orders:
-        status = await classify_open_return(reader, order.order.gid)
-        if status in ("open", "unavailable"):
-            hand_off = True
-            break
-        # "degraded" (missing scope) and "clear" both allow this order; keep checking the rest.
-    if not hand_off:
-        return None
-    logger.info("exchange declined: the order has an open return; handing off to a human")
-    message = copy_for("exchange_blocked_open_return", language)
-    return AgentReply(text=message, handoff=True, handoff_pre_ack=message)
+    The decline reply carries ``handoff_pre_ack`` so the specific reason is sent as the first
+    message and the standard ``case_opened`` 48-hour ack follows (the same two-message handoff
+    shape the size-change offer uses)."""
+    eligible = [o for o in orders if check_exchange_eligibility(o.order, now).eligible]
+    if not eligible:
+        return _ExchangeReturnDecision(reply=None)
+
+    sem = asyncio.Semaphore(_MAX_CONCURRENT_RETURN_READS)
+
+    async def _status(order: AuthorizedOrder) -> OpenReturnCheck:
+        async with sem:
+            # log=False: a single de-duplicated warning (and one durable event, via the caller) is
+            # emitted per turn below -- never once per order on a multi-order turn.
+            return await classify_open_return(reader, order.order.gid, log=False)
+
+    statuses = await asyncio.gather(*(_status(o) for o in eligible))
+
+    if "open" in statuses or "unavailable" in statuses:
+        decisive = "open" if "open" in statuses else "unavailable"
+        logger.info("exchange declined (reverse rule): classification=%s; handing off", decisive)
+        message = copy_for("exchange_blocked_open_return", language)
+        return _ExchangeReturnDecision(
+            reply=AgentReply(text=message, handoff=True, handoff_pre_ack=message)
+        )
+    if "degraded" in statuses:
+        logger.warning(
+            "exchange: open-return reverse rule skipped (missing read_returns scope); proceeding"
+        )
+        return _ExchangeReturnDecision(reply=None, degraded_allow=True)
+    return _ExchangeReturnDecision(reply=None)
 
 
 async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> AgentReply:
@@ -1670,13 +1708,21 @@ async def _agent_reply(
                         type(exc).__name__,
                     )
     if intent == "exchange":
-        # Reverse rule (gap M1): an order with an OPEN Shopify return cannot also be exchanged.
-        # Decided here in deterministic code BEFORE the exchange agent / LLM is reached, so the
-        # model never promises an exchange and no record is created. c.shopify satisfies the
-        # ReturnContextReader Protocol (get_return_context).
-        blocked = await _exchange_blocked_by_open_return(c.shopify, orders, language)
-        if blocked is not None:
-            return blocked
+        # Reverse rule (gap M1): an order the exchange flow could act on that already has an OPEN
+        # Shopify return cannot also be exchanged. Decided here in deterministic code BEFORE the
+        # exchange agent / LLM is reached, so the model never promises an exchange and no record is
+        # created. c.shopify satisfies the ReturnContextReader Protocol (get_return_context).
+        decision = await _exchange_blocked_by_open_return(
+            c.shopify, orders, language, datetime.now(UTC)
+        )
+        if decision.degraded_allow:
+            # Owner-visible, once per turn: the reverse rule was skipped for a missing read_returns
+            # scope (the per-order warning is suppressed in the helper to avoid duplicates).
+            await record_event(
+                c, KIND_TURN_FALLBACK, "exchange_return_check_degraded", severity="warning"
+            )
+        if decision.reply is not None:
+            return decision.reply
 
     async with timed("knowledge"):
         loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)

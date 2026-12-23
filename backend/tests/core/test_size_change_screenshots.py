@@ -25,6 +25,7 @@ from app.shopify.models import (
     Money,
     Order,
     ProductVariantInfo,
+    ReturnContext,
 )
 from tests.agents.test_order_tracking import _CapturingProvider, _context
 from tests.agents.test_order_tracking import _order as _ot_order
@@ -134,6 +135,9 @@ class _ReplayShopify:
 
     async def get_product_variants(self, product_gid: str) -> list[ProductVariantInfo]:
         return list(self.variants)
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        return ReturnContext(open_returns=(), returnable_line_items=())
 
     async def edit_order_variant(
         self,

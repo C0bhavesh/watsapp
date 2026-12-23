@@ -263,7 +263,9 @@ _PRICE_ADJUSTMENT_TITLE = "Price adjustment"
 # Connection page sizes are kept small to bound the GraphQL query cost (the EXCHANGE dialog runs
 # this query too): ``returns(first: 10, reverse: true)`` fetches the NEWEST returns first so an open
 # return on a heavily-returned order is never paged out and missed. VERIFY the real
-# ``extensions.cost`` live on go-live (page sizes may need tuning).
+# ``extensions.cost`` live on go-live (page sizes may need tuning). The first:10 cap is safe
+# because a live (OPEN/REQUESTED) return is always among the newest and an order never accumulates
+# many returns, so "has an open return" is decided correctly without a larger page.
 _RETURN_CONTEXT_QUERY = (
     "query($id: ID!) { order(id: $id) { "
     "returns(first: 10, reverse: true) { nodes { id status } } "
@@ -623,7 +625,17 @@ class ShopifyClient:
         s = self._settings
         return f"https://{s.shop_domain}/admin/api/{s.shopify_api_version}/graphql.json"
 
-    async def _graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _graphql_data_and_errors(
+        self, query: str, variables: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """The full GraphQL round trip, returning ``(data, partial_error_codes)``.
+
+        ``partial_error_codes`` are the ``extensions.code`` values of any top-level ``errors``
+        returned ALONGSIDE a non-null ``data`` (a PARTIAL response -- e.g. a field-level
+        ``ACCESS_DENIED`` that nulls just one field, which GraphQL's partial-data contract allows).
+        Most callers want ``_graphql`` (which discards them, behaviour unchanged);
+        ``get_return_context`` needs them so it can tell a DENIED field from one that is genuinely
+        empty. A throttle, or any error returned WITHOUT data, still raises exactly as before."""
         for attempt in (1, 2):
             token = await self._tokens.get_token()
             try:
@@ -652,6 +664,7 @@ class ShopifyClient:
                 raise ShopifyUnavailable("non-JSON response") from exc
             errors = payload.get("errors")
             data = payload.get("data")
+            codes: set[str] = set()
             if errors:
                 messages = [str(e.get("message", "")) for e in errors]
                 codes = {str(e.get("extensions", {}).get("code", "")) for e in errors}
@@ -661,8 +674,12 @@ class ShopifyClient:
                     raise ShopifyGraphQLError(messages, tuple(c for c in codes if c))
             if data is None:
                 raise ShopifyGraphQLError(["empty response data"])
-            return dict(data)
+            return dict(data), tuple(c for c in codes if c)
         raise ShopifyAuthError("unreachable")  # pragma: no cover
+
+    async def _graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        data, _ = await self._graphql_data_and_errors(query, variables)
+        return data
 
     async def get_order_fulfillments(self, gid: str) -> tuple[Fulfillment, ...]:
         """Fetch ONLY an order's fulfillments (courier/tracking), fully isolated from the core
@@ -696,11 +713,20 @@ class ShopifyClient:
 
         A null ``order`` (the id does not resolve / is not visible right now) is a genuine read
         failure, NOT "no returns" -- it is raised as a ``ShopifyGraphQLError`` so a gate reading it
-        is never tricked into treating an unreadable order as having no open return."""
-        data = await self._graphql(_RETURN_CONTEXT_QUERY, {"id": gid})
+        is never tricked into treating an unreadable order as having no open return. The same holds
+        for a null/missing ``returns`` connection on an otherwise-present order: that is a PARTIAL
+        response (a field-level error, e.g. ACCESS_DENIED for ``read_returns``), never an empty
+        "no returns". Both carry any partial ``errors`` codes so the caller can classify a
+        missing-scope denial as degraded rather than failing closed."""
+        data, error_codes = await self._graphql_data_and_errors(_RETURN_CONTEXT_QUERY, {"id": gid})
         node = data.get("order")
         if not isinstance(node, dict):
-            raise ShopifyGraphQLError(["return context: order not found"])
+            raise ShopifyGraphQLError(["return context: order not found"], error_codes)
+        if not isinstance(node.get("returns"), dict):
+            # The order resolved but the `returns` connection is missing/null -- a field-level
+            # failure (e.g. a partial response with ACCESS_DENIED), NOT an empty result. A real
+            # order with no returns is a `{nodes: []}` object, which passes this check.
+            raise ShopifyGraphQLError(["return context: returns unavailable"], error_codes)
         return _return_context_from_node(node)
 
     async def get_product_image_url(

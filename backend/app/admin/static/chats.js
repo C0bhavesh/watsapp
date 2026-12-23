@@ -312,6 +312,7 @@ function renderBubble(entry) {
       ? "bubble-in"
       : "bubble-out";
   div.className = "bubble " + side;
+  if (entry.type === "ai_reply" && entry.sender === "admin") div.classList.add("bubble-admin");
   const label = document.createElement("div");
   label.className = "bubble-label";
   label.textContent =

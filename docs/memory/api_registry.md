@@ -422,3 +422,8 @@
 - `POST /admin/orders/{order_name}/dispatch`: 409 "more than one active fulfillment" when >1 non-cancelled fulfillment exists; CANCELLED fulfillments ignored when choosing create-vs-update.
 - `POST /admin/orders/{order_name}/mark-paid`: AUTHORIZED orders are now REFUSED (409) — only PENDING / PARTIALLY_PAID are markable.
 - **New read mutation/query:** `ShopifyClient.get_product_status(gid)` -> `product { status }` (ACTIVE/DRAFT/ARCHIVED), used to gate items-edit additions.
+
+## [admin] Chats inbox redesign — additive read-only keys (branch `feat/chats-inbox-redesign`, REVIEW, not pushed, 2026-12-23)
+- **`GET /admin/conversations` (list) — each row GAINS `order_state: "open" | "dispatched" | "cancelled" | null`** (`order_state_of()` in `app/admin/router.py`, derived from the most recent mirrored order: cancelled > dispatched > open; `null` when the phone has no order). **Never `"delivered"` (owner ruling 2026-12-23):** the batched list read (`find_mirrored_orders_by_phones`) does not hydrate fulfillments, and the owner chose no new query, so a delivered parcel reads `"dispatched"`. No new query, no schema change. Existing sort/filter/pagination unchanged.
+- **`GET /admin/conversations/{thread_id}` — each `orders[]` item GAINS `confirmation_status: str | null`** (`order_mappings.status` via `IngestStore.get_mapping_status`; best-effort, a failed lookup degrades to `null` and never fails the detail). Read-only.
+- Both keys are additive, nullable, read-only; no migration, no deploy/config change, no new mutation.

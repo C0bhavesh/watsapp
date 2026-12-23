@@ -57,10 +57,12 @@ Frontend only, plus the two router keys. No new endpoint. New logic goes in smal
 
 The order panel today is one long scroll of sections filled by id (`#order-customer`, `#order-products`, `#order-items-edit`, `#order-detail`, `#order-fulfil`, `#order-paid`, `#order-tags`, `#order-exchange`, `#order-exchange-start`, `#order-cancel`). The redesign moves those same elements into four tab containers in `chats.html`. Because the scripts address them by id, they keep working. Tab mapping:
 
-- **Customer**: `#order-customer`, `#order-detail`
+- **Customer**: `#order-customer`
 - **Items**: `#order-products`, `#order-items-edit`
-- **Fulfilment**: `#order-fulfil`, `#order-paid`, `#order-exchange`, `#order-exchange-start`, `#order-cancel`
+- **Fulfilment**: `#order-detail` (payment, courier, tracking), `#order-fulfil`, `#order-paid`, `#order-exchange`, `#order-exchange-start`, `#order-cancel`
 - **Tags**: `#order-tags`
+
+`#order-number` and `#order-select` stay at the top of the panel as a small order picker, so a customer with several orders can switch between them.
 
 ## 5. Queue
 
@@ -82,7 +84,7 @@ Lane headings are buttons that collapse their rows (`aria-expanded`). Empty lane
 
 Name, last-active time, preview, unread dot (and count), and one status line plus the order number. Status line text, from existing data only:
 
-`case_open` -> "Complaint open"; `exchange_unprocessed` -> "Exchange requested"; `ai_paused` -> "Waiting for you"; `ai_muted` -> "No AI"; otherwise from `order_state`: "Order placed" (open), "Dispatched", "Delivered", "Cancelled"; no order -> no status text.
+`case_open` -> "Complaint open"; `exchange_unprocessed` -> "Exchange requested"; `ai_paused` -> "Waiting for you"; `ai_muted` -> "No AI"; otherwise from `order_state`: "Not dispatched" (open), "Dispatched", "Delivered", "Cancelled"; no order -> no status text.
 
 Keyboard access from the 2026-12-23 merge (`tabindex`, `role=button`, arrow/Home/End, Enter/Space, focus restore, `aria-current`) is kept and now moves continuously across lanes.
 
@@ -117,7 +119,7 @@ The button only focuses or opens a control that already exists in the order pane
 | State (first match) | Label | Does |
 |---|---|---|
 | cancelled or delivered | none | |
-| `exchange_unprocessed` | Process exchange | opens the Fulfilment tab and focuses `#order-exchange-start` |
+| `exchange_unprocessed` | Process exchange | opens the Fulfilment tab and focuses the exchange status controls in `#order-exchange` |
 | dispatched | Track parcel | opens the order's `tracking_url` in a new tab (already shown in the panel) |
 | not dispatched | Dispatch | opens the Fulfilment tab and focuses `#order-fulfil` |
 
@@ -142,7 +144,7 @@ Per CLAUDE.md: spec, then plan (`writing-plans`), then `developer` agent in stag
 
 ## 10. Open items for the owner
 
-1. Top app bar: the mockup shows an app bar with "Chats | Settings | Sign out" above the page. Today the chats page has its own small header with the logo and Refresh. Keep the mockup's app bar (adds a Settings link and Sign out)? Assumed yes.
+1. Top app bar (decided by the owner's "do it"): the page gets an app bar with the logo and "Chats | Settings" links. There is no Sign out, because the admin has no logout endpoint and adding one is out of scope. Refresh moves into the queue toolbar. The Settings page has no link back to Chats; adding one is a follow-up.
 2. Lane defaults in 5.1 (muted chats, delivered chats with an open complaint).
 3. Primary action rules in 6.2 (the four listed).
 4. Whether the mockup folder `docs/design/` is committed to the repository as the design reference (currently untracked).

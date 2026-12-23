@@ -266,7 +266,7 @@ def test_chats_html_has_processing_mark_css(client: TestClient) -> None:
     # The clock icon for processing status must have a CSS rule defining its color.
     css = client.get("/admin/ui/chats.css").text
     assert "delivery-mark-processing" in css
-    assert "#8696a0" in css
+    assert "color: var(--c-text)" in css.split(".delivery-mark-processing", 1)[1].split("}", 1)[0]
 
 
 def test_chats_js_excludes_processing_from_status_text(client: TestClient) -> None:

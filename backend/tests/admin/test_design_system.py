@@ -31,13 +31,31 @@ def test_css_has_no_external_urls(client: TestClient, path: str) -> None:
     assert not re.search(r"https?://|//fonts\.", css)
 
 
+LEGACY_PALETTE = (
+    "#00a884",
+    "#8fd3c4",
+    "#d9fdd3",
+    "#efeae2",
+    "#f0f2f5",
+    "#53bdeb",
+    "#111b21",
+    "#667781",
+    "#3b4a54",
+    "#e9edef",
+    "#d1d7db",
+    "#8696a0",
+    "#b00020",
+    "#00855f",
+    "#dc2626",
+)
+
+
 def test_chats_page_has_brand_mark_and_no_whatsapp_green(client: TestClient) -> None:
     html = client.get("/admin/ui/chats.html").text
     css = client.get("/admin/ui/chats.css").text.lower()
     assert 'src="brand-mark.png"' in html
-    # Only the shell/thread-list rules (before #chat-pane) are checked here; the
-    # conversation pane has its own test below and the order panel is migrated in Task 5.
-    assert "#00a884" not in css.split("#chat-pane", 1)[0]
+    for legacy in LEGACY_PALETTE:
+        assert legacy not in css
 
 
 def _conversation_pane_css(client: TestClient) -> str:
@@ -86,3 +104,29 @@ def test_read_tick_differs_from_delivered_by_more_than_colour(client: TestClient
     assert "font-weight: 400" in delivered
     assert "opacity: .65" in delivered
     assert ".bubble-out .delivery-mark-delivered" not in css
+
+
+def test_order_panel_uses_serif_headings(client: TestClient) -> None:
+    css = client.get("/admin/ui/chats.css").text
+    assert "#order-panel h3" in css and "var(--font-display)" in css
+    assert ".oe-section-head" in css and ".oe-status.oe-error" in css
+
+
+def _rule_for(css: str, selector: str) -> str:
+    """Body of the rule whose selector list is exactly `selector`."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for block in css.split("}"):
+        head, _, body = block.partition("{")
+        if head.strip() == selector:
+            return body
+    raise AssertionError(selector)
+
+
+def test_section_head_aligns_button_on_heading_baseline(client: TestClient) -> None:
+    body = _rule_for(client.get("/admin/ui/chats.css").text, ".oe-section-head")
+    assert "justify-content: space-between" in body and "align-items: baseline" in body
+
+
+def test_cancel_order_confirm_is_danger_styled(client: TestClient) -> None:
+    body = _rule_for(client.get("/admin/ui/chats.css").text, "#order-cancel .oe-save-btn")
+    assert "var(--c-danger)" in body

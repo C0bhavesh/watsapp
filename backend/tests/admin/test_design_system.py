@@ -29,3 +29,12 @@ def test_tokens_define_brand_palette(client: TestClient) -> None:
 def test_css_has_no_external_urls(client: TestClient, path: str) -> None:
     css = client.get(f"/admin/ui/{path}").text
     assert not re.search(r"https?://|//fonts\.", css)
+
+
+def test_chats_page_has_brand_mark_and_no_whatsapp_green(client: TestClient) -> None:
+    html = client.get("/admin/ui/chats.html").text
+    css = client.get("/admin/ui/chats.css").text.lower()
+    assert 'src="brand-mark.png"' in html
+    # Only the shell/thread-list rules (before #chat-pane) are restyled so far;
+    # conversation-pane and order-panel rules are migrated in Tasks 4-5.
+    assert "#00a884" not in css.split("#chat-pane", 1)[0]

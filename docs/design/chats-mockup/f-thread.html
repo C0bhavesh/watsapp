@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup F - thread</title>
+<!-- Static design mockup. Sample data only. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* F: a slim rail of initials, and the chat read as one stitched timeline. */
+  .main.thread { grid-template-columns: 76px minmax(0, 1fr); }
+
+  .rail { position: relative; z-index: 6; }
+  .rail-in { position: absolute; inset: 0 auto 0 0; width: 76px; background: var(--c-surface); border-right: 1px solid var(--c-line);
+    overflow: hidden auto; padding: 6px 0 20px; transition: width .18s ease, box-shadow .18s ease; }
+  .rail:hover .rail-in, .rail:focus-within .rail-in, .rail.wide .rail-in { width: 304px; box-shadow: 18px 0 40px -24px rgba(61, 47, 42, .5); }
+  .rgrp { padding: 4px 0 8px; border-bottom: 1px solid var(--c-line); }
+  .rgrp h2 { font-family: var(--font-display); font-weight: 600; font-size: 14px; color: var(--c-primary); white-space: nowrap;
+    padding: 8px 18px 2px; height: 30px; opacity: 0; transition: opacity .12s; }
+  .rgrp h2 .c { font-family: var(--font-ui); font-weight: 400; font-size: 12.5px; color: var(--c-muted); margin-left: 6px; }
+  .rail:hover .rgrp h2, .rail:focus-within .rgrp h2, .rail.wide .rgrp h2 { opacity: 1; }
+  .av { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 12px; width: 100%; padding: 5px 16px; text-align: left; white-space: nowrap; }
+  .av:hover { background: var(--burg-soft); }
+  .av .c { position: relative; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+    font-family: var(--font-display); font-weight: 600; font-size: 15px; background: var(--raised); color: var(--c-text); border: 1px solid var(--c-line); }
+  .rgrp.needs .av .c { border: 2px solid var(--c-primary); color: var(--c-primary); }
+  .rgrp.done .av .c { background: transparent; color: var(--c-muted); }
+  .rgrp .av[aria-current="true"] .c { background: var(--c-primary); color: var(--c-surface); border-color: var(--c-primary); }
+  .av .c .u { position: absolute; top: -2px; right: -2px; width: 12px; height: 12px; border-radius: 50%; background: var(--c-gold); border: 2px solid var(--c-surface); }
+  .av .t { min-width: 0; opacity: 0; transition: opacity .12s; }
+  .rail:hover .av .t, .rail:focus-within .av .t, .rail.wide .av .t { opacity: 1; }
+  .av .t b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .av .t span { display: block; font-size: 12.5px; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; }
+  .rgrp.needs .av .t span { color: var(--c-primary); }
+
+  .fconvo { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; overflow: hidden; }
+  .thread .strip { margin: 12px 32px 0; }
+  .tl { overflow-y: auto; padding: 14px 32px 24px; }
+  .tl-in { max-width: 880px; margin: 0 auto; }
+
+  /* the one memorable element: the spine is a running stitch, burgundy thread for what happened, gold for what comes next */
+  .ti { display: grid; grid-template-columns: 72px 32px minmax(0, 1fr); }
+  .ti .tt { text-align: right; font-size: 12px; color: var(--c-muted); padding-top: 12px; white-space: nowrap; }
+  .ti .sp { position: relative; }
+  .ti .sp::before { content: ""; position: absolute; left: 15px; top: 0; bottom: 0; width: 2px;
+    background: repeating-linear-gradient(to bottom, var(--c-primary) 0 7px, transparent 7px 12px); }
+  .ti:first-child .sp::before { top: 16px; }
+  .ti.future .sp::before { background: repeating-linear-gradient(to bottom, var(--c-gold) 0 7px, transparent 7px 12px); }
+  .ti.end .sp::before { bottom: auto; height: 16px; }
+  .ti .sp i { position: absolute; left: 10px; top: 13px; width: 12px; height: 12px; border-radius: 50%; background: var(--c-primary); }
+  .ti.k-note .sp i { background: var(--c-bg); border: 2px solid var(--c-primary); }
+  .ti.k-alert .sp i { background: var(--c-gold); box-shadow: 0 0 0 4px var(--c-gold-tint); }
+  .ti.k-day .sp i { display: none; }
+  .ti.k-msg .sp i { left: 12px; top: 18px; width: 8px; height: 2px; border-radius: 0; background: var(--c-primary); }
+  .ti.future .sp i { background: var(--c-bg); border: 2px solid var(--c-gold); }
+  .ti .bd { padding: 6px 0 12px 6px; min-width: 0; }
+  .ti.k-day .bd { font-family: var(--font-display); font-weight: 600; font-size: 15px; color: var(--c-primary); padding-top: 9px; }
+  .ev { padding-top: 4px; color: var(--ink-2); font-size: 13.5px; }
+  .ev b { color: var(--c-text); font-weight: 600; }
+  .ev .pill { display: inline-block; margin-left: 8px; padding: 1px 9px; border-radius: 999px; font-size: 12px; background: var(--burg-soft); color: var(--c-primary); font-weight: 600; }
+  .ti.k-alert .ev { color: var(--c-gold-text); font-weight: 600; }
+  .ti.future .ev { color: var(--ink-2); }
+  .ti.future .ev b { color: var(--c-gold-text); }
+  .tl .msg { display: inline-block; max-width: min(580px, 92%); border-radius: 14px; border-bottom-left-radius: 4px; }
+  .tl .msg.out { border-bottom-right-radius: 14px; border-bottom-left-radius: 4px; }
+  .tl .msg .who { color: var(--c-muted); }
+  .tl .msg.in .who { color: var(--c-secondary); }
+  .tl .tmpl { width: min(540px, 100%); border-radius: 14px; border-bottom-left-radius: 4px; }
+
+  .thread .composer { padding-left: max(32px, calc((100% - 880px) / 2)); padding-right: max(32px, calc((100% - 880px) / 2)); }
+
+  .tray { position: absolute; top: 0; right: 0; bottom: 0; width: 400px; z-index: 4; background: var(--c-surface); border-left: 1px solid var(--c-line);
+    box-shadow: -18px 0 40px -24px rgba(61, 47, 42, .5); display: flex; flex-direction: column; transform: translateX(100%); visibility: hidden;
+    transition: transform .2s ease, visibility .2s; }
+  .tray.open { transform: none; visibility: visible; }
+  .tray-head { display: flex; align-items: baseline; justify-content: space-between; padding: 16px 20px 0; }
+  .tray-head h2 { font-family: var(--font-display); font-weight: 600; font-size: 18px; color: var(--c-primary); }
+  .tray-head button { color: var(--c-muted); font-size: 13px; }
+  .btns .toggle[aria-expanded="true"] { background: var(--burg-soft); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main thread">
+    <nav class="rail" aria-label="Chats"><div class="rail-in" id="rail"></div></nav>
+    <section class="fconvo" aria-label="Conversation">
+      <div class="strip" id="strip"></div>
+      <div class="tl" id="tl" tabindex="0" aria-label="Order and message timeline"><div class="tl-in" id="tl-in"></div></div>
+      <form class="composer" onsubmit="return false">
+        <div><textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea></div>
+        <div class="tools"><button type="button">Send a template</button><button type="submit" class="send" id="send" disabled>Send</button></div>
+      </form>
+      <aside class="tray" id="tray" aria-label="Order details">
+        <div class="tray-head"><h2 id="tray-title"></h2><button id="tray-close">Close</button></div>
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <div class="tab-body" id="tab-body" role="tabpanel"></div>
+      </aside>
+    </section>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const GROUPS = [["needs", "Needs you"], ["bot", "Bot handling"], ["done", "Done"]];
+const PLACED = { sandhya: "2:22 pm", saurav: "1:39 pm", saksham: "Mon, 11:05 am", harry: "1:50 pm", lily: "Sun, 6:15 pm",
+  samir: "Sat, 2:00 pm", samad: "8:58 am", meera: "3:10 pm", amruta: "Yesterday, 5:52 pm", srinjay: "Thu, 12:30 pm" };
+let current = "sandhya", trayOpen = false;
+
+function renderRail() {
+  $("#rail").innerHTML = GROUPS.map(([k, label]) => {
+    const g = T.filter((t) => t.lane === k);
+    return `<div class="rgrp ${k}"><h2>${label}<span class="c num">${g.length}</span></h2>${g.map((t) => `
+      <button class="av" data-id="${t.id}" aria-current="${t.id === current}" aria-label="${esc(t.name)}, ${esc(t.reason)}">
+        <span class="c" aria-hidden="true">${initials(t.name)}${t.unread ? `<span class="u"></span>` : ""}</span>
+        <span class="t"><b>${esc(t.name)}</b><span>${esc(t.reason)}</span></span></button>`).join("")}</div>`;
+  }).join("");
+}
+
+function item(kind, time, body, extra = "") {
+  return `<div class="ti k-${kind} ${extra}"><span class="tt num">${time || ""}</span><span class="sp"><i></i></span><div class="bd">${body}</div></div>`;
+}
+
+function renderTimeline(t) {
+  const first = t.name.split(" ")[0];
+  const placed = PLACED[t.id] || "";
+  const [pDay, pTime] = placed.includes(", ") ? placed.split(", ") : [null, placed];
+  const out = [];
+  const placedRow = item("stage", pTime, `<div class="ev"><b>Order placed</b><br>${esc(t.item)}, ₹${t.amount} ${t.due ? t.pay : "prepaid"}</div>`);
+  if (pDay) out.push(item("day", "", esc(pDay)), placedRow);
+  t.msgs.forEach((m, i) => {
+    if (m.k === "day") { out.push(item("day", "", esc(m.t))); if (!pDay && i === 0) out.push(placedRow); return; }
+    if (m.k === "event") {
+      const at = m.t.match(/ at (\d{1,2}:\d{2} [ap]m)$/); const text = at ? m.t.slice(0, at.index) : m.t;
+      const alert = /paused|Complaint/.test(text), confirmed = /tapped Confirm/.test(text);
+      out.push(item(alert ? "alert" : confirmed ? "stage" : "note", at ? at[1] : "", `<div class="ev">${esc(text)}${confirmed ? `<span class="pill">Confirmed</span>` : ""}</div>`));
+      return;
+    }
+    if (m.k === "tmpl") { out.push(item("note", m.time, msgHtml(m, `tl-tm${i}`))); return; }
+    const who = m.k === "in" ? first : m.who || "Assistant";
+    out.push(item("msg", m.time, `<div class="msg ${m.k === "out" ? "out" : "in"} ${m.admin ? "admin" : ""}"><div class="who">${esc(who)}</div>${esc(m.t)}</div>`));
+  });
+  if (t.cancelled) out.push(item("stage", "", `<div class="ev"><b>Cancelled.</b> Nothing is due.</div>`, "end"));
+  else if (t.stage >= 5) out.push(item("stage", "", `<div class="ev"><b>Delivered.</b> Nothing left to do.</div>`, "end"));
+  else {
+    const next = t.lane === "needs" ? `<b>Waiting on you:</b> ${esc(t.primary)}` : `<b>Next:</b> ${STAGES[Math.min(t.stage + 1, 4)]}`;
+    const rest = STAGES.slice(Math.min(t.stage + (t.lane === "needs" ? 1 : 2), 5));
+    out.push(item("next", "", `<div class="ev">${next}</div>`, "future"));
+    if (rest.length) out.push(item("next", "", `<div class="ev">Then ${rest.join(", ").replace(/, ([^,]*)$/, " and $1")}</div>`, "future end"));
+    else out[out.length - 1] = out[out.length - 1].replace('class="ti k-next future', 'class="ti k-next future end');
+  }
+  $("#tl-in").innerHTML = out.join("");
+  $("#tl").scrollTop = $("#tl").scrollHeight;
+}
+
+function render() {
+  const t = T.find((x) => x.id === current);
+  renderRail(); renderStrip(t); renderTimeline(t);
+  const more = $("#strip .btns .ghost.quiet");
+  more.outerHTML = `<button class="ghost quiet toggle" id="toggle" aria-expanded="${trayOpen}" aria-controls="tray">Order details</button>`;
+  $("#tray-title").textContent = "Order " + t.order;
+  $("#tabs").innerHTML = tabsHtml(); $("#tab-body").innerHTML = tabHtml(t);
+  $("#tray").classList.toggle("open", trayOpen);
+}
+
+document.addEventListener("click", (e) => {
+  const av = e.target.closest(".av"); if (av) { current = av.dataset.id; return render(); }
+  if (e.target.closest("#toggle")) { trayOpen = !trayOpen; return render(); }
+  if (e.target.closest("#tray-close")) { trayOpen = false; render(); return $("#toggle").focus(); }
+  const tb = e.target.closest("#tabs button"); if (tb) { tab = tb.dataset.tab; return render(); }
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && trayOpen) { trayOpen = false; render(); $("#toggle").focus(); } });
+$("#draft").addEventListener("input", (e) => { const r = e.target.value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; });
+
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("t")) current = q.get("t");
+if (q.get("tab")) tab = q.get("tab");
+if (q.get("details")) trayOpen = true;
+if (q.get("rail")) $(".rail").classList.add("wide");
+render();
+</script>
+</body>
+</html>

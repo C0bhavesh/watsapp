@@ -1,0 +1,55 @@
+const STAGES = ["Placed", "Confirmed", "Address", "Dispatched", "Delivered"];
+
+const T = [
+  { id: "sandhya", lane: "needs", name: "Sandhya Sharma Sharma", phone: "+91 70558 69291", order: "tavas6597", time: "3:12 pm", unread: 1,
+    reason: "New address to review", preview: "Mera address change karna hai, pin 249404",
+    stage: 2, amount: "1,499", pay: "COD", due: "1,499",
+    item: "Sleeveless Peplum Top with Wide-Leg Pants Co-ord Set, Red / 2XL",
+    primary: "Update address", why: "New address received. Check it, then update the order.",
+    addr: ["St Mary's school, Jawalapur", "Taneja school dress", "Haridwar, Uttarakhand 249407"],
+    newAddr: "Ward 4, Near Kali Mandir, Jawalapur, Haridwar, Uttarakhand 249404",
+    msgs: [
+      { k: "day", t: "Today" },
+      { k: "tmpl", title: "Order confirmation", sum: "tavas6597, 1,499 rupees on delivery", time: "2:23 pm", read: true,
+        body: "Hi Sandhya Sharma, thank you for your order tavas6597.\n\nSize: 2XL\nQuantity: 1\nPay on delivery: ₹1,499\n\nPlease tap Confirm Order below so we can start preparing it for you.", btn: "Confirm Order" },
+      { k: "event", t: "Customer tapped Confirm Order at 2:24 pm" },
+      { k: "tmpl", title: "Delivery address check", sum: "Asked to confirm Haridwar, 249407", time: "2:35 pm", read: true,
+        body: "Hi Sandhya Sharma, we'll deliver your order tavas6597 to this address:\n\nSt Mary's school, Jawalapur, Taneja school dress\nHaridwar, Uttarakhand\nPincode: 249407\n\nIf everything looks right, tap Address is Correct below.", btn: "Address is Correct" },
+      { k: "in", t: "Mera address change karna hai, pin 249404", time: "3:10 pm" },
+      { k: "out", who: "Assistant", t: "Zaroor. Please send your full new address with pincode in one message.", time: "3:10 pm" },
+      { k: "in", t: "Ward 4, Near Kali Mandir, Jawalapur, Haridwar, Uttarakhand 249404", time: "3:12 pm" },
+      { k: "event", t: "Assistant paused: address change needs a person" } ] },
+
+  { id: "saurav", lane: "needs", name: "Saurav Gulzaar", phone: "+91 98110 22437", order: "tavas6594", time: "2:51 pm", unread: 1,
+    reason: "Asked to change size", preview: "Size L mein change ho sakta hai?",
+    stage: 1, amount: "1,299", pay: "COD", due: "1,299",
+    item: "Embroidered Anarkali Kurta, Maroon / XL",
+    primary: "Change size", why: "Not dispatched yet, so the size can still be changed.",
+    addr: ["14 Civil Lines", "Near Post Office", "Bareilly, Uttar Pradesh 243001"],
+    msgs: [
+      { k: "day", t: "Today" },
+      { k: "tmpl", title: "Order confirmation", sum: "tavas6594, 1,299 rupees on delivery", time: "1:40 pm", read: true,
+        body: "Hi Saurav Gulzaar, thank you for your order tavas6594.\n\nSize: XL\nQuantity: 1\nPay on delivery: ₹1,299\n\nPlease tap Confirm Order below.", btn: "Confirm Order" },
+      { k: "in", t: "Size L mein change ho sakta hai?", time: "2:51 pm" },
+      { k: "event", t: "Assistant paused: size change needs a person" } ] },
+
+  { id: "saksham", lane: "needs", name: "Saksham kumar Mourya", phone: "+91 90450 11872", order: "tavas6590", time: "1:05 pm", unread: 0,
+    reason: "Complaint, wrong item", preview: "Sorry about that! I can chat in English, Hindi…",
+    stage: 5, amount: "1,799", pay: "Prepaid", due: null,
+    item: "Linen Co-ord Set, Sage / L",
+    primary: "Open complaint", why: "Delivered yesterday. The customer says the colour is wrong.",
+    addr: ["22 MG Road", "Karol Bagh", "New Delhi, Delhi 110005"],
+    msgs: [
+      { k: "day", t: "Today" },
+      { k: "in", t: "Mujhe wrong colour mila hai, green nahi chahiye tha", time: "12:58 pm" },
+      { k: "out", who: "Assistant", t: "Sorry about that! I can chat in English, Hindi, or Hinglish. I have passed this to our team.", time: "12:58 pm" },
+      { k: "event", t: "Complaint opened at 1:05 pm" } ] },
+
+  { id: "harry", lane: "bot", name: "Harry .", phone: "+91 99200 44118", order: "tavas6596", time: "2:40 pm", preview: "Thank you! Your delivery address for order tava…", stage: 2, reason: "Address confirmed", amount: "999", pay: "COD", due: "999", item: "Cotton Palazzo Set, Navy / M", primary: "Dispatch", why: "Everything is confirmed. Ready to dispatch.", addr: ["8 Lake View", "Powai", "Mumbai, Maharashtra 400076"], msgs: [{ k: "day", t: "Today" }, { k: "out", who: "Assistant", t: "Thank you! Your delivery address for order tavas6596 is confirmed.", time: "2:40 pm" }] },
+  { id: "lily", lane: "bot", name: "Lily Halam", phone: "+91 88001 33021", order: "tavas6591", time: "11:12 am", preview: "Your order is on its way", stage: 3, reason: "Dispatched", amount: "1,199", pay: "COD", due: "1,199", item: "Printed Kurta, Blue / M", primary: "Track parcel", why: "In transit with the courier.", addr: ["5 Park Street", "", "Kolkata, West Bengal 700016"], msgs: [{ k: "day", t: "Today" }, { k: "out", who: "Assistant", t: "Your order tavas6591 is on its way.", time: "11:12 am" }] },
+  { id: "samir", lane: "bot", name: "Samir Jinwa", phone: "+91 97165 80092", order: "tavas6588", time: "10:20 am", preview: "Out for delivery today", stage: 3, reason: "Out for delivery", amount: "1,499", pay: "COD", due: "1,499", item: "Peplum Top, Red / S", primary: "Track parcel", why: "Out for delivery today.", addr: ["31 Sector 14", "", "Gurugram, Haryana 122001"], msgs: [{ k: "day", t: "Today" }, { k: "out", who: "Assistant", t: "Your order tavas6588 is out for delivery today.", time: "10:20 am" }] },
+  { id: "samad", lane: "bot", name: "Samad Raja Raja", phone: "+91 70001 55843", order: "tavas6598", time: "9:02 am", preview: "Please tap Confirm Order below…", stage: 1, reason: "Waiting for the confirm tap", amount: "1,099", pay: "COD", due: "1,099", item: "Straight Pants, Black / L", primary: "Send a reminder", why: "Confirmation sent 6 hours ago, no tap yet.", addr: ["9 Station Road", "", "Jaipur, Rajasthan 302006"], msgs: [{ k: "day", t: "Today" }, { k: "out", who: "Assistant", t: "Please tap Confirm Order below so we can prepare your order.", time: "9:02 am" }] },
+  { id: "meera", lane: "bot", name: "Meera Nair", phone: "+91 98470 22651", order: "tavas6599", time: "3:20 pm", preview: "Hi Meera, thank you for your order tavas6599", stage: 0, reason: "Confirmation just sent", amount: "1,399", pay: "COD", due: "1,399", item: "Block Print Kurta, Indigo / M", primary: "Wait for confirm tap", why: "Order placed 10 minutes ago. The confirmation message is out.", addr: ["12 Marine Drive", "", "Kochi, Kerala 682011"], msgs: [{ k: "day", t: "Today" }, { k: "out", who: "Assistant", t: "Hi Meera, thank you for your order tavas6599.", time: "3:20 pm" }] },
+  { id: "amruta", lane: "done", name: "Amruta patil", phone: "+91 98220 61450", order: "tavas6593", time: "Yesterday", preview: "Your order tavas6593 has been cancelled.", stage: 0, cancelled: true, reason: "Cancelled", amount: "1,349", pay: "COD", due: null, item: "Wrap Dress, Green / M", primary: "", why: "", addr: ["2 FC Road", "", "Pune, Maharashtra 411004"], msgs: [{ k: "day", t: "Yesterday" }, { k: "in", t: "Please cancel my order", time: "6:10 pm" }, { k: "out", who: "Assistant", t: "Your order tavas6593 has been cancelled.", time: "6:11 pm" }] },
+  { id: "srinjay", lane: "done", name: "Srinjay kumar das", phone: "+91 90076 41233", order: "tavas6580", time: "Mon", preview: "Delivered. Thank you!", stage: 5, reason: "Delivered", amount: "1,599", pay: "Prepaid", due: null, item: "Embroidered Co-ord, Ivory / M", primary: "", why: "", addr: ["7 Salt Lake", "", "Kolkata, West Bengal 700091"], msgs: [{ k: "day", t: "Mon" }, { k: "out", who: "Assistant", t: "Delivered. Thank you for shopping with Thetavas.", time: "4:30 pm" }] },
+];

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup G - side by side</title>
+<!-- Static design mockup. Sample data only. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* G: several live chats open at once, each in its own column with its own reply box. */
+  .main.side { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .openbar { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 20px; background: var(--c-surface); border-bottom: 1px solid var(--c-line); }
+  .openbar h1 { font-family: var(--font-display); font-weight: 600; font-size: 18px; color: var(--c-primary); letter-spacing: -.01em; margin-right: 8px; }
+  .tabchip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 5px 4px 12px; border-radius: 999px; border: 1px solid var(--c-line);
+    background: var(--raised); font-weight: 500; font-size: 13px; }
+  .tabchip .k { color: var(--c-muted); font-size: 12px; }
+  .tabchip.needs .k::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--c-primary); margin-right: 6px; vertical-align: 1px; }
+  .tabchip[aria-current="true"] { border-color: var(--c-gold); box-shadow: 0 0 0 3px var(--c-gold-tint); }
+  .tabchip .go-col { font-weight: 500; }
+  .tabchip .x { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: var(--c-muted); font-size: 15px; line-height: 1; }
+  .tabchip .x:hover { background: var(--burg-soft); color: var(--c-primary); }
+  .openbar .hint { margin-left: auto; color: var(--c-muted); font-size: 12.5px; }
+  kbd { font: 500 11px/1 var(--font-ui); padding: 2px 5px 3px; border: 1px solid var(--c-input-border); border-bottom-width: 2px; border-radius: 4px; color: var(--ink-2); background: var(--raised); }
+  .picker { position: absolute; top: calc(100% - 4px); width: 330px; max-height: 460px; overflow-y: auto; z-index: 10; background: var(--raised); border: 1px solid var(--c-line);
+    border-radius: 12px; box-shadow: 0 20px 44px -22px rgba(61, 47, 42, .5); padding: 4px 0 8px; display: none; }
+  .picker.open { display: block; }
+  .picker h3 { font-family: var(--font-display); font-weight: 600; font-size: 14px; color: var(--c-primary); padding: 10px 14px 4px; }
+  .picker button { display: grid; width: 100%; text-align: left; padding: 7px 14px; }
+  .picker button:hover, .picker button:focus-visible { background: var(--burg-soft); }
+  .picker .n { font-weight: 600; } .picker .r { font-size: 12.5px; color: var(--c-muted); }
+  .picker .needs .r { color: var(--c-primary); }
+  .picker p { padding: 10px 14px; color: var(--c-muted); font-size: 13px; }
+
+  /* the one memorable element: parallel columns, each a whole chat */
+  .cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(440px, 1fr); overflow-x: auto; min-height: 0; }
+  .col { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; border-right: 1px solid var(--c-line); background: var(--c-bg); }
+  .col:last-child { border-right: 0; }
+  .col.focus { box-shadow: inset 0 3px 0 var(--c-gold); }
+  .col:not(.focus) .strip { box-shadow: none; }
+  .col .strip { margin: 12px 14px 0; }
+  .col .msgs { padding: 12px 14px 10px; }
+  .col .msg { max-width: 86%; }
+  .col .tmpl { width: 90%; }
+  .col .event { width: 100%; text-align: center; }
+  .col .composer { padding: 10px 14px 12px; }
+  .col .composer .tools button:not(.send) { padding: 8px 10px; }
+  .none { display: grid; place-content: center; justify-items: start; gap: 10px; padding: 40px; max-width: 560px; margin: 0 auto; }
+  .none h2 { font-family: var(--font-display); font-weight: 600; font-size: 28px; color: var(--c-primary); }
+  .none p { color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main side">
+    <div class="openbar" id="openbar"></div>
+    <div class="cols" id="cols"></div>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+let openIds = ["sandhya", "saurav", "saksham"], focusId = "sandhya", picker = false;
+const byId = (id) => T.find((t) => t.id === id);
+
+function renderBar() {
+  const chips = openIds.map((id, i) => { const t = byId(id); return `<span class="tabchip ${t.lane}" aria-current="${id === focusId}">
+      <button class="go-col" data-focus="${id}">${esc(t.name.split(" ")[0])} <span class="k">${esc(t.order)}</span></button>
+      <button class="x" data-close="${id}" aria-label="Close the chat with ${esc(t.name)}">×</button></span>`; }).join("");
+  const rest = T.filter((t) => !openIds.includes(t.id));
+  const groups = [["needs", "Needs you"], ["bot", "Bot handling"], ["done", "Done"]].map(([k, l]) => {
+    const g = rest.filter((t) => t.lane === k); if (!g.length) return "";
+    return `<h3>${l}</h3>${g.map((t) => `<button class="${k}" data-add="${t.id}"><span class="n">${esc(t.name)}</span><span class="r">${esc(t.reason)}, ${esc(t.order)}</span></button>`).join("")}`;
+  }).join("");
+  $("#openbar").innerHTML = `<h1>Side by side</h1>${chips}
+    <button class="ghost quiet" id="add" aria-expanded="${picker}" aria-controls="picker">Add a chat</button>
+    <div class="picker ${picker ? "open" : ""}" id="picker" role="menu">${groups || "<p>Every chat is already open.</p>"}</div>
+    <span class="hint"><kbd>Alt</kbd> + <kbd>1</kbd> to <kbd>${Math.max(openIds.length, 1)}</kbd> moves between chats</span>`;
+  const add = $("#add"); $("#picker").style.left = add.offsetLeft + "px";
+}
+
+function renderCols() {
+  if (!openIds.length) {
+    $("#cols").innerHTML = `<div class="none"><h2>No chats open.</h2><p>Use Add a chat to open one, or open everything that needs you.</p>
+      <button class="ghost" id="open-needs">Open the ${T.filter((t) => t.lane === "needs").length} that need you</button></div>`;
+    return;
+  }
+  $("#cols").innerHTML = openIds.map((id) => { const t = byId(id); return `
+    <section class="col ${id === focusId ? "focus" : ""}" data-col="${id}" aria-label="Chat with ${esc(t.name)}">
+      <div class="strip" id="strip-${id}"></div>
+      <div class="msgs" id="msgs-${id}" tabindex="0" aria-label="Messages with ${esc(t.name)}"></div>
+      <form class="composer" onsubmit="return false">
+        <div><textarea rows="1" placeholder="Reply to ${esc(t.name.split(" ")[0])}" aria-label="Reply to ${esc(t.name)}"></textarea></div>
+        <div class="tools"><button type="button">Template</button><button type="submit" class="send" disabled>Send</button></div>
+      </form>
+    </section>`; }).join("");
+  openIds.forEach((id) => { const t = byId(id); renderStrip(t, $("#strip-" + id)); renderMsgs(t, $("#msgs-" + id)); });
+}
+
+function setFocus(id, typing) {
+  focusId = id;
+  document.querySelectorAll(".col").forEach((c) => c.classList.toggle("focus", c.dataset.col === id));
+  document.querySelectorAll(".tabchip").forEach((c) => c.setAttribute("aria-current", c.querySelector("[data-focus]").dataset.focus === id));
+  const col = $(`[data-col="${id}"]`);
+  if (col) { col.scrollIntoView({ block: "nearest", inline: "nearest" }); if (typing) col.querySelector("textarea").focus(); }
+}
+const render = () => { renderBar(); renderCols(); };
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#add")) { picker = !picker; renderBar(); if (picker) $("#picker button")?.focus(); return; }
+  const add = e.target.closest("[data-add]");
+  if (add) { openIds.push(add.dataset.add); picker = false; focusId = add.dataset.add; render(); return setFocus(focusId, true); }
+  const close = e.target.closest("[data-close]");
+  if (close) { openIds = openIds.filter((x) => x !== close.dataset.close); if (focusId === close.dataset.close) focusId = openIds[0]; return render(); }
+  const f = e.target.closest("[data-focus]"); if (f) return setFocus(f.dataset.focus, true);
+  if (e.target.closest("#open-needs")) { openIds = T.filter((t) => t.lane === "needs").map((t) => t.id); focusId = openIds[0]; return render(); }
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); }
+  if (picker && !e.target.closest("#picker")) { picker = false; renderBar(); }
+});
+document.addEventListener("focusin", (e) => { const col = e.target.closest(".col"); if (col && col.dataset.col !== focusId) setFocus(col.dataset.col); });
+document.addEventListener("input", (e) => {
+  if (!e.target.matches(".col textarea")) return;
+  const send = e.target.closest("form").querySelector(".send"), r = e.target.value.trim().length > 0;
+  send.classList.toggle("ready", r); send.disabled = !r;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && picker) { picker = false; renderBar(); return $("#add").focus(); }
+  if (e.altKey && /^[1-9]$/.test(e.key) && openIds[e.key - 1]) { e.preventDefault(); setFocus(openIds[e.key - 1], true); }
+});
+
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("open")) openIds = q.get("open") === "none" ? [] : q.get("open").split(",");
+focusId = openIds[0];
+if (q.get("picker")) picker = true;
+render();
+</script>
+</body>
+</html>

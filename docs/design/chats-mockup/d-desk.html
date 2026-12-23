@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup D - one at a time</title>
+<!-- Static design mockup. Sample data only. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* D: no list. Work through "Needs you" one case at a time. */
+  .main.desk { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+  .pager { display: flex; align-items: center; gap: 14px; padding: 11px 28px; background: var(--c-surface); border-bottom: 1px solid var(--c-line); }
+  .pager h2 { font-family: var(--font-display); font-weight: 600; font-size: 18px; color: var(--c-primary); letter-spacing: -.01em; }
+  .ticks { display: flex; gap: 4px; }
+  .ticks i { width: 28px; height: 4px; border-radius: 2px; background: var(--rose-soft); }
+  .ticks i.done { background: var(--c-primary); }
+  .ticks i.now { background: var(--c-gold); }
+  .pos { color: var(--ink-2); font-size: 13px; }
+  .pager .grow { flex: 1; }
+  .pager button { display: inline-flex; align-items: center; gap: 6px; }
+  .pager .nav { display: flex; gap: 8px; }
+  .pager .all { color: var(--c-muted); font-size: 13px; text-underline-offset: 3px; }
+  kbd { font: 500 11px/1 var(--font-ui); padding: 2px 5px 3px; border: 1px solid var(--c-input-border); border-bottom-width: 2px;
+    border-radius: 4px; color: var(--ink-2); background: var(--raised); }
+
+  .desk .strip { margin: 14px 28px 0; }
+  .deskbody { display: grid; grid-template-columns: minmax(0, 1fr) 392px; min-height: 0; margin-top: 12px; border-top: 1px solid var(--c-line); }
+  .talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+  .talk .msgs { padding: 18px 28px 12px; }
+  .saved { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--c-muted); }
+  .saved button { padding: 4px 11px; border-radius: 999px; border: 1px solid var(--c-line); background: var(--raised); color: var(--c-text); font-size: 12.5px; }
+  .saved button:hover { border-color: var(--burg-edge); }
+
+  /* the one memorable element: what the customer wants, old against new */
+  .brief { border-left: 1px solid var(--c-line); background: var(--c-surface); overflow-y: auto; padding: 22px 26px 28px; }
+  .ask-title { font-family: var(--font-display); font-weight: 600; font-size: 24px; line-height: 1.15; color: var(--c-primary); letter-spacing: -.015em; }
+  .said { margin: 12px 0 22px; font-family: var(--font-display); font-style: italic; font-size: 18px; line-height: 1.4; color: var(--c-text); }
+  .said .when { display: block; margin-top: 4px; font-family: var(--font-ui); font-style: normal; font-size: 12.5px; color: var(--c-muted); }
+  .side { position: relative; padding: 0 0 16px 26px; }
+  .side::before { content: ""; position: absolute; left: 3px; top: 4px; width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; }
+  .side.was::before { border: 2px solid var(--c-secondary); background: var(--c-surface); }
+  .side.was::after { content: ""; position: absolute; left: 8px; top: 20px; bottom: 2px; width: 2px;
+    background: repeating-linear-gradient(to bottom, var(--c-secondary) 0 5px, transparent 5px 9px); opacity: .55; }
+  .side.now::before { background: var(--c-gold); box-shadow: 0 0 0 4px var(--c-gold-tint); }
+  .side .lbl { font-size: 12.5px; color: var(--c-muted); }
+  .side p { margin-top: 3px; font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+  .side.now p { font-size: 15.5px; color: var(--c-text); font-weight: 500; }
+  mark { background: var(--c-gold-tint); color: inherit; padding: 0 2px; border-radius: 3px; box-shadow: inset 0 -2px 0 var(--c-gold); }
+  .check { margin: 2px 0 0 26px; font-size: 13px; color: var(--ink-2); }
+  .upnext { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--c-line); }
+  .upnext h3 { font-family: var(--font-display); font-weight: 600; font-size: 16px; margin-bottom: 6px; }
+  .nx { display: grid; grid-template-columns: 1fr auto; width: 100%; text-align: left; padding: 9px 0; border-bottom: 1px solid var(--c-line); gap: 0 10px; }
+  .nx .n { font-weight: 600; } .nx .r { color: var(--c-primary); font-size: 13px; } .nx .tm { color: var(--c-muted); font-size: 12px; grid-row: 1; grid-column: 2; }
+  .nx:hover .n { text-decoration: underline; text-underline-offset: 3px; }
+  .bot { margin-top: 14px; font-size: 13px; color: var(--c-muted); }
+  .bot a { color: var(--c-primary); }
+
+  .clear { display: grid; place-content: center; justify-items: start; gap: 10px; padding: 96px 40px 40px; max-width: 620px; margin: 0 auto; }
+  .clear h2 { font-family: var(--font-display); font-weight: 600; font-size: 34px; line-height: 1.1; color: var(--c-primary); letter-spacing: -.02em; }
+  .clear p { color: var(--ink-2); font-size: 15px; }
+  .clear a { margin-top: 8px; text-decoration: none; }
+  .desk.is-clear .strip, .desk.is-clear .deskbody, .desk.is-clear .pager .nav { display: none; }
+  .desk:not(.is-clear) .clear { display: none; }
+  @media (max-width: 1180px) { .deskbody { grid-template-columns: minmax(0, 1fr) 330px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main desk" id="desk">
+    <div class="pager">
+      <h2>Needs you</h2>
+      <span class="ticks" id="ticks" aria-hidden="true"></span>
+      <span class="pos num" id="pos" aria-live="polite"></span>
+      <span class="grow"></span>
+      <span class="nav">
+        <button class="ghost quiet" id="prev"><kbd>K</kbd> Previous</button>
+        <button class="ghost quiet" id="next">Next <kbd>J</kbd></button>
+        <button class="ghost" id="handled">Mark as handled <kbd>E</kbd></button>
+      </span>
+      <a class="all" href="index.html">All chats</a>
+    </div>
+    <div class="strip" id="strip"></div>
+    <div class="deskbody">
+      <section class="talk" aria-label="Conversation">
+        <div class="msgs" id="msgs" tabindex="0" aria-label="Messages"></div>
+        <form class="composer" onsubmit="return false">
+          <div class="saved" id="saved"></div>
+          <div><textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea></div>
+          <div class="tools"><button type="button">Send a template</button><button type="submit" class="send" id="send" disabled>Send</button></div>
+        </form>
+      </section>
+      <aside class="brief" id="brief" aria-label="What the customer wants"></aside>
+    </div>
+    <div class="clear">
+      <h2>Nothing needs you right now.</h2>
+      <p>The assistant is handling <span id="botcount"></span> chats. Anything that needs a person will show up here.</p>
+      <a class="ghost" href="index.html">Open all chats</a>
+    </div>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const NEEDS = T.filter((t) => t.lane === "needs");
+const BOT = T.filter((t) => t.lane === "bot").length;
+const handled = new Set();
+let at = 0;
+
+/* What each case is about. In the real build this comes from the handoff reason. */
+const ASK = {
+  sandhya: { title: "Change the delivery address", said: "Mera address change karna hai, pin 249404", when: "3:10 pm",
+    was: ["On the order now", (t) => t.addr.filter(Boolean).join(", ")], now: ["Customer sent at 3:12 pm", (t) => t.newAddr], diff: true,
+    check: "Marked words are new. If they look right, use Update address in the bar above.",
+    saved: [["Address updated", "Ji, aapka naya address order par update ho gaya hai. Delivery isi address par hogi."],
+            ["Ask for a landmark", "Please share a nearby landmark so the courier can find you easily."],
+            ["Check the pincode", "Kya aapka pincode 249404 sahi hai? Please confirm."]] },
+  saurav: { title: "Change the size", said: "Size L mein change ho sakta hai?", when: "2:51 pm",
+    was: ["On the order now", (t) => t.item], now: ["Customer asked for", () => "Embroidered Anarkali Kurta, Maroon / L"], diff: true,
+    check: "Not dispatched yet, so the size can still be changed. Use Change size in the bar above.",
+    saved: [["Size changed", "Ji, size L kar diya gaya hai. Updated order details abhi bhej rahe hain."],
+            ["Send the size chart", "Here is our size chart, so you can check the fit before we change it."]] },
+  saksham: { title: "Wrong colour received", said: "Mujhe wrong colour mila hai, green nahi chahiye tha", when: "12:58 pm",
+    was: ["Ordered", () => "Linen Co-ord Set, <mark>Sage</mark> / L"], now: ["Customer says", () => "Received a green set and did not want green"], diff: false,
+    check: "Sage is a shade of green. Check the product photo with the customer before offering an exchange.",
+    saved: [["Ask for a photo", "Sorry for the trouble. Please send a photo of the item you received."],
+            ["Offer an exchange", "We can exchange it for a different colour. Which colour would you like?"]] },
+};
+
+function marked(oldText, newText) {
+  const seen = new Set(oldText.toLowerCase().split(/[\s,/]+/));
+  return newText.split(/(\s+|,|\/)/).map((w) => (w.trim() && !/^[,/]$/.test(w) && !seen.has(w.toLowerCase()) ? `<mark>${esc(w)}</mark>` : esc(w))).join("").replace(/<\/mark>(\s+)<mark>/g, "$1");
+}
+
+function open() { return NEEDS.filter((t) => !handled.has(t.id)); }
+
+function render() {
+  const left = open();
+  $("#desk").classList.toggle("is-clear", left.length === 0);
+  $("#ticks").innerHTML = NEEDS.map((t, i) => `<i class="${handled.has(t.id) ? "done" : i === at ? "now" : ""}"></i>`).join("");
+  $("#botcount").textContent = BOT;
+  if (!left.length) { $("#pos").textContent = "All handled"; return; }
+  const t = NEEDS[at], a = ASK[t.id];
+  $("#pos").textContent = `${left.indexOf(t) + 1} of ${left.length} left`;
+  renderStrip(t); renderMsgs(t);
+  const was = a.was[1](t), now = a.now[1](t);
+  const others = left.filter((x) => x !== t);
+  $("#brief").innerHTML = `
+    <h2 class="ask-title">${a.title}</h2>
+    <blockquote class="said">“${esc(a.said)}”<span class="when">${esc(t.name.split(" ")[0])}, ${a.when}</span></blockquote>
+    <div class="side was"><span class="lbl">${a.was[0]}</span><p>${a.diff ? esc(was) : was}</p></div>
+    <div class="side now"><span class="lbl">${a.now[0]}</span><p>${a.diff ? marked(was, now) : esc(now)}</p></div>
+    <p class="check">${a.check}</p>
+    <div class="upnext"><h3>Up next</h3>
+      ${others.map((x) => `<button class="nx" data-go="${x.id}"><span class="n">${esc(x.name)}</span><span class="tm num">${esc(x.time)}</span><span class="r">${esc(x.reason)}</span></button>`).join("") || `<p class="bot">Nothing else is waiting.</p>`}
+      <p class="bot">The assistant is handling ${BOT} other chats. <a href="index.html">See them</a></p></div>`;
+  $("#saved").innerHTML = `Saved replies ${a.saved.map(([l, txt], i) => `<button type="button" data-say="${i}" title="${esc(txt)}">${l}</button>`).join("")}`;
+  $("#draft").value = ""; ready();
+}
+
+function step(d) {
+  const left = open(); if (!left.length) return;
+  let i = left.indexOf(NEEDS[at]); if (i < 0) i = 0; else i = (i + d + left.length) % left.length;
+  at = NEEDS.indexOf(left[i]); render();
+}
+function markHandled() {
+  const t = NEEDS[at]; handled.add(t.id);
+  const left = open(); if (left.length) at = NEEDS.indexOf(left.find((x) => NEEDS.indexOf(x) > at) || left[0]);
+  render();
+}
+function ready() { const r = $("#draft").value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; }
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#prev")) return step(-1);
+  if (e.target.closest("#next")) return step(1);
+  if (e.target.closest("#handled")) return markHandled();
+  const go = e.target.closest("[data-go]"); if (go) { at = NEEDS.findIndex((t) => t.id === go.dataset.go); return render(); }
+  const say = e.target.closest("[data-say]"); if (say) { $("#draft").value = ASK[NEEDS[at].id].saved[say.dataset.say][1]; ready(); $("#draft").focus(); return; }
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("textarea, input, select") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") step(1); else if (e.key === "k") step(-1); else if (e.key === "e") markHandled();
+});
+$("#draft").addEventListener("input", ready);
+
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("i")) at = Number(q.get("i")) - 1;
+if (q.get("clear")) NEEDS.forEach((t) => handled.add(t.id));
+render();
+</script>
+</body>
+</html>

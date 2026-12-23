@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Order strip - compact options</title>
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  body { overflow: auto; height: auto; }
+  .page { max-width: 1040px; margin: 0 auto; padding: 28px 24px 60px; display: grid; gap: 34px; }
+  .page > h1 { font-family: var(--font-display); font-size: 28px; color: var(--c-primary); }
+  .page > p { color: var(--ink-2); margin-top: -26px; }
+  .opt h2 { font-family: var(--font-display); font-size: 18px; color: var(--c-primary); margin-bottom: 2px; }
+  .opt .h { color: var(--c-muted); font-size: 13px; margin-bottom: 10px; }
+  .stage { background: var(--c-bg); border: 1px dashed var(--c-line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; }
+  .fake { color: var(--c-muted); font-size: 13px; padding: 8px 4px; }
+  .box { background: var(--raised); border: 1px solid var(--c-line); border-radius: 12px; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* shared mini pieces */
+  .oid { font-family: var(--font-display); font-weight: 600; font-size: 17px; letter-spacing: -.01em; white-space: nowrap; }
+  .it { color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .amt { font-family: var(--font-display); font-weight: 600; font-size: 19px; white-space: nowrap; }
+  .pay { font-size: 12.5px; color: var(--c-muted); white-space: nowrap; }
+  .pay b { color: var(--c-primary); font-weight: 600; }
+  .sep { width: 1px; align-self: stretch; background: var(--c-line); margin: 2px 0; }
+  .mini { display: flex; align-items: center; gap: 0; }
+  .mini i { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--rose-soft); background: var(--raised); flex: none; }
+  .mini u { width: 22px; height: 2px; background: var(--rose-soft); flex: none; }
+  .mini i.d { background: var(--c-primary); border-color: var(--c-primary); }
+  .mini u.d { background: var(--c-primary); }
+  .mini i.n { border-color: var(--c-gold); box-shadow: 0 0 0 3px var(--c-gold-tint); background: var(--c-gold); }
+  .cur { font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .btns { display: flex; gap: 8px; margin-left: auto; flex: none; }
+  button.go { background: var(--c-primary); color: #fff; font-weight: 600; padding: 7px 14px; border-radius: 9px; white-space: nowrap; }
+
+  /* S1 one line */
+  .s1 { display: flex; align-items: center; gap: 14px; padding: 9px 14px; }
+  .s1 .it { flex: 1 1 0; }
+  /* S2 two lines */
+  .s2 { padding: 10px 16px 11px; display: grid; gap: 8px; }
+  .s2 .r1 { display: flex; align-items: baseline; gap: 12px; }
+  .s2 .r1 .it { flex: 1 1 0; }
+  .s2 .r2 { display: flex; align-items: center; gap: 14px; }
+  .s2 .steps { display: flex; gap: 16px; font-size: 12.5px; color: var(--c-muted); }
+  .s2 .steps span.d { color: var(--c-text); } .s2 .steps span.n { color: var(--c-primary); font-weight: 600; }
+  .s2 .steps span.d::before { content: "✓ "; color: var(--c-primary); }
+  .s2 .steps span.n::before { content: "● "; color: var(--c-gold); }
+  .s2 .steps span::before { content: "○ "; }
+  /* S3 merged header */
+  .s3 { display: flex; align-items: center; gap: 14px; padding: 12px 16px; }
+  .s3 .who h1 { font-family: var(--font-display); font-size: 21px; color: var(--c-primary); line-height: 1.1; }
+  .s3 .who .ph { color: var(--c-muted); font-size: 12.5px; }
+  .s3 .grow { flex: 1; }
+  /* S4 collapsible */
+  .s4 .full { display: none; padding: 4px 16px 14px; border-top: 1px solid var(--c-line); }
+  .s4.open .full { display: block; }
+  .s4 .s1 { cursor: pointer; }
+  .s4 .tg { color: var(--c-muted); transition: transform .15s; }
+  .s4.open .tg { transform: rotate(180deg); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Order strip, shorter</h1>
+  <p>Same content as the strip you liked. Original is about 215px tall; each option below is shorter. Option 4 can expand to the full strip.</p>
+  <div id="host"></div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const t = T.find((x) => x.id === "saurav");
+const mini = () => STAGES.map((s, i) => (i ? `<u class="${i <= t.stage ? "d" : ""}"></u>` : "") + `<i class="${i < t.stage ? "d" : i === t.stage ? "n" : ""}"></i>`).join("");
+const pay = `<span class="pay"><b>${t.pay}</b> ₹${t.due} due</span>`;
+const one = (t) => `<div class="s1"><span class="oid">${t.order}</span><span class="it">${esc(t.item)}</span>
+  <span class="amt num">₹${t.amount}</span>${pay}<span class="sep"></span>
+  <span class="mini" title="Order progress">${mini()}</span><span class="cur">${STAGES[t.stage]}</span>
+  <span class="btns"><button class="ghost quiet">More</button><button class="go">${esc(t.primary)}</button></span></div>`;
+const OPTS = [
+  ["1. One line, about 56px", "Everything on one row. The five steps shrink to small dots and only the current step is named.", `<div class="box">${one(t)}</div>`],
+  ["2. Two lines, about 84px", "Order and amount on top. Full step names stay readable, with the action beside them.", `<div class="box s2"><div class="r1"><span class="oid">${t.order}</span><span class="it">${esc(t.item)}</span><span class="amt num">₹${t.amount}</span>${pay}</div>
+    <div class="r2"><span class="steps">${STAGES.map((s, i) => `<span class="${i < t.stage ? "d" : i === t.stage ? "n" : ""}">${s}</span>`).join("")}</span>
+    <span class="btns"><button class="ghost quiet">More</button><button class="go">${esc(t.primary)}</button></span></div></div>`],
+  ["3. Merged into the header, about 64px", "No separate strip. Name and phone sit on the left, the order and its action on the right. Saves the most height.", `<div class="box s3"><div class="who"><h1>${t.name}</h1><div class="ph num">${t.phone}</div></div><span class="sep"></span>
+    <span class="oid">${t.order}</span><span class="amt num">₹${t.amount}</span><span class="mini">${mini()}</span><span class="cur">${STAGES[t.stage]}</span>
+    <span class="grow"></span><span class="btns"><button class="ghost quiet">More</button><button class="go">${esc(t.primary)}</button></span></div>`],
+  ["4. One line that opens to the full strip", "Starts as option 1. Click it to open the full strip you liked, click again to close.", `<div class="box s4" id="s4"><div id="s4h">${one(t).replace("</span></div>", `</span><span class="tg" aria-hidden="true">⌄</span></div>`)}</div><div class="full" id="s4f"><div class="strip" id="strip" style="margin:12px 0 0;border:0;box-shadow:none;padding:0"></div></div></div>`],
+];
+$("#host").outerHTML = OPTS.map(([h, d, html]) => `<section class="opt"><h2>${h}</h2><p class="h">${d}</p><div class="stage"><div class="fake">Saurav Gulzaar, WhatsApp conversation below</div>${html}<div class="fake">Messages start here.</div></div></section>`).join("");
+renderStripFull(t);
+$("#s4h").addEventListener("click", () => $("#s4").classList.toggle("open"));
+</script>
+</body>
+</html>

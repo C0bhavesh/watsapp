@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup E - order book</title>
+<!-- Static design mockup. Sample data only. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* E: every order in one table; the chosen one opens in a resizable pane below. */
+  .main.book { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto var(--top, 280px) 14px minmax(0, 1fr); }
+  .btools { display: flex; align-items: center; gap: 16px; padding: 12px 24px 10px; }
+  .btools h1 { font-family: var(--font-display); font-weight: 600; font-size: 24px; color: var(--c-primary); letter-spacing: -.015em; }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--rose-soft); }
+  .seg button { padding: 5px 12px; border-radius: 8px; color: var(--ink-2); font-weight: 500; font-size: 13px; }
+  .seg button[aria-pressed="true"] { background: var(--raised); color: var(--c-text); box-shadow: 0 1px 2px rgba(61, 47, 42, .14); }
+  .seg .c { color: var(--c-muted); font-weight: 400; margin-left: 5px; }
+  .btools .grow { flex: 1; }
+  .btools .search { width: 300px; }
+
+  .tablewrap { overflow: auto; margin: 0 24px; border: 1px solid var(--c-line); border-radius: 12px; background: var(--raised); min-height: 0; }
+  .ledger { width: 100%; border-collapse: separate; border-spacing: 0; }
+  .ledger th { position: sticky; top: 0; z-index: 1; background: var(--c-surface); text-align: left; font-weight: 500; font-size: 12.5px;
+    color: var(--c-muted); padding: 8px 14px; border-bottom: 1px solid var(--c-line); white-space: nowrap; }
+  .ledger th.r, .ledger td.r { text-align: right; }
+  .ledger td { padding: 8px 14px; border-bottom: 1px solid var(--c-line); vertical-align: middle; }
+  .ledger tr.grp td { padding: 14px 14px 5px; font-family: var(--font-display); font-weight: 600; font-size: 15px; color: var(--c-primary); }
+  .ledger tr.grp .c { font-family: var(--font-ui); font-weight: 400; font-size: 12.5px; color: var(--c-muted); margin-left: 6px; }
+  .ledger tr.orow { cursor: pointer; }
+  .ledger tr.orow:hover td { background: var(--burg-soft); }
+  .ledger tr.orow[aria-selected="true"] td { background: var(--c-gold-tint); }
+  .ledger tr.orow td:first-child { box-shadow: inset 3px 0 0 transparent; }
+  .ledger tr.orow.needs td:first-child { box-shadow: inset 3px 0 0 var(--c-primary); }
+  .ledger tr.orow:focus-visible { outline: 2px solid var(--c-focus); outline-offset: -2px; }
+  .ledger .nm { font-weight: 600; white-space: nowrap; }
+  .ledger .ph { display: block; color: var(--c-muted); font-size: 12px; }
+  .ledger .oid { font-family: var(--font-display); font-weight: 600; font-size: 15px; }
+  .ledger .it { display: block; color: var(--c-muted); font-size: 12px; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ledger .am b { font-family: var(--font-display); font-weight: 600; font-size: 15.5px; }
+  .ledger .am small { display: block; color: var(--c-muted); font-size: 12px; }
+  .ledger .st { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+  .ledger tr.needs .st { color: var(--c-primary); font-weight: 600; }
+  .ledger .last { color: var(--ink-2); font-size: 13px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ledger .last b { font-weight: 500; color: var(--c-muted); margin-right: 4px; }
+  .ledger .tm { color: var(--c-muted); font-size: 12.5px; white-space: nowrap; }
+  .ledger tr.done td { color: var(--c-muted); }
+
+  /* the one memorable element: progress dots that line up into a stage map */
+  .prog { white-space: nowrap; }
+  .dots { display: inline-flex; align-items: center; vertical-align: middle; margin-right: 10px; }
+  .dots i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rose-soft); background: var(--raised); }
+  .dots u { width: 16px; height: 2px; background: var(--rose-soft); }
+  .dots i.d { background: var(--c-primary); border-color: var(--c-primary); }
+  .dots u.d { background: var(--c-primary); }
+  .dots i.n { border-color: var(--c-gold); background: var(--c-gold); box-shadow: 0 0 0 3px var(--c-gold-tint); }
+  .dots.x i, .dots.x u { background: transparent; border-color: var(--rose-soft); }
+  .prog .lab { display: inline-block; min-width: 76px; font-size: 13px; vertical-align: middle; }
+
+  .divider { display: grid; place-items: center; cursor: row-resize; touch-action: none; }
+  .divider::before { content: ""; width: 48px; height: 4px; border-radius: 2px; background: var(--c-secondary); opacity: .35; }
+  .divider:hover::before, .divider:focus-visible::before { opacity: .85; }
+
+  .pane { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--c-line); background: var(--c-bg); }
+  .book .strip { margin: 10px 24px 0; }
+  .panebody { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 0; margin-top: 10px; border-top: 1px solid var(--c-line); }
+  .panetalk { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+  .panetalk .msgs { padding: 14px 24px 10px; }
+  .panetalk .composer { padding: 10px 24px 12px; }
+  .details { background: var(--c-surface); border-left: 1px solid var(--c-line); display: flex; flex-direction: column; min-height: 0; }
+  .details .tabs { margin-top: 6px; }
+  .none td { text-align: center; color: var(--c-muted); padding: 28px 14px; }
+  @media (max-width: 1280px) { .ledger .last { max-width: 200px; } .panebody { grid-template-columns: minmax(0, 1fr) 320px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main book" id="book">
+    <div class="btools">
+      <h1>Orders</h1>
+      <div class="seg" role="group" aria-label="Show" id="seg"></div>
+      <span class="grow"></span>
+      <input class="search" id="search" type="search" placeholder="Search name, phone or order number" aria-label="Search orders" />
+    </div>
+    <div class="tablewrap" id="wrap">
+      <table class="ledger" aria-label="Orders">
+        <thead><tr><th>Customer</th><th>Order</th><th class="r">Amount</th><th>Progress</th><th>Status</th><th>Latest message</th><th class="r">Time</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="divider" id="divider" role="separator" aria-orientation="horizontal" aria-label="Resize the order list" tabindex="0"></div>
+    <section class="pane" aria-label="Conversation">
+      <div class="strip" id="strip"></div>
+      <div class="panebody">
+        <div class="panetalk">
+          <div class="msgs" id="msgs" tabindex="0" aria-label="Messages"></div>
+          <form class="composer" onsubmit="return false">
+            <div><textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea></div>
+            <div class="tools"><button type="button">Send a template</button><button type="submit" class="send" id="send" disabled>Send</button></div>
+          </form>
+        </div>
+        <aside class="details" aria-label="Order details">
+          <div class="tabs" role="tablist" id="tabs"></div>
+          <div class="tab-body" id="tab-body" role="tabpanel"></div>
+        </aside>
+      </div>
+    </section>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const GROUPS = [["needs", "Needs you"], ["bot", "Bot handling"], ["done", "Done"]];
+let filter = "all", current = "sandhya", query = "";
+
+function lastLine(t) {
+  const m = [...t.msgs].reverse().find((x) => x.k === "in" || x.k === "out" || x.k === "tmpl");
+  if (!m) return "";
+  const who = m.k === "in" ? t.name.split(" ")[0] : "Assistant";
+  return `<b>${esc(who)}:</b>${esc(m.k === "tmpl" ? m.title : m.t)}`;
+}
+function visible() {
+  const q = query.toLowerCase();
+  return T.filter((t) => (filter === "all" || t.lane === filter) && (!q || [t.name, t.order, t.phone.replace(/\s/g, "")].some((v) => v.toLowerCase().includes(q))));
+}
+function rowHtml(t) {
+  const dots = `<span class="dots ${t.cancelled ? "x" : ""}" aria-hidden="true">${miniDots(t)}</span>`;
+  const pay = t.due ? `${t.pay} due` : t.pay === "COD" ? "Nothing due" : "Prepaid";
+  return `<tr class="orow ${t.lane}" data-id="${t.id}" tabindex="${t.id === current ? 0 : -1}" aria-selected="${t.id === current}">
+    <td><span class="nm">${esc(t.name)}</span><span class="ph num">${esc(t.phone)}</span></td>
+    <td><span class="oid num">${esc(t.order)}</span><span class="it">${esc(t.item)}</span></td>
+    <td class="r am"><b class="num">₹${t.amount}</b><small>${pay}</small></td>
+    <td class="prog">${dots}<span class="lab">${stageName(t)}</span></td>
+    <td class="st">${esc(t.reason)}</td>
+    <td class="last">${lastLine(t)}</td>
+    <td class="r tm num">${esc(t.time)}</td></tr>`;
+}
+function renderRows() {
+  const list = visible();
+  const counts = Object.fromEntries(GROUPS.map(([k]) => [k, T.filter((t) => t.lane === k).length]));
+  $("#seg").innerHTML = [["all", "All", T.length], ...GROUPS.map(([k, l]) => [k, l, counts[k]])]
+    .map(([k, l, c]) => `<button aria-pressed="${filter === k}" data-f="${k}">${l}<span class="c num">${c}</span></button>`).join("");
+  if (!list.length) { $("#rows").innerHTML = `<tr class="none"><td colspan="7">No orders match “${esc(query)}”. Try a name, a phone number or an order number like tavas6597.</td></tr>`; return; }
+  $("#rows").innerHTML = GROUPS.map(([k, label]) => {
+    const g = list.filter((t) => t.lane === k); if (!g.length) return "";
+    return (filter === "all" ? `<tr class="grp"><td colspan="7">${label}<span class="c num">${g.length}</span></td></tr>` : "") + g.map(rowHtml).join("");
+  }).join("");
+}
+function select(id, focus) {
+  current = id; const t = T.find((x) => x.id === id);
+  document.querySelectorAll("tr.orow").forEach((r) => { const on = r.dataset.id === id; r.setAttribute("aria-selected", on); r.tabIndex = on ? 0 : -1; if (on && focus) r.focus(); });
+  renderStrip(t); renderMsgs(t);
+  $("#tabs").innerHTML = tabsHtml(); $("#tab-body").innerHTML = tabHtml(t);
+}
+
+document.addEventListener("click", (e) => {
+  const r = e.target.closest("tr.orow"); if (r) return select(r.dataset.id);
+  const f = e.target.closest("[data-f]"); if (f) { filter = f.dataset.f; renderRows(); return select(visible().some((t) => t.id === current) ? current : (visible()[0] || T[0]).id); }
+  const tb = e.target.closest("#tabs button"); if (tb) { tab = tb.dataset.tab; return select(current); }
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); }
+});
+$("#wrap").addEventListener("keydown", (e) => {
+  const rows = [...document.querySelectorAll("tr.orow")]; const i = rows.findIndex((r) => r.dataset.id === current);
+  if (e.key === "ArrowDown" && i < rows.length - 1) { e.preventDefault(); select(rows[i + 1].dataset.id, true); }
+  if (e.key === "ArrowUp" && i > 0) { e.preventDefault(); select(rows[i - 1].dataset.id, true); }
+  if (e.key === "Enter") { e.preventDefault(); $("#draft").focus(); }
+});
+$("#search").addEventListener("input", (e) => { query = e.target.value.trim(); renderRows(); const v = visible(); if (v.length) select(v.some((t) => t.id === current) ? current : v[0].id); });
+$("#draft").addEventListener("input", (e) => { const r = e.target.value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; });
+
+/* drag or arrow keys to resize the list */
+const book = $("#book"), divider = $("#divider");
+const setTop = (px) => { const max = book.clientHeight - 300; book.style.setProperty("--top", Math.max(150, Math.min(max, px)) + "px"); };
+divider.addEventListener("pointerdown", (e) => {
+  divider.setPointerCapture(e.pointerId);
+  const start = e.clientY, from = $("#wrap").offsetHeight;
+  const move = (ev) => setTop(from + ev.clientY - start);
+  divider.addEventListener("pointermove", move);
+  divider.addEventListener("pointerup", () => divider.removeEventListener("pointermove", move), { once: true });
+});
+divider.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setTop($("#wrap").offsetHeight + (e.key === "ArrowUp" ? -24 : 24)); }
+});
+
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("f")) filter = q.get("f");
+if (q.get("tab")) tab = q.get("tab");
+renderRows(); select(q.get("t") || "sandhya");
+</script>
+</body>
+</html>

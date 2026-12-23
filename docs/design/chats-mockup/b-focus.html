@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup B - focus layout</title>
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* B: two panes. Order details live inside the strip as a drawer, so the conversation gets the width. */
+  .main { grid-template-columns: 312px minmax(0, 1fr); }
+  .convo-head { padding-left: 40px; padding-right: 40px; }
+  .strip { margin-left: 40px; margin-right: 40px; }
+  .msgs { padding: 18px 40px 12px; max-width: none; }
+  .composer { padding: 12px 40px 18px; }
+  .msg { max-width: 56%; }
+  .tmpl { width: min(520px, 62%); }
+
+  .btns .toggle { display: inline-flex; align-items: center; gap: 6px; }
+  .btns .toggle .chev { display: inline-block; transition: transform .15s; }
+  .strip.open .toggle .chev { transform: rotate(180deg); }
+  .drawer { display: none; border-top: 1px solid var(--c-line); margin: 0 -20px -16px; padding: 4px 20px 18px; background: var(--c-surface);
+    border-radius: 0 0 14px 14px; }
+  .strip.open .drawer { display: block; }
+  .drawer .tabs { margin: 0 0 14px; }
+  .drawer .tab-body { padding: 0; overflow: visible; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 36px; align-items: start; }
+  .drawer .tab-body > * { min-width: 0; }
+  .drawer .tab-body .owed { grid-column: 1 / -1; }
+  .drawer .tab-body dl { grid-template-columns: 96px 1fr; }
+  .drawer .tab-body > .sect-title:first-child { grid-column: 1 / -1; }
+  .drawer .tab-body > p { grid-column: 1 / -1; }
+  .drawer .tab-body > .gap { grid-column: 1 / -1; height: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main">
+    <aside class="queue" aria-label="Conversations">
+      <div class="queue-tools">
+        <input class="search" type="search" placeholder="Search name, phone or order number" aria-label="Search conversations" />
+        <select class="tmpl-filter" aria-label="Filter by template sent"><option>Any template sent</option></select>
+      </div>
+      <div class="lanes" id="lanes"></div>
+    </aside>
+    <section class="convo" aria-label="Conversation">
+      <div class="strip" id="strip"></div>
+      <div class="msgs" id="msgs" tabindex="0" aria-label="Messages"></div>
+      <form class="composer" onsubmit="return false">
+        <div><textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea></div>
+        <div class="tools"><button type="button">Send a template</button><button type="submit" class="send" id="send" disabled>Send</button></div>
+      </form>
+    </section>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const LANES = [["needs", "Needs you"], ["bot", "Bot handling"], ["done", "Done"]];
+let current = "sandhya", detailsOpen = false;
+
+function renderQueue() {
+  $("#lanes").innerHTML = LANES.map(([k, label]) => {
+    const rows = T.filter((t) => t.lane === k);
+    return `<section class="lane ${k}"><button class="lane-head" aria-expanded="true"><h2>${label}</h2><span class="count num">${rows.length}</span></button>
+      <div class="rows">${rows.map((t) => `<button class="row ${t.unread ? "unread" : ""}" data-id="${t.id}" aria-current="${t.id === current}">
+        <span class="l1"><span class="name">${esc(t.name)}</span><span class="time">${esc(t.time)}</span></span>
+        <span class="preview">${esc(t.preview)}</span>
+        <span class="stage">${esc(t.reason)}<span class="ord num">${esc(t.order)}</span></span></button>`).join("")}</div></section>`;
+  }).join("");
+}
+
+function renderAll() {
+  const t = T.find((x) => x.id === current);
+  renderQueue(); renderStrip(t); renderMsgs(t);
+  const strip = $("#strip");
+  strip.classList.toggle("open", detailsOpen);
+  const actions = strip.querySelector(".btns");
+  const more = actions.querySelector(".ghost.quiet");
+  const toggle = document.createElement("button");
+  toggle.className = "ghost quiet toggle"; toggle.setAttribute("aria-expanded", detailsOpen);
+  toggle.innerHTML = 'Order details <span class="chev" aria-hidden="true">⌄</span>';
+  if (more) more.replaceWith(toggle); else actions.appendChild(toggle);
+  const drawer = document.createElement("div"); drawer.className = "drawer";
+  drawer.innerHTML = `<div class="tabs" role="tablist" id="tabs">${["customer:Customer", "items:Items", "fulfilment:Fulfilment", "tags:Tags"].map((x) => { const [k, l] = x.split(":"); return `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`; }).join("")}</div><div class="tab-body" id="tab-body">${tabHtml(t)}</div>`;
+  strip.appendChild(drawer);
+}
+
+document.addEventListener("click", (e) => {
+  const row = e.target.closest(".row"); if (row) { current = row.dataset.id; return renderAll(); }
+  const head = e.target.closest(".lane-head"); if (head) { const c = head.parentElement.classList.toggle("collapsed"); head.setAttribute("aria-expanded", !c); return; }
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); return; }
+  if (e.target.closest(".toggle")) { detailsOpen = !detailsOpen; return renderAll(); }
+  const tb = e.target.closest("#tabs button"); if (tb) { tab = tb.dataset.tab; renderAll(); }
+});
+$("#draft").addEventListener("input", (e) => { const r = e.target.value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; });
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("tab")) tab = q.get("tab"); if (q.get("details")) detailsOpen = true; if (q.get("t")) current = q.get("t");
+renderAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup C - board by stage</title>
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* C: a board of orders by stage. Opening a card slides in the conversation. */
+  .view { display: grid; grid-template-rows: auto 1fr; min-height: 0; position: relative; }
+  .toolbar { display: flex; align-items: center; gap: 16px; padding: 14px 24px 12px; }
+  .toolbar h1 { font-family: var(--font-display); font-weight: 600; font-size: 24px; color: var(--c-primary); letter-spacing: -0.015em; }
+  .toolbar .grow { flex: 1; }
+  .seg { display: inline-flex; border: 1px solid var(--c-input-border, #877264); border-radius: 9px; overflow: hidden; }
+  .seg button { padding: 6px 16px; font-weight: 500; color: var(--c-text); }
+  .seg button[aria-pressed="true"] { background: var(--c-text); color: #fff; }
+  .toolbar .search { width: 280px; }
+  .toolbar .only { display: inline-flex; gap: 8px; align-items: center; color: var(--ink-2); font-size: 13px; }
+
+  .board { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; padding: 0 24px 20px; overflow: hidden; min-height: 0; }
+  .col { min-width: 0; overflow-x: hidden; border-left: 1px solid var(--c-line); padding: 0 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+  .col:first-child { border-left: 0; padding-left: 0; }
+  .col h2 { position: sticky; top: 0; background: var(--c-bg); padding: 4px 0 8px; font-family: var(--font-display); font-weight: 600; font-size: 17px; color: var(--c-primary);
+    display: flex; justify-content: space-between; align-items: baseline; }
+  .col h2 .count { font-family: var(--font-ui); font-weight: 400; font-size: 13px; color: var(--c-muted); }
+  .col.cancelled h2 { color: var(--c-muted); }
+  .card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 3px; text-align: left; background: var(--raised); border: 1px solid var(--c-line); border-radius: 12px;
+    padding: 11px 13px 12px; box-shadow: 0 1px 0 rgba(61,47,42,.04); }
+  .card:hover { border-color: var(--burg-edge); }
+  .card.needs { border-left: 3px solid var(--c-primary); }
+  .card[aria-current="true"] { box-shadow: 0 0 0 2px var(--c-gold-tint), 0 6px 18px -10px rgba(61,47,42,.35); border-color: var(--c-gold); }
+  .card .c1 { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .card .nm { min-width: 0; flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .ord { font-size: 12.5px; color: var(--c-muted); }
+  .card .it { font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .rs { font-size: 12.5px; color: var(--c-muted); margin-top: 3px; }
+  .card.needs .rs { color: var(--c-primary); font-weight: 600; }
+  .card .amt { flex: none; font-family: var(--font-display); font-weight: 600; }
+  .done-col .card { opacity: .86; }
+
+  /* slide-over conversation */
+  .scrim { position: absolute; inset: 0; background: rgba(61,47,42,.18); display: none; }
+  .scrim.on { display: block; }
+  .sheet { position: absolute; top: 0; right: 0; bottom: 0; width: min(640px, 92%); background: var(--c-bg); border-left: 1px solid var(--c-line);
+    box-shadow: -18px 0 40px -24px rgba(61,47,42,.45); display: none; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
+  .sheet.on { display: grid; animation: slide .18s ease-out; }
+  @keyframes slide { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .sheet .convo-head { padding: 14px 24px 10px; }
+  .sheet .close { position: absolute; top: 6px; right: 14px; z-index: 2; padding: 4px 8px; color: var(--c-muted); font-size: 13px; }
+  .sheet .strip { margin: 34px 24px 4px; }
+  .sheet .msgs { padding: 14px 24px 10px; }
+  .sheet .msg { max-width: 78%; }
+  .sheet .tmpl { width: min(420px, 82%); }
+  .sheet .composer { padding: 10px 24px 16px; }
+  .sheet .sheet-tabs { display: flex; gap: 18px; margin: 0 24px; border-bottom: 1px solid var(--c-line); }
+  .sheet .sheet-tabs button { padding: 8px 0 9px; color: var(--c-muted); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .sheet .sheet-tabs button[aria-selected="true"] { color: var(--c-primary); border-bottom-color: var(--c-primary); }
+  .sheet .details { overflow-y: auto; padding: 14px 24px 20px; display: none; }
+  .sheet.show-details .details { display: block; }
+  .sheet.show-details .msgs, .sheet.show-details .composer { display: none; }
+  .sheet .details .tabs { margin: 0 0 12px; }
+  .sheet .details .tab-body { padding: 0; overflow: visible; }
+  .main { grid-template-columns: 1fr; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections"><a href="#" aria-current="page">Chats</a><a href="#">Settings</a></nav>
+    <span class="spacer"></span><button class="signout">Sign out</button>
+  </header>
+  <div class="main">
+    <section class="view">
+      <div class="toolbar">
+        <h1>Orders</h1>
+        <div class="seg" role="group" aria-label="View"><button aria-pressed="false">List</button><button aria-pressed="true">Board</button></div>
+        <span class="grow"></span>
+        <label class="only"><input type="checkbox" id="onlyNeeds" style="width:auto" /> Only needs you</label>
+        <input class="search" type="search" placeholder="Search name, phone or order number" aria-label="Search orders" />
+      </div>
+      <div class="board" id="board"></div>
+      <div class="scrim" id="scrim"></div>
+      <aside class="sheet" id="sheet" aria-label="Conversation">
+        <button class="close" id="close">Close</button>
+        <div class="strip" id="strip"></div>
+        <div class="sheet-tabs" role="tablist" id="sheet-tabs"><button role="tab" data-v="chat" aria-selected="true">Conversation</button><button role="tab" data-v="details" aria-selected="false">Order details</button></div>
+        <div class="msgs" id="msgs" tabindex="0" aria-label="Messages"></div>
+        <div class="details" id="details"></div>
+        <form class="composer" onsubmit="return false">
+          <div><textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea></div>
+          <div class="tools"><button type="button">Send a template</button><button type="submit" class="send" id="send" disabled>Send</button></div>
+        </form>
+      </aside>
+    </section>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+let current = null, onlyNeeds = false;
+const COLS = [...STAGES.map((s, i) => ({ label: s, test: (t) => !t.cancelled && Math.min(t.stage, 4) === i })), { label: "Cancelled", test: (t) => t.cancelled, cls: "cancelled" }];
+const sub = { Placed: "Waiting for the customer to confirm", Confirmed: "Confirmed, address next", Address: "Address being checked", Dispatched: "With the courier", Delivered: "Delivered" };
+
+function renderBoard() {
+  $("#board").innerHTML = COLS.map((c) => {
+    const items = T.filter((t) => c.test(t) && (!onlyNeeds || t.lane === "needs"));
+    return `<section class="col ${c.cls || ""} ${c.label === "Delivered" ? "done-col" : ""}"><h2>${c.label}<span class="count num">${items.length}</span></h2>
+      ${items.map((t) => `<button class="card ${t.lane === "needs" ? "needs" : ""}" data-id="${t.id}" aria-current="${t.id === current}">
+        <span class="c1"><span class="nm">${esc(t.name)}</span><span class="amt num">₹${t.amount}</span></span>
+        <span class="it">${esc(t.item)}</span>
+        <span class="rs">${esc(t.reason)}</span><span class="ord num">${esc(t.order)}, ${esc(t.time)}</span></button>`).join("") || `<p class="ord" style="color:var(--c-muted);font-size:13px;padding:6px 2px">Nothing here.</p>`}</section>`;
+  }).join("");
+}
+
+function openSheet(id, view) {
+  current = id; const t = T.find((x) => x.id === id);
+  renderStrip(t); renderMsgs(t);
+  $("#details").innerHTML = `<div class="tabs" role="tablist" id="tabs">${["customer:Customer", "items:Items", "fulfilment:Fulfilment", "tags:Tags"].map((x) => { const [k, l] = x.split(":"); return `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`; }).join("")}</div><div class="tab-body">${tabHtml(t)}</div>`;
+  $("#sheet").classList.add("on"); $("#scrim").classList.add("on");
+  setView(view || "chat"); renderBoard();
+}
+function setView(v) {
+  $("#sheet").classList.toggle("show-details", v === "details");
+  document.querySelectorAll("#sheet-tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.v === v));
+}
+function closeSheet() { current = null; $("#sheet").classList.remove("on"); $("#scrim").classList.remove("on"); renderBoard(); }
+
+document.addEventListener("click", (e) => {
+  const card = e.target.closest(".card"); if (card) return openSheet(card.dataset.id);
+  if (e.target.closest("#close") || e.target.id === "scrim") return closeSheet();
+  const st = e.target.closest("#sheet-tabs button"); if (st) return setView(st.dataset.v);
+  const tm = e.target.closest("[data-tm]"); if (tm) { const o = document.getElementById(tm.dataset.tm).classList.toggle("open"); tm.setAttribute("aria-expanded", o); return; }
+  const tb = e.target.closest("#tabs button"); if (tb) { tab = tb.dataset.tab; openSheet(current, "details"); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && current) closeSheet(); });
+$("#onlyNeeds").addEventListener("change", (e) => { onlyNeeds = e.target.checked; renderBoard(); });
+$("#draft").addEventListener("input", (e) => { const r = e.target.value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; });
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("tab")) tab = q.get("tab");
+renderBoard();
+if (q.get("t")) openSheet(q.get("t"), q.get("v"));
+</script>
+</body>
+</html>

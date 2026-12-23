@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats mockup - order-first inbox</title>
+<!-- Static design mockup. Sample data only. Fonts and tokens come from the real admin static folder. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  /* A with header 3: one header bar across the chat and the order panel. */
+  .a-main { grid-template-rows: auto minmax(0, 1fr); }
+  .a-main .queue { grid-row: 1 / span 2; }
+  .a-main .strip { grid-column: 2 / span 2; grid-row: 1; margin: 12px 20px; }
+  .a-main .strip.s3 { padding: 10px 16px; }
+  .a-main .convo { grid-template-rows: minmax(0, 1fr) auto; }
+  .a-main .panel { border-top: 1px solid var(--c-line); }
+  .a-main .convo { border-top: 1px solid var(--c-line); }
+  .next-step { margin: 16px 20px 0; padding: 1px 0 1px 12px; border-left: 3px solid var(--c-gold); color: var(--ink-2); font-size: 13.5px; line-height: 1.45; }
+  .next-step:empty { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
+    <nav aria-label="Sections">
+      <a href="#" aria-current="page">Chats</a>
+      <a href="#">Settings</a>
+    </nav>
+    <span class="spacer"></span>
+    <button class="signout">Sign out</button>
+  </header>
+
+  <div class="main a-main">
+    <aside class="queue" aria-label="Conversations">
+      <div class="queue-tools">
+        <input class="search" type="search" placeholder="Search name, phone or order number" aria-label="Search conversations" />
+        <select class="tmpl-filter" aria-label="Filter by template sent"><option>Any template sent</option></select>
+      </div>
+      <div class="lanes" id="lanes"></div>
+    </aside>
+
+    <div class="strip" id="strip" role="region" aria-label="Customer and order"></div>
+
+    <section class="convo" aria-label="Conversation">
+      <div class="msgs" id="msgs" tabindex="0" aria-label="Messages"></div>
+      <form class="composer" onsubmit="return false">
+        <div>
+          <textarea id="draft" rows="1" placeholder="Write a reply" aria-label="Write a reply"></textarea>
+        </div>
+        <div class="tools">
+          <button type="button">Send a template</button>
+          <button type="submit" class="send" id="send" disabled>Send</button>
+        </div>
+      </form>
+    </section>
+
+    <aside class="panel" aria-label="Order details">
+      <p class="next-step" id="next-step"></p>
+      <div class="tabs" role="tablist" id="tabs">
+        <button role="tab" data-tab="customer" aria-selected="true">Customer</button>
+        <button role="tab" data-tab="items" aria-selected="false">Items</button>
+        <button role="tab" data-tab="fulfilment" aria-selected="false">Fulfilment</button>
+        <button role="tab" data-tab="tags" aria-selected="false">Tags</button>
+      </div>
+      <div class="tab-body" id="tab-body" role="tabpanel"></div>
+    </aside>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script>
+const LANES = [["needs", "Needs you"], ["bot", "Bot handling"], ["done", "Done"]];
+let current = "sandhya";
+
+function renderQueue() {
+  $("#lanes").innerHTML = LANES.map(([k, label]) => {
+    const rows = T.filter((t) => t.lane === k);
+    return `<section class="lane ${k}" data-lane="${k}">
+      <button class="lane-head" aria-expanded="true"><h2>${label}</h2><span class="count num">${rows.length}</span></button>
+      <div class="rows">${rows.map((t) => `
+        <button class="row ${t.unread ? "unread" : ""}" data-id="${t.id}" aria-current="${t.id === current}">
+          <span class="l1"><span class="name">${esc(t.name)}</span><span class="time">${esc(t.time)}</span></span>
+          <span class="preview">${esc(t.preview)}</span>
+          <span class="stage">${esc(t.reason)}<span class="ord num">${esc(t.order)}</span></span>
+        </button>`).join("")}</div></section>`;
+  }).join("");
+}
+
+function nextStep(t) {
+  if (t.cancelled) return "This order was cancelled. Nothing is due.";
+  if (t.why) return t.why;
+  return t.stage >= 5 ? "Delivered. Nothing left to do." : "";
+}
+
+function renderPanel(t) {
+  $("#next-step").textContent = nextStep(t);
+  $("#tab-body").innerHTML = tabHtml(t);
+  document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+}
+
+function select(id) {
+  current = id; const t = T.find((x) => x.id === id);
+  renderQueue(); renderStrip(t, $("#strip"), { why: false, describedBy: "next-step" }); renderMsgs(t); renderPanel(t);
+}
+
+document.addEventListener("click", (e) => {
+  const row = e.target.closest(".row"); if (row) return select(row.dataset.id);
+  const head = e.target.closest(".lane-head");
+  if (head) { const lane = head.parentElement; const c = lane.classList.toggle("collapsed"); head.setAttribute("aria-expanded", !c); return; }
+  const tm = e.target.closest("[data-tm]");
+  if (tm) { const box = document.getElementById(tm.dataset.tm); const o = box.classList.toggle("open"); tm.setAttribute("aria-expanded", o); return; }
+  const tb = e.target.closest("#tabs button"); if (tb) { tab = tb.dataset.tab; renderPanel(T.find((x) => x.id === current)); }
+});
+$("#draft").addEventListener("input", (e) => { const r = e.target.value.trim().length > 0; $("#send").classList.toggle("ready", r); $("#send").disabled = !r; });
+
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("tab")) tab = q.get("tab");
+select(q.get("t") || "sandhya");
+if (q.get("open")) document.querySelectorAll(".tmpl > button").forEach((b, i) => { if (i === Number(q.get("open")) - 1) b.click(); });
+</script>
+</body>
+</html>

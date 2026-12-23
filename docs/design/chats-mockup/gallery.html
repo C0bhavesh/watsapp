@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chats page mockups</title>
+<!-- Static design mockups. Sample data only. -->
+<link rel="stylesheet" href="../../../backend/app/admin/static/tokens.css" />
+<link rel="stylesheet" href="mock.css" />
+<style>
+  html, body { height: auto; }
+  body { overflow: auto; }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 32px 28px 64px; }
+  .head { display: flex; align-items: center; gap: 18px; margin-bottom: 6px; }
+  .head img { height: 22px; width: auto; }
+  h1 { font-family: var(--font-display); font-weight: 600; font-size: 34px; letter-spacing: -.02em; color: var(--c-primary); }
+  .intro { color: var(--ink-2); font-size: 15px; max-width: 70ch; margin-bottom: 26px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 30px 26px; }
+  .card { display: grid; gap: 10px; color: inherit; text-decoration: none; }
+  .shot { position: relative; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 12px; border: 1px solid var(--c-line); background: var(--c-bg);
+    box-shadow: 0 1px 0 rgba(61, 47, 42, .04), 0 10px 26px -18px rgba(61, 47, 42, .4); }
+  .shot iframe { position: absolute; top: 0; left: 0; width: 1440px; height: 900px; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .card:hover .shot, .card:focus-visible .shot { border-color: var(--c-gold); box-shadow: 0 0 0 3px var(--c-gold-tint), 0 14px 30px -18px rgba(61, 47, 42, .5); }
+  .card:focus-visible { outline: none; }
+  .card h2 { font-family: var(--font-display); font-weight: 600; font-size: 19px; letter-spacing: -.01em; }
+  .card h2 .l { color: var(--c-primary); margin-right: 6px; }
+  .card p { color: var(--ink-2); font-size: 13.5px; max-width: 60ch; }
+  .card p.for { color: var(--c-muted); }
+  .new { font-family: var(--font-ui); font-size: 12px; font-weight: 600; color: var(--c-gold-text); background: var(--c-gold-tint); border-radius: 999px; padding: 2px 8px; margin-left: 8px; vertical-align: 3px; }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="head"><img src="../../../backend/app/admin/static/brand-mark-dark.png" alt="Thetavas" width="103" height="22" /></div>
+  <h1>Chats page mockups</h1>
+  <p class="intro">Seven layouts for the same inbox, all using the header bar you picked. Open one to click around. Sample data only; nothing here talks to the store.</p>
+  <div class="grid" id="grid"></div>
+</main>
+<script>
+const PAGES = [
+  ["A", "Inbox with order panel", "index.html", "Queue on the left. One header bar across the chat and the order panel, with order details always open on the right.", "Good when you check order details on most chats.", "pick"],
+  ["B", "Focus", "b-focus.html", "Queue and a wide chat. Order details open inside the header bar when you need them.", "Good for long conversations."],
+  ["C", "Board by stage", "c-board.html", "Every order as a card in its stage column. A card opens the chat in a side sheet.", "Good for seeing where all orders stand."],
+  ["D", "One at a time", "d-desk.html", "No list. Work through what needs you one case at a time, with the old and new details side by side.", "Good for clearing the morning pile quickly.", true],
+  ["E", "Order book", "e-book.html", "Every order in one table. The chosen one opens below, and you can drag the divider.", "Good for the owner's daily check.", true],
+  ["F", "Thread", "f-thread.html", "A slim rail of initials, and the chat as one timeline from order placed to what comes next.", "Good for seeing the whole story of one order.", true],
+  ["G", "Side by side", "g-side.html", "Several chats open at once, each with its own reply box.", "Good on busy sale days.", true],
+  ["", "Header bar options", "strips.html", "The four header bar heights compared, including the tall original.", "For reference."],
+];
+document.getElementById("grid").innerHTML = PAGES.map(([l, name, href, what, good, fresh]) => `
+  <a class="card" href="${href}">
+    <div class="shot"><iframe src="${href}" title="${name} preview" tabindex="-1" aria-hidden="true" loading="lazy"></iframe></div>
+    <h2>${l ? `<span class="l">${l}.</span>` : ""}${name}${fresh === "pick" ? `<span class="new">Your pick</span>` : fresh ? `<span class="new">New</span>` : ""}</h2>
+    <p>${what}</p><p class="for">${good}</p>
+  </a>`).join("");
+const fit = () => document.querySelectorAll(".shot").forEach((s) => { s.querySelector("iframe").style.transform = `scale(${s.clientWidth / 1440})`; });
+addEventListener("resize", fit); fit();
+</script>
+</body>
+</html>

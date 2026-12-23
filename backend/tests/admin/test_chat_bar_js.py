@@ -85,6 +85,13 @@ out.closedByOutsideClick = menu.hidden;
 model = { ...base, hasOrder: false, primary: null };
 ChatBar.render({}, null);
 out.sepHidden = els["bar-sep"].hidden;
+const noMore = mk("no-more-ai-btn"), resume = mk("resume-ai-btn");
+noMore.style.display = "none"; resume.style.display = "none";
+ChatBar.syncMore();
+out.moreHiddenNoItems = els["bar-more"].hidden;
+resume.style.display = "inline-block";
+ChatBar.syncMore();
+out.moreShownWithItem = !els["bar-more"].hidden;
 console.log(JSON.stringify(out));
 """
 
@@ -110,3 +117,4 @@ def test_chat_bar_behaviour() -> None:
     assert out["openOnNullFocusOut"] and out["openOnInsideFocusOut"] and out["openOnInsideClick"]
     assert out["closedByOutsideClick"]
     assert out["sepHidden"] is True
+    assert out["moreHiddenNoItems"] is True and out["moreShownWithItem"] is True

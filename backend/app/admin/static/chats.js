@@ -36,6 +36,7 @@ async function api(path, method = "GET", body = null) {
 
 let currentThreadId = null;
 let currentPhone = null;
+let currentOrder = null; // the order the header bar is showing (null: none / not loaded yet)
 let currentOrders = [];
 // Manual "Start return" feature switch (security M2), mirrored from the thread-detail response.
 // Default false so the button stays hidden until the server confirms the switch is ON.
@@ -408,6 +409,7 @@ function renderDateDivider(dateLabel) {
 }
 
 function renderOrderDetail(order) {
+  currentOrder = order;
   ChatBar.render(currentThreadMeta(), order);
   el("order-number").textContent = order.order_name;
 
@@ -636,7 +638,14 @@ function currentThreadMeta() {
   return allThreads.find((t) => t.thread_id === currentThreadId) || { phone: currentPhone };
 }
 
-function renderOrderPanel(orders) {
+// Re-draws the header bar from what is already loaded (no refetch). Used when the list poll
+// changes the open thread's row fields (order_state, exchange_unprocessed).
+function refreshHeaderBar() {
+  if (currentThreadId === null) return;
+  ChatBar.render(currentThreadMeta(), currentOrder);
+}
+
+function renderOrderPanel(orders, isThreadSwitch) {
   currentOrders = orders;
   el("order-body").hidden = !orders.length;
   el("order-next-step").textContent = "";
@@ -668,6 +677,7 @@ function renderOrderPanel(orders) {
       el("order-return").innerHTML = "";
       el("order-return").style.display = "none";
     }
+    currentOrder = null;
     ChatBar.render(currentThreadMeta(), null);
     return;
   }
@@ -681,7 +691,9 @@ function renderOrderPanel(orders) {
     select.appendChild(opt);
   });
   select.onchange = () => renderOrderDetail(currentOrders[Number(select.value)]);
-  OrderTabs.select("customer");
+  // Back to the Customer tab only when a different thread is opened; reloads of the same thread
+  // (order action, send, poll) must not bounce the operator out of the tab they are working in.
+  if (isThreadSwitch) OrderTabs.select("customer");
   renderOrderDetail(orders[0]);
 }
 
@@ -699,7 +711,12 @@ async function loadThread(threadId, phone, silent = false) {
   }
   markActiveThreadRow(threadId);
   const threadMeta = allThreads.find((t) => t.thread_id === threadId);
-  ChatBar.render(threadMeta || { phone: phone }, null);
+  if (isThreadSwitch) {
+    // Instant header for the new thread; same-thread reloads leave the bar alone until
+    // renderOrderDetail re-draws it (no blanking, no lost focus on the primary button).
+    currentOrder = null;
+    ChatBar.render(threadMeta || { phone: phone }, null);
+  }
   try {
     const data = await api("/admin/conversations/" + encodeURIComponent(threadId));
     const container = el("chat-messages");
@@ -719,7 +736,7 @@ async function loadThread(threadId, phone, silent = false) {
       container.scrollTop = container.scrollHeight;
     }
     returnButtonEnabled = data.return_button_enabled === true;
-    renderOrderPanel(data.orders);
+    renderOrderPanel(data.orders, isThreadSwitch);
     const resumeBtn = el("resume-ai-btn");
     const noMoreAiBtn = el("no-more-ai-btn");
     const noAiIndicator = el("no-ai-indicator");
@@ -731,6 +748,7 @@ async function loadThread(threadId, phone, silent = false) {
     resumeBtn.style.display = (isPaused || isMuted) ? "inline-block" : "none";
     noMoreAiBtn.style.display = isMuted ? "none" : "inline-block";
     noAiIndicator.style.display = isMuted ? "inline-block" : "none";
+    ChatBar.syncMore();
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
     // Remember the window state so the send handler's finally re-enables the button only when a
@@ -1209,6 +1227,7 @@ async function refreshFirstPage() {
   listSnapshotKey = threadListKey(body.threads);
   renderThreadRows(applyThreadFilters(allThreads), true);
   renderFilterChips();
+  refreshHeaderBar();
   el("list-status").textContent = "";
 }
 
@@ -1332,6 +1351,7 @@ async function pollTick() {
       listSnapshotKey = nextListKey;
       renderThreadRows(applyThreadFilters(allThreads), true);
       renderFilterChips();
+      refreshHeaderBar();
     }
     if (currentThreadId !== null) {
       // Cheap "has this thread changed" check (2026-08-29 egress work): the open thread used to be

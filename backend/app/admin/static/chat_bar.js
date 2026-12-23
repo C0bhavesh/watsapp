@@ -71,6 +71,16 @@
     setMenu(false);
   }
 
+  // The More button only shows once a thread is loaded and at least one menu item is available.
+  function syncMore() {
+    const any = ["no-more-ai-btn", "resume-ai-btn"].some((id) => {
+      const b = byId(id);
+      return b && b.style.display !== "none";
+    });
+    byId("bar-more").hidden = !any;
+    if (!any) setMenu(false);
+  }
+
   function init() {
     const wrap = byId("bar-more").parentElement;
     byId("bar-primary").addEventListener("click", runPrimary);
@@ -87,6 +97,6 @@
     });
   }
 
-  root.ChatBar = { render };
+  root.ChatBar = { render, syncMore };
   if (typeof document !== "undefined") init();
 })(typeof window !== "undefined" ? window : globalThis);

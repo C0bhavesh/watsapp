@@ -3,12 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#ede2d0" />
   <title>Thetavas Chats</title>
   <link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
   <link rel="icon" type="image/png" sizes="48x48" href="favicon-48.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="favicon-64.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="favicon-180.png" />
+  <link rel="preload" href="fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="fonts/fraunces-var.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="base.css" />
   <link rel="stylesheet" href="chats.css" />
@@ -17,14 +20,14 @@
   <div id="app">
     <div id="thread-list-pane">
       <div id="thread-list-header">
-        <span class="brand"><img src="brand-mark.png" alt="Thetavas" height="24" /><span>Chats</span></span>
+        <span class="brand"><img src="brand-mark.png" alt="Thetavas" width="118" height="24" /><span>Chats</span></span>
         <button id="refresh-btn" class="btn btn-sm">Refresh</button>
       </div>
-      <input id="thread-search" type="text" placeholder="Search name, phone, or order #" />
+      <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
       <div id="thread-filters"></div>
       <div id="thread-list"></div>
       <button id="load-older-btn" style="display:none">Load older chats</button>
-      <div class="status" id="list-status"></div>
+      <div class="status" id="list-status" aria-live="polite"></div>
     </div>
     <div id="chat-pane">
       <div id="chat-header">
@@ -36,11 +39,11 @@
         </span>
       </div>
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>
-      <div class="status" id="thread-status"></div>
+      <div class="status" id="thread-status" aria-live="polite"></div>
       <div id="reply-bar">
-        <button id="emoji-btn" type="button" title="Emoji">😊</button>
-        <button id="template-btn" type="button" title="Send a template">📋</button>
-        <textarea id="reply-input" placeholder="Type a message" rows="1"></textarea>
+        <button id="emoji-btn" type="button" title="Emoji" aria-label="Insert emoji">😊</button>
+        <button id="template-btn" type="button" title="Send a template" aria-label="Send a template">📋</button>
+        <textarea id="reply-input" name="reply" aria-label="Message" placeholder="Type a message" rows="1"></textarea>
         <button id="reply-send-btn">Send</button>
         <div id="emoji-popup" style="display:none"></div>
       </div>
@@ -48,12 +51,12 @@
         <div id="template-dialog-inner">
           <div id="template-dialog-header">
             <span>Send a Template</span>
-            <button id="template-dialog-close" type="button">×</button>
+            <button id="template-dialog-close" type="button" aria-label="Close">×</button>
           </div>
           <div id="template-dialog-body"></div>
         </div>
       </div>
-      <div class="status" id="reply-status"></div>
+      <div class="status" id="reply-status" aria-live="polite"></div>
     </div>
     <div id="order-panel">
       <h3>Order Details</h3>

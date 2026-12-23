@@ -142,3 +142,55 @@ def test_admin_bubble_has_gold_edge_and_readable_label(client: TestClient) -> No
     assert "border-left: 3px solid var(--c-gold)" in _rule_for(css, ".bubble-admin")
     assert "var(--c-gold-text)" in _rule_for(css, ".bubble-out.bubble-admin .bubble-label")
     assert re.search(r"--c-gold-text:\s*#[0-9a-f]{6}", client.get("/admin/ui/tokens.css").text)
+
+
+def _token(client: TestClient, name: str) -> str:
+    m = re.search(rf"{re.escape(name)}:\s*(#[0-9a-fA-F]{{6}})", client.get("/admin/ui/tokens.css").text)
+    assert m, name
+    return m.group(1).lower()
+
+
+def _luminance(hex_colour: str) -> float:
+    channels = [int(hex_colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(a: str, b: str) -> float:
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("token", ["--c-focus", "--c-input-border"])
+def test_non_text_indicator_tokens_reach_3_to_1(client: TestClient, token: str) -> None:
+    colour = _token(client, token)
+    for surface in ("--c-bg", "--c-surface"):
+        assert _contrast(colour, _token(client, surface)) >= 3.0
+    assert _contrast(colour, "#ffffff") >= 3.0
+
+
+def test_focus_ring_is_not_decorative_gold(client: TestClient) -> None:
+    assert _token(client, "--c-focus") != _token(client, "--c-gold")
+
+
+def test_form_controls_use_input_border_token(client: TestClient) -> None:
+    base = client.get("/admin/ui/base.css").text
+    assert "var(--c-input-border)" in _rule_for(base, "input, select, textarea")
+    chats = client.get("/admin/ui/chats.css").text
+    for sel in ("#reply-input", ".template-order-select", ".template-field-row input"):
+        assert "var(--c-input-border)" in _rule_for(chats, sel)
+
+
+def test_thread_search_focus_underline_uses_focus_token(client: TestClient) -> None:
+    css = client.get("/admin/ui/chats.css").text
+    assert "var(--c-focus)" in _rule_for(css, "#thread-search:focus-visible")
+    assert "var(--c-gold)" not in _rule_for(css, "#thread-search:focus-visible")
+
+
+def test_narrow_viewport_media_query_shrinks_side_panes(client: TestClient) -> None:
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
+    m = re.search(r"@media \(max-width: 1100px\)\s*\{(.*)\}\s*$", css, flags=re.S)
+    assert m
+    body = m.group(1)
+    assert re.search(r"#thread-list-pane\s*\{\s*width:\s*280px", body)
+    assert re.search(r"#order-panel\s*\{\s*width:\s*300px", body)

@@ -17,9 +17,9 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; color: var(--c-
 .btn-sm { padding: 0.25rem 0.7rem; font-size: 0.78rem; }
 
 input, select, textarea { font: inherit; width: 100%; padding: 0.5rem 0.7rem;
-  border: 1px solid var(--c-line); border-radius: var(--r-sm); background: #fff;
+  border: 1px solid var(--c-input-border); border-radius: var(--r-sm); background: #fff;
   color: var(--c-text); }
-input:focus, select:focus, textarea:focus { border-color: var(--c-gold); outline: none;
+input:focus, select:focus, textarea:focus { border-color: var(--c-focus); outline: none;
   box-shadow: 0 0 0 3px var(--c-gold-tint); }
 label { display: block; font-size: 0.8rem; font-weight: 500; color: var(--c-muted);
   margin-bottom: 0.3rem; }

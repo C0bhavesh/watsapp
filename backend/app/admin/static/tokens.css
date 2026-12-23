@@ -27,7 +27,9 @@
   --c-ok: #2f6b3f;
   --c-warn: #7d5210;
   --c-danger: #a3261f;
-  --c-focus: #b08d57;
+  --c-focus: #8a6a35;
+  --c-focus-inverse: #f7f1ea;
+  --c-input-border: #877264;
 
   --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;

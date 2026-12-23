@@ -24,6 +24,21 @@
         <a href="/admin/ui/chats.html" aria-current="page">Chats</a>
         <a href="/admin/ui/">Settings</a>
       </nav>
+    </header>
+    <div id="thread-list-pane">
+      <div id="queue-toolbar">
+        <div id="thread-list-header">
+          <span class="brand"><span>Conversations</span></span>
+          <button id="refresh-btn" class="btn btn-sm">Refresh</button>
+        </div>
+        <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
+        <div id="thread-filters"></div>
+      </div>
+      <div id="thread-list"></div>
+      <button id="load-older-btn" style="display:none">Load older chats</button>
+      <div class="status" id="list-status" aria-live="polite"></div>
+    </div>
+    <div id="chat-pane">
       <div id="chat-header" role="region" aria-label="Customer and order">
         <div class="bar-who">
           <span id="chat-header-phone"></span>
@@ -40,34 +55,16 @@
         <span class="bar-grow"></span>
         <span id="chat-header-actions">
           <span id="no-ai-indicator" style="display:none">No AI</span>
-          <span class="bar-more">
-            <button id="bar-more" type="button" hidden aria-expanded="false" aria-controls="bar-more-menu">More</button>
-            <div id="bar-more-menu" hidden>
-              <button id="no-more-ai-btn" style="display:none">No more AI</button>
-              <button id="resume-ai-btn" style="display:none">Resume AI</button>
-            </div>
-          </span>
           <button id="bar-primary" type="button" hidden></button>
         </span>
       </div>
-    </header>
-    <div id="thread-list-pane">
-      <div id="queue-toolbar">
-        <div id="thread-list-header">
-          <span class="brand"><span>Conversations</span></span>
-          <button id="refresh-btn" class="btn btn-sm">Refresh</button>
-        </div>
-        <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
-        <div id="thread-filters"></div>
-      </div>
-      <div id="thread-list"></div>
-      <button id="load-older-btn" style="display:none">Load older chats</button>
-      <div class="status" id="list-status" aria-live="polite"></div>
-    </div>
-    <div id="chat-pane">
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>
       <div class="status" id="thread-status" aria-live="polite"></div>
       <div id="reply-bar">
+        <div id="ai-controls" aria-label="AI controls" role="group">
+          <button id="no-more-ai-btn" type="button" style="display:none">No more AI</button>
+          <button id="resume-ai-btn" type="button" style="display:none">Resume AI</button>
+        </div>
         <button id="emoji-btn" type="button" title="Emoji" aria-label="Insert emoji">😊</button>
         <button id="template-btn" type="button" title="Send a template" aria-label="Send a template">📋</button>
         <textarea id="reply-input" name="reply" aria-label="Message" placeholder="Type a message" rows="1"></textarea>

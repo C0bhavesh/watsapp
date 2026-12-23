@@ -16,7 +16,7 @@ CHATS_IDS = (
     "tabbtn-customer tabbtn-items tabbtn-fulfilment tabbtn-tags "
     "tab-customer tab-items tab-fulfilment tab-tags "
     "chat-header-number bar-order bar-order-name bar-pay bar-amount bar-dots bar-stage "
-    "bar-more bar-more-menu bar-primary"
+    "bar-primary ai-controls"
 ).split()
 
 INDEX_IDS = (

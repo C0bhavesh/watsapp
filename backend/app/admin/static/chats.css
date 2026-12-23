@@ -7,10 +7,12 @@
     #app { display: grid; height: 100vh;
       grid-template-columns: 336px minmax(0, 1fr) 372px;
       grid-template-rows: 64px minmax(0, 1fr); }
-    #app-bar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 28px;
-      padding: 0 20px; min-width: 0; border-bottom: 1px solid var(--c-line); background: var(--c-bg); }
+    /* logo + nav sit atop the left column only; chat and order panes run the full height */
+    #app-bar { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 20px;
+      padding: 0 16px 0 20px; min-width: 0; border-bottom: 1px solid var(--c-line);
+      border-right: 1px solid var(--c-line); background: var(--c-bg); }
     #app-bar img { display: block; height: 20px; width: auto; flex: none; }
-    #app-bar nav { display: flex; gap: 20px; height: 100%; flex: none; }
+    #app-bar nav { display: flex; gap: 16px; height: 100%; flex: none; }
     #app-bar nav a { display: flex; align-items: center; color: var(--c-muted); text-decoration: none;
       font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
     #app-bar nav a[aria-current="page"] { color: var(--c-primary); border-color: var(--c-primary); }
@@ -73,15 +75,15 @@
       text-align: center; border-radius: 999px; background: var(--c-primary); color: #fff;
       font-size: .68rem; font-weight: 600; margin-left: .4rem; padding: 0 .3rem; }
 
-    #chat-pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--c-bg); }
-    #chat-header { flex: 1 1 0; min-width: 0; container-type: inline-size;
-      display: flex; align-items: center; gap: 14px; padding-left: 16px;
-      height: 40px; }
+    #chat-pane { grid-column: 2; grid-row: 1 / -1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--c-bg); }
+    #chat-header { flex: none; height: 64px; min-width: 0; container-type: inline-size;
+      display: flex; align-items: center; gap: 14px; padding: 0 16px;
+      border-bottom: 1px solid var(--c-line); background: var(--c-bg); }
     #chat-header [hidden] { display: none !important; }
     .bar-who { display: flex; flex-direction: column; min-width: 0; flex: 0 1 auto; }
     #chat-header-phone { font-family: var(--font-display); font-size: 21px; font-weight: 600;
       color: var(--c-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      max-width: 300px; }
+      max-width: 240px; }
     #chat-header-number { font-size: 12.5px; font-weight: 400; color: var(--c-muted); }
     #chat-header-number:empty { display: none; }
     .bar-sep { width: 1px; align-self: stretch; background: var(--c-line); flex: none; }
@@ -99,22 +101,16 @@
     #bar-stage { font-size: 13px; font-weight: 600; white-space: nowrap; }
     .bar-grow { flex: 1 1 0; }
     #chat-header-actions { display: flex; align-items: center; gap: var(--s-2); flex: none; }
-    .bar-more { position: relative; }
-    #bar-more, #bar-primary { font: inherit; font-size: .85rem; cursor: pointer; padding: .4rem .9rem; }
-    #bar-more { background: transparent; border: 1px solid var(--c-input-border); color: var(--c-text);
-      border-radius: 9px; font-weight: 500; }
-    #bar-primary { background: var(--c-primary); color: #fff; border: 1px solid var(--c-primary);
-      border-radius: 9px; font-weight: 600; }
-    #bar-more-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 170px;
-      background: var(--chat-raised); border: 1px solid var(--c-line); border-radius: 10px;
-      padding: 4px; box-shadow: var(--shadow-1); z-index: 20; display: flex; flex-direction: column; }
-    #bar-more-menu button { width: 100%; text-align: left; border-radius: 7px; padding: .4rem .6rem; }
-    #bar-more:focus-visible, #bar-primary:focus-visible, #bar-more-menu button:focus-visible {
-      outline: 2px solid var(--c-focus); outline-offset: 2px; }
-    @container (max-width: 860px) { #bar-stage { display: none; } }
-    @container (max-width: 700px) { #bar-sep, #bar-dots { display: none; } }
-    @container (max-width: 560px) { #bar-pay { display: none; } }
-    #resume-ai-btn, #no-more-ai-btn { font: inherit; font-size: .78rem; font-weight: 500;
+    #bar-primary { font: inherit; font-size: .85rem; cursor: pointer; padding: .4rem .9rem;
+      background: var(--c-primary); color: #fff; border: 1px solid var(--c-primary);
+      border-radius: 9px; font-weight: 600; white-space: nowrap; }
+    #bar-primary:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+    @container (max-width: 700px) { #bar-stage { display: none; } }
+    @container (max-width: 580px) { #bar-sep, #bar-dots { display: none; } }
+    @container (max-width: 480px) { #bar-pay { display: none; } }
+    #ai-controls { flex: none; display: flex; flex-direction: column; gap: 4px; }
+    #ai-controls:not(:has(button[style*="inline-block"])) { display: none; }
+    #resume-ai-btn, #no-more-ai-btn { white-space: nowrap; font: inherit; font-size: .78rem; font-weight: 500;
       padding: .25rem .7rem; border-radius: var(--r-sm); background: transparent; cursor: pointer;
       border: 1px solid var(--c-primary); color: var(--c-primary); transition: background .12s; }
     #resume-ai-btn:hover { background: var(--c-primary-tint); }
@@ -218,7 +214,7 @@
       white-space: pre-wrap; }
     .template-field-row input:disabled { background: var(--c-primary-tint); color: var(--c-muted); }
 
-    #order-panel { grid-column: 3; grid-row: 2; min-height: 0; overflow-y: auto;
+    #order-panel { grid-column: 3; grid-row: 1 / -1; min-height: 0; overflow-y: auto;
       background: var(--c-surface); border-left: 1px solid var(--c-line); color: var(--c-text); }
     #order-next-step { margin: 16px 20px 0; padding-left: 12px; border-left: 3px solid var(--c-gold);
       color: var(--chat-ink-2); font-size: .85rem; }
@@ -359,4 +355,17 @@
     @media (max-width: 1100px) {
       #reply-bar { padding: var(--s-3); gap: var(--s-1); }
       #reply-input { min-width: 0; }
+    }
+
+    /* slim scrollbars: no arrow buttons, rounded thumb, transparent track. Chromium ignores
+       ::-webkit-scrollbar once scrollbar-width/-color is set, so the standard properties are
+       gated to Firefox only. */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--c-muted) 45%, transparent);
+      border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--c-secondary); }
+    @supports (-moz-appearance: none) {
+      * { scrollbar-width: thin; scrollbar-color: var(--c-input-border) transparent; }
     }

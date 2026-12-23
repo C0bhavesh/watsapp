@@ -748,7 +748,6 @@ async function loadThread(threadId, phone, silent = false) {
     resumeBtn.style.display = (isPaused || isMuted) ? "inline-block" : "none";
     noMoreAiBtn.style.display = isMuted ? "none" : "inline-block";
     noAiIndicator.style.display = isMuted ? "inline-block" : "none";
-    ChatBar.syncMore();
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
     // Remember the window state so the send handler's finally re-enables the button only when a

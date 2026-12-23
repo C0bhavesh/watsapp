@@ -74,7 +74,7 @@ def test_app_bar_links_and_no_inline_script_or_style_block(client: TestClient) -
 
 BAR_IDS = (
     "chat-header-phone chat-header-number bar-order bar-order-name bar-pay bar-amount "
-    "bar-dots bar-stage bar-more bar-more-menu bar-primary chat-header-actions "
+    "bar-dots bar-stage bar-primary ai-controls chat-header-actions "
     "no-ai-indicator no-more-ai-btn resume-ai-btn"
 ).split()
 
@@ -82,10 +82,10 @@ BAR_IDS = (
 def test_header_bar_markup(client: TestClient) -> None:
     html = _html(client)
     assert [i for i in BAR_IDS if f'id="{i}"' not in html] == []
-    start = html.index('id="bar-more-menu"')
-    end = html.index("</div>", start)
-    menu = html[start:end]
-    assert 'id="no-more-ai-btn"' in menu and 'id="resume-ai-btn"' in menu
+    pane = html[html.index('id="chat-pane"') : html.index('id="order-panel"')]
+    stack = pane[pane.index('id="ai-controls"') : pane.index('id="emoji-btn"')]
+    assert stack.index('id="no-more-ai-btn"') < stack.index('id="resume-ai-btn"')
+    assert "bar-more" not in html
 
 
 def test_header_bar_is_labelled_region_and_primary_is_hidden_by_default(
@@ -100,17 +100,24 @@ def test_order_body_starts_hidden(client: TestClient) -> None:
     assert re.search(r'id="order-body"[^>]*\bhidden\b', _html(client))
 
 
-def test_header_bar_lives_inside_app_bar_after_the_nav(client: TestClient) -> None:
+def test_logo_and_nav_sit_in_left_column_and_bar_tops_the_chat_pane(client: TestClient) -> None:
     html = _html(client)
-    bar_start = html.index('<header id="app-bar">')
-    bar_end = html.index("</header>", bar_start)
-    bar = html[bar_start:bar_end]
-    assert bar.index("<img") < bar.index("<nav") < bar.index('id="chat-header"')
-    assert 'aria-label="Customer and order"' in bar
-    assert "Settings" in bar and 'id="bar-primary"' in bar
+    bar = html[html.index('<header id="app-bar">') : html.index("</header>")]
+    assert bar.index("<img") < bar.index("<nav") and "Settings" in bar
+    assert 'id="chat-header"' not in bar
+    pane = html[html.index('id="chat-pane"') : html.index('id="order-panel"')]
+    assert pane.index('id="chat-header"') < pane.index('id="chat-messages"')
+    assert 'aria-label="Customer and order"' in pane and 'id="bar-primary"' in pane
+    order = [html.index(m) for m in ('id="app-bar"', 'id="queue-toolbar"', 'id="chat-header"',
+             'id="chat-messages"', 'id="no-more-ai-btn"', 'id="reply-input"', 'id="order-panel"')]
+    assert order == sorted(order)
 
 
-def test_chats_grid_has_no_separate_header_row(client: TestClient) -> None:
+def test_chats_columns_run_full_height_and_scrollbars_are_slim(client: TestClient) -> None:
     css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
-    assert re.search(r"grid-template-rows:\s*64px minmax\(0, 1fr\)", css)
-    assert "grid-row: 3" not in css and "span 2" not in css
+    assert re.search(r"#chat-pane \{[^}]*grid-row:\s*1 / -1", css)
+    assert re.search(r"#order-panel \{[^}]*grid-row:\s*1 / -1", css)
+    assert re.search(r"#app-bar \{[^}]*grid-column:\s*1;", css)
+    assert re.search(r"::-webkit-scrollbar-button \{[^}]*display:\s*none", css)
+    assert re.search(r"::-webkit-scrollbar \{[^}]*width:\s*6px", css)
+    assert not re.search(r"(?<!\{\s)scrollbar-width", css.split("@supports")[0])

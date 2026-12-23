@@ -435,8 +435,11 @@ class ReturnContext:
 class ReturnLineItemInput:
     """One line of a ``returnCreate`` request (admin-validated before it reaches the client).
 
-    ``reason`` is a Shopify ``ReturnReason`` enum value; ``note`` is the optional
-    ``returnReasonNote`` (required by the caller for an OTHER reason; already sanitized/capped).
+    ``reason`` is an admin ``ReturnReason`` enum value (e.g. ``DEFECTIVE``); the client maps it to a
+    Shopify ``ReturnReasonDefinition`` handle and resolves that handle to a live id at request time
+    (``returnReasonDefinitionId`` on the mutation input -- there is no ``returnReason`` enum field
+    on ``ReturnLineItemInput``). ``note`` is the optional ``returnReasonNote`` (required by the
+    caller for an OTHER reason; already sanitized/capped).
     """
 
     fulfillment_line_item_gid: str

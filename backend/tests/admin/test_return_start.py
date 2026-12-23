@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.deps import get_container
 from app.shopify.errors import (
+    ReturnReasonUnavailable,
     ShopifyGraphQLError,
     ShopifyThrottled,
     ShopifyUnavailable,
@@ -518,6 +519,25 @@ def test_throttle_is_503(client: TestClient) -> None:
     r = client.post(RETURN, json={"thread_id": tid, "items": [_item()]})
     assert r.status_code == 503, r.text
     assert r.json()["ok"] is False
+
+
+def test_reason_definition_unresolved_fails_closed(client: TestClient, caplog) -> None:
+    """If the return reason's ReturnReasonDefinition cannot be resolved to an id (missing/deleted
+    handle), create_return raises ReturnReasonUnavailable -- the router fails closed with a clean
+    502, never claims a return was created, and audits the override."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order(), create_error=ReturnReasonUnavailable(["too-small"]))
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(RETURN, json={"thread_id": tid, "items": [_item(reason="SIZE_TOO_SMALL")]})
+    assert r.status_code == 502, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert "return reason" in body["error"].lower()
+    assert "too-small" not in body["error"]  # internal handle never leaked
+    assert fake.create_call == []  # nothing recorded
+    audit = [rec.getMessage() for rec in caplog.records if "return_start" in rec.getMessage()]
+    assert any("outcome=reason_unresolved" in m and "override=policy" in m for m in audit), audit
 
 
 def test_context_read_failure_is_clean_error(client: TestClient) -> None:

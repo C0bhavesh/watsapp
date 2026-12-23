@@ -11,6 +11,7 @@ import httpx
 
 from app.config.settings import Settings
 from app.shopify.errors import (
+    ReturnReasonUnavailable,
     ShopifyAuthError,
     ShopifyError,
     ShopifyGraphQLError,
@@ -273,10 +274,37 @@ _RETURN_CONTEXT_QUERY = (
     "returnableFulfillmentLineItems(first: 20) { nodes { "
     "quantity fulfillmentLineItem { id lineItem { title variant { title } } } } } } } } }"
 )
-# returnCreate records a return against fulfillment line items. notifyCustomer is deliberately NOT
-# sent: ``returnCreate`` records the return without messaging the customer (owner decision: no
-# customer message anywhere in this flow), and adding an unverified ``notifyCustomer`` field would
-# risk breaking the whole mutation -- confirm on go-live that returnCreate sends no customer notice.
+# Admin ReturnReason enum value -> Shopify ReturnReasonDefinition HANDLE. The id is resolved from
+# the handle LIVE at request time (``_resolve_reason_definition_ids``), never hardcoded, because
+# definition ids are store-scoped records that can be edited/deleted. Keys MUST stay in sync with
+# ``app.admin.return_start.RETURN_REASONS`` (pinned by a test). Handles verified live 2026-12-23.
+REASON_HANDLES: dict[str, str] = {
+    "SIZE_TOO_SMALL": "too-small",
+    "SIZE_TOO_LARGE": "too-big",
+    "UNWANTED": "changed-my-mind",
+    "NOT_AS_DESCRIBED": "item-not-as-described",
+    "WRONG_ITEM": "received-the-wrong-item",
+    "DEFECTIVE": "damaged-or-defective",
+    "STYLE": "style",
+    "COLOR": "color",
+    "OTHER": "other-reason",
+    "UNKNOWN": "unknown",
+}
+
+# Resolve the DISTINCT handles used on a request to their live ReturnReasonDefinition ids. A deleted
+# (``deleted: true``) or missing definition is dropped, so a handle with no live id fails closed.
+_RETURN_REASON_DEFINITIONS = (
+    "query($handles: [String!]!, $first: Int!) { "
+    "returnReasonDefinitions(handles: $handles, first: $first) { "
+    "nodes { id handle deleted } } }"
+)
+# returnCreate records a return against fulfillment line items. Verified live 2026-12-23: the input
+# is ``ReturnInput { orderId, returnLineItems: [ReturnLineItemInput] }`` and ``ReturnLineItemInput``
+# carries ``returnReasonDefinitionId`` (an id, not an enum) + optional ``returnReasonNote`` -- there
+# is NO ``returnReason`` enum field on the input and NO ``notifyCustomer`` field on ReturnInput, so
+# neither is sent. No customer email is triggered by the mutation itself; whether Shopify emails the
+# customer on a return depends on the store's notification settings (watch for this on the go-live
+# test return). Records the return ONLY -- no refund, no restock.
 _RETURN_CREATE = (
     "mutation($returnInput: ReturnInput!) { returnCreate(returnInput: $returnInput) { "
     "return { id status } userErrors { field message } } }"
@@ -1176,24 +1204,64 @@ class ShopifyClient:
         )
         _raise_on_user_errors(data.get("orderUpdate") or {})
 
+    async def _resolve_reason_definition_ids(self, reasons: set[str]) -> dict[str, str]:
+        """Map each admin ``ReturnReason`` value to its live ``ReturnReasonDefinition`` id.
+
+        Queries ``returnReasonDefinitions`` ONCE for the distinct handles the reasons map to
+        (cost-minimal). A reason with no handle mapping, or a handle whose definition is missing or
+        ``deleted: true`` in the store, FAILS CLOSED with ``ReturnReasonUnavailable`` so the caller
+        never records a return against an unresolved reason. A transport/GraphQL failure of the
+        lookup propagates unchanged (``ShopifyError``) -- also before any ``returnCreate``."""
+        handle_by_reason: dict[str, str] = {}
+        unmapped: list[str] = []
+        for reason in reasons:
+            handle = REASON_HANDLES.get(reason)
+            if handle is None:
+                unmapped.append(reason)
+            else:
+                handle_by_reason[reason] = handle
+        if unmapped:
+            raise ReturnReasonUnavailable(sorted(unmapped))
+
+        distinct_handles = sorted(set(handle_by_reason.values()))
+        data = await self._graphql(
+            _RETURN_REASON_DEFINITIONS,
+            {"handles": distinct_handles, "first": len(distinct_handles)},
+        )
+        conn = data.get("returnReasonDefinitions")
+        nodes = conn.get("nodes") if isinstance(conn, dict) else None
+        id_by_handle: dict[str, str] = {}
+        for node in nodes or []:
+            if not isinstance(node, dict) or node.get("deleted"):
+                continue
+            handle, node_id = node.get("handle"), node.get("id")
+            if handle and node_id:
+                id_by_handle[str(handle)] = str(node_id)
+        missing = [h for h in distinct_handles if h not in id_by_handle]
+        if missing:
+            raise ReturnReasonUnavailable(sorted(missing))
+        return {reason: id_by_handle[handle] for reason, handle in handle_by_reason.items()}
+
     async def create_return(
         self, auth: AuthorizedOrder, items: Sequence[ReturnLineItemInput]
     ) -> ReturnInfo:
         """Record a Shopify return for ``auth.order`` against the given fulfillment line items.
 
-        Records the return ONLY -- no refund, no restock, no customer message (owner decision).
-        Takes an ``AuthorizedOrder`` (ADR-004 mutation gate). ``userErrors`` surface as
-        ``ShopifyUserError`` (safe to show); a top-level GraphQL error stays a
-        ``ShopifyGraphQLError`` (never leaked). See ``_RETURN_CREATE`` for the caveat: the
-        ``returnInput`` arg, ``ReturnLineItemInput`` keys and ``ReturnReason`` values are confirmed
-        on go-live.
-        The returned ``ReturnInfo`` is Shopify's committed return id + status."""
+        Records the return ONLY -- no refund, no restock, no customer message (owner decision; the
+        mutation sends no notifyCustomer -- there is no such field on ReturnInput). Takes an
+        ``AuthorizedOrder`` (ADR-004 mutation gate). Each line's admin ``reason`` is resolved LIVE
+        to a ``ReturnReasonDefinition`` id (``_resolve_reason_definition_ids``) BEFORE the mutation;
+        an unresolvable reason raises ``ReturnReasonUnavailable`` and NO ``returnCreate`` is sent.
+        ``userErrors`` surface as ``ShopifyUserError`` (safe to show); a top-level GraphQL error
+        stays a ``ShopifyGraphQLError`` (never leaked). The returned ``ReturnInfo`` is Shopify's
+        committed return id + status."""
+        reason_ids = await self._resolve_reason_definition_ids({item.reason for item in items})
         return_line_items: list[dict[str, Any]] = []
         for item in items:
             line: dict[str, Any] = {
                 "fulfillmentLineItemId": item.fulfillment_line_item_gid,
                 "quantity": item.quantity,
-                "returnReason": item.reason,
+                "returnReasonDefinitionId": reason_ids[item.reason],
             }
             if item.note:
                 line["returnReasonNote"] = item.note

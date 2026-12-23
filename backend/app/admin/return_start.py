@@ -27,9 +27,13 @@ Design notes:
   (``refresh_order_mirror``), degrading to ``confirmed=False`` (saved_unconfirmed) if the read-back
   fails -- the return still stands.
 
-Schema caveat: the Shopify return field/arg/enum names are UNVERIFIED against the live store (no
-schema tool). They are isolated in ``app/shopify/client.py`` (``_RETURN_CONTEXT_QUERY`` /
-``_RETURN_CREATE``) and the ``ReturnReason`` values below; see the GO-LIVE checklist.
+Schema note: the Shopify return field/arg names were VERIFIED live (Admin API 2026-07, 2026-12-23).
+``returnCreate(returnInput: ReturnInput!)`` takes ``ReturnLineItemInput`` with a
+``returnReasonDefinitionId`` (a live ``ReturnReasonDefinition`` id, NOT a ``returnReason`` enum) and
+an optional ``returnReasonNote``; there is NO ``notifyCustomer`` field. The admin ``ReturnReason``
+values below are mapped to definition HANDLES and resolved to ids at request time in
+``app/shopify/client.py`` (``REASON_HANDLES`` + ``_resolve_reason_definition_ids``); an unresolvable
+reason fails closed. See the GO-LIVE checklist for the remaining live-smoke items.
 """
 
 import logging
@@ -52,9 +56,11 @@ logger = logging.getLogger("app.admin.return_start")
 # junk/overflowing id is a clean 422 at the edge, never a downstream 500 on the lookup.
 _MAX_THREAD_ID = 2**63 - 1
 
-# Shopify ``ReturnReason`` enum values (UNVERIFIED against the live schema -- confirm on go-live).
-# An invalid reason is a clean 422 at the edge because the request model types ``reason`` as this
-# Literal; ``RETURN_REASONS`` (the dialog's option list) is derived from it so the two never drift.
+# Admin return-reason vocabulary. Each value maps to a Shopify ``ReturnReasonDefinition`` handle
+# (``app.shopify.client.REASON_HANDLES``), resolved to a live id at request time -- the input is a
+# definition id, not a ``returnReason`` enum. An invalid reason is a clean 422 at the edge because
+# the request model types ``reason`` as this Literal; ``RETURN_REASONS`` (the dialog's option list)
+# is derived from it so the two never drift.
 ReturnReason = Literal[
     "COLOR",
     "DEFECTIVE",

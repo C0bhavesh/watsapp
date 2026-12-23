@@ -9,12 +9,13 @@ tests/test_client_order_actions.py.
 """
 
 import json
+from typing import Any
 
 import httpx
 import pytest
 
 from app.shopify import client as client_mod
-from app.shopify.errors import ShopifyGraphQLError, ShopifyUserError
+from app.shopify.errors import ReturnReasonUnavailable, ShopifyGraphQLError, ShopifyUserError
 from app.shopify.models import AuthorizedOrder, ReturnLineItemInput
 from tests.test_client_graphql import grant_or, make_client, seed
 from tests.test_client_order_actions import _field_arg_names
@@ -24,6 +25,35 @@ AUTH = AuthorizedOrder(order=make_order(phone="+919999999999"), verified_phone="
 FLI_1 = "gid://shopify/FulfillmentLineItem/1"
 FLI_2 = "gid://shopify/FulfillmentLineItem/2"
 
+# Verified-live standard ReturnReasonDefinition ids per handle (Admin API 2026-07, 2026-12-23).
+_HANDLE_TO_ID = {
+    "unknown": "gid://shopify/ReturnReasonDefinition/1",
+    "changed-my-mind": "gid://shopify/ReturnReasonDefinition/2",
+    "item-not-as-described": "gid://shopify/ReturnReasonDefinition/3",
+    "received-the-wrong-item": "gid://shopify/ReturnReasonDefinition/4",
+    "other-reason": "gid://shopify/ReturnReasonDefinition/5",
+    "damaged-or-defective": "gid://shopify/ReturnReasonDefinition/6",
+    "too-small": "gid://shopify/ReturnReasonDefinition/7",
+    "too-big": "gid://shopify/ReturnReasonDefinition/8",
+    "style": "gid://shopify/ReturnReasonDefinition/9",
+    "color": "gid://shopify/ReturnReasonDefinition/10",
+}
+
+
+def _definitions_nodes(
+    handles: list[str], *, deleted: tuple[str, ...] = (), omit: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
+    """The ``returnReasonDefinitions.nodes`` a fake store returns for the requested handles.
+
+    ``omit`` drops a handle entirely (missing definition); ``deleted`` marks one ``deleted: true``.
+    """
+    nodes: list[dict[str, Any]] = []
+    for h in handles:
+        if h in omit:
+            continue
+        nodes.append({"id": _HANDLE_TO_ID[h], "handle": h, "deleted": h in deleted})
+    return nodes
+
 
 # --------------------------------------------------------------------------- schema-arg drift guard
 
@@ -31,6 +61,16 @@ FLI_2 = "gid://shopify/FulfillmentLineItem/2"
 def test_return_create_only_uses_the_return_input_arg() -> None:
     args = _field_arg_names(client_mod._RETURN_CREATE, "returnCreate")
     assert args == {"returnInput"}, args
+
+
+def test_reason_handles_cover_every_admin_reason_exactly() -> None:
+    """The enum->handle map must cover every admin ``ReturnReason`` and nothing extra, so no admin
+    reason can ever reach ``create_return`` without a Shopify handle to resolve."""
+    from app.admin.return_start import RETURN_REASONS
+
+    assert set(client_mod.REASON_HANDLES) == set(RETURN_REASONS)
+    # Every mapped handle is a known standard definition handle.
+    assert set(client_mod.REASON_HANDLES.values()) <= set(_HANDLE_TO_ID)
 
 
 # --------------------------------------------------------------------------- read: return context
@@ -217,24 +257,50 @@ async def test_get_return_context_propagates_shopify_error(settings, master_key)
 # --------------------------------------------------------------------------- mutation: create
 
 
-async def test_create_return_sends_line_items_and_returns_info(settings, master_key) -> None:
-    captured: dict = {}
+def _create_handler(
+    captured: dict,
+    *,
+    create_response: dict | None = None,
+    deleted: tuple[str, ...] = (),
+    omit: tuple[str, ...] = (),
+):
+    """A fake transport that serves BOTH GraphQL calls create_return makes: first the
+    ``returnReasonDefinitions`` handle->id lookup, then ``returnCreate``. ``deleted``/``omit`` let a
+    test simulate a definition that is deleted or missing for a requested handle."""
+    default_create = {
+        "data": {
+            "returnCreate": {
+                "return": {"id": "gid://shopify/Return/100", "status": "OPEN"},
+                "userErrors": [],
+            }
+        }
+    }
 
     def gql(request: httpx.Request) -> httpx.Response:
-        captured.update(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "data": {
-                    "returnCreate": {
-                        "return": {"id": "gid://shopify/Return/100", "status": "OPEN"},
-                        "userErrors": [],
+        body = json.loads(request.content)
+        query = body["query"]
+        if "returnReasonDefinitions" in query:
+            captured["definitions_vars"] = body["variables"]
+            handles = body["variables"]["handles"]
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "returnReasonDefinitions": {
+                            "nodes": _definitions_nodes(handles, deleted=deleted, omit=omit)
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        captured["create_body"] = body
+        return httpx.Response(200, json=create_response or default_create)
 
-    client, config = make_client(settings, master_key, grant_or(gql))
+    return gql
+
+
+async def test_create_return_resolves_definition_ids_and_sends_them(settings, master_key) -> None:
+    captured: dict = {}
+    client, config = make_client(settings, master_key, grant_or(_create_handler(captured)))
     await seed(config)
     result = await client.create_return(
         AUTH,
@@ -245,37 +311,107 @@ async def test_create_return_sends_line_items_and_returns_info(settings, master_
     )
     assert result.gid == "gid://shopify/Return/100"
     assert result.status == "OPEN"
-    ri = captured["variables"]["returnInput"]
+
+    # The lookup asked only for the DISTINCT handles the reasons map to (cost-minimal).
+    assert sorted(captured["definitions_vars"]["handles"]) == [
+        "damaged-or-defective",
+        "other-reason",
+    ]
+
+    ri = captured["create_body"]["variables"]["returnInput"]
     assert ri["orderId"] == AUTH.order.gid
     assert ri["returnLineItems"] == [
-        {"fulfillmentLineItemId": FLI_1, "quantity": 2, "returnReason": "DEFECTIVE"},
+        {
+            "fulfillmentLineItemId": FLI_1,
+            "quantity": 2,
+            "returnReasonDefinitionId": _HANDLE_TO_ID["damaged-or-defective"],
+        },
         {
             "fulfillmentLineItemId": FLI_2,
             "quantity": 1,
-            "returnReason": "OTHER",
+            "returnReasonDefinitionId": _HANDLE_TO_ID["other-reason"],
             "returnReasonNote": "zipper broke",
         },
     ]
-    # No refund / restock / notify fields anywhere -- record-only.
-    assert "notifyCustomer" not in ri
-    assert "refund" not in json.dumps(ri).lower()
+    # Verified-live schema: each line carries the returnReasonDefinitionId KEY, NOT the old
+    # returnReason enum key, and there is NO notifyCustomer / refund field anywhere (record-only;
+    # no customer email). ("returnReason" as a KEY is absent even though returnReasonDefinitionId
+    # shares the prefix, so assert on the keys, not a substring of the JSON text.)
+    for li in ri["returnLineItems"]:
+        assert "returnReason" not in li
+        assert "returnReasonDefinitionId" in li
+    body_text = json.dumps(ri)
+    assert "notifyCustomer" not in body_text
+    assert "refund" not in body_text.lower()
+
+
+async def test_create_return_fails_closed_on_missing_definition(settings, master_key) -> None:
+    """A handle with no ReturnReasonDefinition node (deleted/absent in the store) must fail closed
+    with a typed error and NEVER send returnCreate."""
+    captured: dict = {}
+    client, config = make_client(
+        settings, master_key, grant_or(_create_handler(captured, omit=("damaged-or-defective",)))
+    )
+    await seed(config)
+    with pytest.raises(ReturnReasonUnavailable):
+        await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "DEFECTIVE", None)])
+    assert "create_body" not in captured  # returnCreate was NEVER called
+
+
+async def test_create_return_fails_closed_on_deleted_definition(settings, master_key) -> None:
+    """A definition marked ``deleted: true`` is treated as unavailable -- fail closed, no create."""
+    captured: dict = {}
+    client, config = make_client(
+        settings,
+        master_key,
+        grant_or(_create_handler(captured, deleted=("changed-my-mind",))),
+    )
+    await seed(config)
+    with pytest.raises(ReturnReasonUnavailable):
+        await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
+    assert "create_body" not in captured
+
+
+async def test_create_return_definition_lookup_failure_propagates_and_sends_no_create(
+    settings, master_key
+) -> None:
+    """If the definitions lookup itself fails (top-level GraphQL error), it propagates and
+    returnCreate is never sent -- nothing is created."""
+    captured: dict = {}
+
+    def gql(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "returnReasonDefinitions" in body["query"]:
+            return httpx.Response(
+                200,
+                json={
+                    "errors": [{"message": "x", "extensions": {"code": "INTERNAL"}}],
+                    "data": None,
+                },
+            )
+        captured["create_body"] = body  # pragma: no cover - must not happen
+        return httpx.Response(200, json={"data": {}})
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError):
+        await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
+    assert "create_body" not in captured
 
 
 async def test_create_return_user_errors_raise(settings, master_key) -> None:
-    def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "data": {
-                    "returnCreate": {
-                        "return": None,
-                        "userErrors": [{"field": ["returnLineItems"], "message": "not returnable"}],
-                    }
-                }
-            },
-        )
-
-    client, config = make_client(settings, master_key, grant_or(gql))
+    captured: dict = {}
+    create_response = {
+        "data": {
+            "returnCreate": {
+                "return": None,
+                "userErrors": [{"field": ["returnLineItems"], "message": "not returnable"}],
+            }
+        }
+    }
+    client, config = make_client(
+        settings, master_key, grant_or(_create_handler(captured, create_response=create_response))
+    )
     await seed(config)
     with pytest.raises(ShopifyUserError):
         await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
@@ -284,20 +420,27 @@ async def test_create_return_user_errors_raise(settings, master_key) -> None:
 async def test_create_return_empty_result_raises_not_silent_success(settings, master_key) -> None:
     """No userErrors AND no return id: Shopify neither rejected nor created the return. We must NOT
     report success with an empty id -- a top-level error is raised (generic 502 upstream)."""
-
-    def gql(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, json={"data": {"returnCreate": {"return": None, "userErrors": []}}}
-        )
-
-    client, config = make_client(settings, master_key, grant_or(gql))
+    captured: dict = {}
+    create_response = {"data": {"returnCreate": {"return": None, "userErrors": []}}}
+    client, config = make_client(
+        settings, master_key, grant_or(_create_handler(captured, create_response=create_response))
+    )
     await seed(config)
     with pytest.raises(ShopifyGraphQLError):
         await client.create_return(AUTH, [ReturnLineItemInput(FLI_1, 1, "UNWANTED", None)])
 
 
 async def test_create_return_top_level_error_raises(settings, master_key) -> None:
+    """A top-level error on the returnCreate step (after a successful definitions lookup)."""
+
     def gql(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "returnReasonDefinitions" in body["query"]:
+            handles = body["variables"]["handles"]
+            return httpx.Response(
+                200,
+                json={"data": {"returnReasonDefinitions": {"nodes": _definitions_nodes(handles)}}},
+            )
         return httpx.Response(
             200,
             json={

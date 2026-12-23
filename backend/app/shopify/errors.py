@@ -36,6 +36,20 @@ class ShopifyUserError(ShopifyGraphQLError):
     ``ShopifyGraphQLError``."""
 
 
+class ReturnReasonUnavailable(ShopifyError):
+    """A return reason could not be resolved to a live ``ReturnReasonDefinition`` id -- the handle
+    is missing or ``deleted: true`` in the store (or has no enum->handle mapping at all).
+
+    Fail-closed: ``create_return`` raises this BEFORE sending ``returnCreate``, so nothing is ever
+    recorded against an unresolved reason. ``handles`` are the unresolved handles (internal -- never
+    shown to a UI). A distinct type so the router maps it to a clear "reason unavailable" message,
+    not the ambiguous "may already have reached Shopify" of a transport error."""
+
+    def __init__(self, handles: list[str]) -> None:
+        super().__init__(f"unresolved return reason handles: {', '.join(handles)}")
+        self.handles = tuple(handles)
+
+
 class SizeEditError(ShopifyError):
     """An order edit was refused by our own pre-commit checks; nothing was committed.
 

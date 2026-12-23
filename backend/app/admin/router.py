@@ -136,6 +136,7 @@ from app.providers.registry import get_provider, list_providers
 from app.providers.verify import verify_key
 from app.ratelimit import limiter
 from app.shopify.errors import (
+    ReturnReasonUnavailable,
     ShopifyError,
     ShopifyGraphQLError,
     ShopifyThrottled,
@@ -1975,6 +1976,19 @@ async def create_return_start(
         return {
             "ok": False,
             "error": "Could not read the order's exchange state. Nothing was created.",
+        }
+    except ReturnReasonUnavailable:
+        # A return reason could not be resolved to a live ReturnReasonDefinition id (missing/deleted
+        # handle). Fail closed: returnCreate was NEVER sent, so nothing was created. The handles are
+        # internal -- never leaked; show a generic, actionable message and audit the override.
+        _audit("return_start", "reason_unresolved", resource=res, detail=ov)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": (
+                "Could not determine the return reason in Shopify. Nothing was created. "
+                "Please try again, or check the store's return reasons."
+            ),
         }
     except ShopifyThrottled:
         _audit("return_start", "throttled", resource=res, detail=ov)

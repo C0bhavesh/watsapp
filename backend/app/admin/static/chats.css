@@ -31,6 +31,7 @@
     .thread-row { padding: .75rem 1rem; border-bottom: 1px solid var(--c-line); cursor: pointer; }
     .thread-row:hover { background: var(--c-primary-tint); }
     .thread-row.active { background: var(--c-primary-tint); box-shadow: inset 3px 0 0 var(--c-primary); }
+    .thread-row:focus-visible { outline-offset: -2px; }
     .thread-row .phone { font-weight: 600; font-size: .88rem; color: var(--c-text); }
     .thread-row .preview { font-size: .78rem; color: var(--c-muted); margin-top: .15rem;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

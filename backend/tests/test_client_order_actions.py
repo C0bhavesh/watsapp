@@ -82,6 +82,9 @@ _ALLOWED_ARGS: dict[str, set[str]] = {
         "id", "title", "quantity", "price", "taxable", "requiresShipping"
     },
     "orderEditCommit": {"id", "notifyCustomer", "staffNote"},
+    # returns (sub-project C) -- UNVERIFIED against the live schema (no schema tool); this pins the
+    # top-level arg name we send so drift fails the build. Confirm the real name on go-live.
+    "returnCreate": {"returnInput"},
 }
 
 
@@ -104,6 +107,8 @@ def test_mutation_arguments_match_the_real_schema() -> None:
         (client_mod._ITEMS_EDIT_SET_QTY, "orderEditSetQuantity"),
         (client_mod._ITEMS_EDIT_ADD_DISCOUNT, "orderEditAddLineItemDiscount"),
         (client_mod._ITEMS_EDIT_ADD_CUSTOM, "orderEditAddCustomItem"),
+        # returns (sub-project C)
+        (client_mod._RETURN_CREATE, "returnCreate"),
     ]
     for mutation, field in cases:
         used = _field_arg_names(mutation, field)

@@ -585,6 +585,93 @@ _COPY: Final[dict[str, dict[str, str]]] = {
         ),
         "gu": "તમારા ઓર્ડરમાં એક કરતાં વધુ આઇટમ છે:\n{items}\nતમે કયા નંબરની આઇટમ બદલવા માંગો છો?",
     },
+    # Customer exchange declined because the order already has an OPEN Shopify return (gap M1,
+    # owner decision 2026-12-23): fixed copy, never LLM-written. Sent as a FIRST message, then the
+    # standard case_opened 48-hour ack follows (handoff). Discloses only that a return is open.
+    "exchange_blocked_open_return": {
+        "en": (
+            "It looks like a return is already open on this order, so we are not able to start an "
+            "exchange on it here. Our team will look into it and help you shortly."
+        ),
+        "hi": (
+            "ऐसा लगता है कि इस ऑर्डर पर पहले से एक रिटर्न चालू है, इसलिए हम यहाँ इस पर "
+            "एक्सचेंज शुरू नहीं कर सकते। हमारी टीम इसे देखकर जल्द ही आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Lagta hai is order par pehle se ek return chalu hai, isliye hum yahan iska exchange "
+            "shuru nahi kar sakte. Hamari team ise dekhkar jaldi aapki madad karegi."
+        ),
+        "gu": (
+            "એવું લાગે છે કે આ ઓર્ડર પર પહેલેથી એક રિટર્ન ચાલુ છે, તેથી અમે અહીં તેના પર એક્સચેન્જ શરૂ કરી શકતા નથી. "
+            "અમારી ટીમ તેને જોઈને જલ્દી તમારી મદદ કરશે."
+        ),
+    },
+    # Customer exchange declined because the open-return reverse-rule read was UNAVAILABLE
+    # (throttle / transport / unreadable order) or SCOPE-DENIED (missing read_returns) -- the state
+    # is UNKNOWN, so we fail closed. NEUTRAL copy: it must NOT claim a return is open (we could not
+    # read one), only that the exchange cannot be processed right now and the team will help. Fixed
+    # copy, no emoji. Sent as a FIRST message, then the standard case_opened 48-hour ack (handoff).
+    "exchange_blocked_unavailable": {
+        "en": (
+            "We are not able to process an exchange on this order right now. "
+            "Our team will look into it and help you shortly."
+        ),
+        "hi": (
+            "हम अभी इस ऑर्डर पर एक्सचेंज प्रोसेस नहीं कर सकते। "
+            "हमारी टीम इसे देखकर जल्द ही आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Hum abhi is order par exchange process nahi kar sakte. "
+            "Hamari team ise dekhkar jaldi aapki madad karegi."
+        ),
+        "gu": (
+            "અમે અત્યારે આ ઓર્ડર પર એક્સચેન્જ પ્રોસેસ કરી શકતા નથી. "
+            "અમારી ટીમ તેને જોઈને જલ્દી તમારી મદદ કરશે."
+        ),
+    },
+    # Size-change confirm tap refused because the order now has an OPEN Shopify return (a return
+    # opened between the offer and the tap). Fixed copy, no emoji; reveals only that a return is
+    # already open. No mutation happens.
+    "size_change_blocked_open_return": {
+        "en": (
+            "A return is already open on this order, so we cannot change the size here. "
+            "Our team will help you with this."
+        ),
+        "hi": (
+            "इस ऑर्डर पर पहले से एक रिटर्न चालू है, इसलिए हम यहाँ साइज़ नहीं बदल सकते। "
+            "हमारी टीम इसमें आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Is order par pehle se ek return chalu hai, isliye hum yahan size nahi badal sakte. "
+            "Hamari team isme aapki madad karegi."
+        ),
+        "gu": (
+            "આ ઓર્ડર પર પહેલેથી એક રિટર્ન ચાલુ છે, તેથી અમે અહીં સાઇઝ બદલી શકતા નથી. "
+            "અમારી ટીમ આમાં તમારી મદદ કરશે."
+        ),
+    },
+    # Size-change confirm tap refused because the open-return reverse-rule read was UNAVAILABLE
+    # (throttle / transport / unreadable order) -- the state is UNKNOWN, so we fail closed. NEUTRAL
+    # copy: it must NOT claim a return is open (we could not read it), only that the size cannot be
+    # changed right now and the team will help. Fixed copy, no emoji. No mutation happens.
+    "size_change_blocked_unavailable": {
+        "en": (
+            "We cannot change the size on this order right now. "
+            "Our team will help you with this."
+        ),
+        "hi": (
+            "हम अभी इस ऑर्डर पर साइज़ नहीं बदल सकते। "
+            "हमारी टीम इसमें आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Hum abhi is order par size nahi badal sakte. "
+            "Hamari team isme aapki madad karegi."
+        ),
+        "gu": (
+            "અમે અત્યારે આ ઓર્ડર પર સાઇઝ બદલી શકતા નથી. "
+            "અમારી ટીમ આમાં તમારી મદદ કરશે."
+        ),
+    },
     # --- Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
     "address_confirmed": {
         "en": "Thank you! Your delivery address for order {order_name} is confirmed.",

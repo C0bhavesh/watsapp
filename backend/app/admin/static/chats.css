@@ -177,11 +177,12 @@
 
     /* Every section: hairline rule above, 1.25rem rhythm, serif subheading. */
     #order-customer, #order-products, #order-detail, #order-tags, #order-exchange,
-    #order-exchange-start, #order-items-edit, #order-fulfil, #order-paid, #order-cancel {
+    #order-exchange-start, #order-return, #order-items-edit, #order-fulfil, #order-paid,
+    #order-cancel {
       margin-top: 1.25rem; border-top: 1px solid var(--c-line); padding-top: 1.25rem; }
     #order-customer h4, #order-products h4, #order-detail h4, #order-tags h4, #order-exchange h4,
-    #order-exchange-start h4, #order-items-edit h4, #order-fulfil h4, #order-paid h4,
-    #order-cancel h4 {
+    #order-exchange-start h4, #order-return h4, #order-items-edit h4, #order-fulfil h4,
+    #order-paid h4, #order-cancel h4 {
       font-family: var(--font-display); font-size: 1rem; font-weight: 600;
       color: var(--c-primary); line-height: 1.3; margin-bottom: var(--s-3); }
     /* Heading with its action button: shared baseline, button pinned right. */
@@ -190,8 +191,8 @@
     #order-panel .oe-section-head h4 { margin-bottom: 0; }
     #order-customer .oe-section-head, #order-tags .oe-section-head,
     #order-items-edit .oe-section-head, #order-exchange-start .oe-section-head,
-    #order-fulfil .oe-section-head, #order-paid .oe-section-head,
-    #order-cancel .oe-section-head {
+    #order-return .oe-section-head, #order-fulfil .oe-section-head,
+    #order-paid .oe-section-head, #order-cancel .oe-section-head {
       margin-bottom: var(--s-3); }
 
     .ex-eligibility { font-size: .78rem; font-weight: 600; padding: .3rem .6rem;
@@ -213,6 +214,15 @@
     .exchange-save-btn:disabled { opacity: .45; cursor: not-allowed; }
     .exchange-status-msg { margin-top: .5rem; font-size: .78rem; color: var(--c-danger);
       white-space: pre-wrap; }
+
+    /* return_start.js (manual "Start return" dialog): per-line pickers under the shared
+       .oe-*/.ex-* order-action styles above; inputs inherit the base.css field styling. */
+    .rs-note { font-size: .74rem; color: var(--c-muted); margin-bottom: .5rem; }
+    .rs-item { font-size: .78rem; margin-bottom: .5rem; }
+    .rs-item-label { display: block; margin-bottom: .25rem; }
+    .rs-qty { width: 4rem; font-size: .8rem; margin-bottom: .35rem; }
+    .rs-reason { font-size: .8rem; margin-bottom: .35rem; }
+    .rs-note-input { font-size: .8rem; }
 
     /* order_edit.js (editable Customer Details + Tags) and the other order action scripts */
     .oe-edit-btn, .oe-add-btn, .oe-cancel-btn { font: inherit; font-size: .78rem;

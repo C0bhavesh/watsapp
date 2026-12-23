@@ -53,6 +53,18 @@ def test_size_change_defaults_off_and_validates(client: TestClient) -> None:
     assert client.put("/admin/controls", json={**base, "size_change": "yes"}).status_code == 422
 
 
+def test_return_button_defaults_off_and_validates(client: TestClient) -> None:
+    login(client)
+    base = client.get("/admin/controls").json()
+    # The manual "Start return" feature switch (security M2) is OFF until the owner enables it after
+    # the live Shopify return-schema check.
+    assert base["return_button"] == "off"
+    body = {**base, "return_button": "on"}
+    assert client.put("/admin/controls", json=body).status_code == 200
+    assert client.get("/admin/controls").json()["return_button"] == "on"
+    assert client.put("/admin/controls", json={**base, "return_button": "yes"}).status_code == 422
+
+
 def test_template_fallback_image_validates(client: TestClient) -> None:
     login(client)
     base = client.get("/admin/controls").json()
@@ -101,6 +113,7 @@ def test_put_roundtrip(client: TestClient) -> None:
         "llm_backup_model": "",
         "delayed_transit_days": 5,
         "size_change": "on",
+        "return_button": "on",
         "template_fallback_image_url": "https://cdn.example.com/fallback.jpg",
     }
     assert client.put("/admin/controls", json=doc).status_code == 200

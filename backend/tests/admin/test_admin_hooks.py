@@ -8,16 +8,17 @@ CHATS_IDS = (
     "emoji-btn emoji-popup list-status load-older-btn no-ai-indicator no-more-ai-btn "
     "order-cancel order-customer order-detail order-empty order-exchange order-exchange-start "
     "order-fulfil order-items-edit order-number order-paid order-panel order-products "
-    "order-select order-tags refresh-btn reply-bar reply-input reply-send-btn reply-status "
-    "resume-ai-btn template-btn template-dialog template-dialog-body template-dialog-close "
-    "template-dialog-header template-dialog-inner thread-filters thread-list thread-list-header "
-    "thread-list-pane thread-search thread-status"
+    "order-return order-select order-tags refresh-btn reply-bar reply-input reply-send-btn "
+    "reply-status resume-ai-btn template-btn template-dialog template-dialog-body "
+    "template-dialog-close template-dialog-header template-dialog-inner thread-filters thread-list "
+    "thread-list-header thread-list-pane thread-search thread-status"
 ).split()
 
 INDEX_IDS = (
     "alias-add alias-card alias-key alias-name alias-scope alias-status alias-table biz-fields "
     "biz-note biz-save biz-status bv-content bv-save bv-status c-allowlist c-backup-model "
-    "c-base-url c-delayed-days c-language c-owner-alert c-push-policy c-retention c-rv-amount "
+    "c-base-url c-delayed-days c-language c-owner-alert c-push-policy c-retention "
+    "c-return-button c-rv-amount "
     "c-rv-email c-rv-items c-rv-order c-rv-status c-rv-tracking c-save c-send-mode "
     "c-size-change c-staleness c-status c-tags-cancelled c-tags-confirmed c-tags-pending "
     "c-template-fallback-image c-vip-threshold controls-card faq-add faq-rows faq-save "

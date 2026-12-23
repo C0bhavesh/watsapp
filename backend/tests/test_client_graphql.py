@@ -118,6 +118,54 @@ async def test_partial_data_with_errors_returns_data(settings, master_key) -> No
     assert await client._graphql("{ orders { edges } }") == {"orders": {"edges": []}}
 
 
+async def test_malformed_extensions_do_not_raise_attribute_error(settings, master_key) -> None:
+    # L6 hardening: an error entry whose `extensions` is null (or any non-dict) must NOT raise
+    # AttributeError while collecting codes. The isinstance(dict) guard skips it; partial data is
+    # still returned unchanged. Other _graphql callers are unaffected (same code path).
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "errors": [
+                    {"message": "null ext", "extensions": None},
+                    {"message": "list ext", "extensions": ["not", "a", "dict"]},
+                    {"message": "string ext", "extensions": "nope"},
+                    {"message": "ok ext", "extensions": {"code": "SOMETHING"}},
+                ],
+                "data": {"orders": {"edges": []}},
+            },
+        )
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    # Partial data present -> returns data; the malformed entries are tolerated, not fatal.
+    assert await client._graphql("{ orders { edges } }") == {"orders": {"edges": []}}
+
+
+async def test_malformed_extensions_with_null_data_still_raises_graphql_error(
+    settings, master_key
+) -> None:
+    # Same malformed shape but with data=None: it must still raise a clean ShopifyGraphQLError
+    # (never AttributeError), carrying the one readable code.
+    def gql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "errors": [
+                    {"message": "null ext", "extensions": None},
+                    {"message": "denied", "extensions": {"code": "ACCESS_DENIED"}},
+                ],
+                "data": None,
+            },
+        )
+
+    client, config = make_client(settings, master_key, grant_or(gql))
+    await seed(config)
+    with pytest.raises(ShopifyGraphQLError) as e:
+        await client._graphql("{ customers { id } }")
+    assert "ACCESS_DENIED" in e.value.codes
+
+
 async def test_network_error_maps_to_unavailable(settings, master_key) -> None:
     def gql(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("boom", request=request)

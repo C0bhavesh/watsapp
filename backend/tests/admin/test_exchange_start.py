@@ -17,13 +17,15 @@ from fastapi.testclient import TestClient
 
 from app.core.exchange_models import ExchangeRequest
 from app.deps import get_container
-from app.shopify.errors import ShopifyUnavailable
+from app.shopify.errors import ShopifyGraphQLError, ShopifyThrottled, ShopifyUnavailable
 from app.shopify.models import (
     Fulfillment,
     LineItem,
     Money,
     Order,
     ProductVariantInfo,
+    ReturnContext,
+    ReturnInfo,
 )
 from app.store.base import ExchangeOrderConflict
 
@@ -136,6 +138,8 @@ class FakeShopify:
         *,
         variants: dict[str, list[ProductVariantInfo]] | None = None,
         variants_error: Exception | None = None,
+        return_context: ReturnContext | None = None,
+        return_context_error: Exception | None = None,
     ) -> None:
         self._order = order
         self._variants = variants or {
@@ -143,7 +147,18 @@ class FakeShopify:
             PRODUCT2_GID: PRODUCT2_VARIANTS,
         }
         self.variants_error = variants_error
+        self._return_context = return_context or ReturnContext(
+            open_returns=(), returnable_line_items=()
+        )
+        self.return_context_error = return_context_error
+        self.return_context_calls = 0
         self.variant_calls: list[str] = []
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        self.return_context_calls += 1
+        if self.return_context_error is not None:
+            raise self.return_context_error
+        return self._return_context
 
     async def get_order(self, gid: str) -> Order | None:
         return self._order if self._order is not None and self._order.gid == gid else None
@@ -536,6 +551,98 @@ def test_variants_read_failure_is_clean_error(client: TestClient) -> None:
     assert r.json()["ok"] is False
     assert "boom" not in r.json()["error"]  # raw transport text never leaked
     assert _list_for_order() == []
+
+
+def test_exchange_refused_when_order_has_open_return(client: TestClient, caplog) -> None:
+    """Reverse rule (sub-project C): an order with an OPEN Shopify return cannot also be exchanged.
+    The POST refuses with a clear 409 and the refusal is audited; nothing is created."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    ctx = ReturnContext(
+        open_returns=(ReturnInfo(gid="gid://shopify/Return/5", status="OPEN"),),
+        returnable_line_items=(),
+    )
+    _install(_order(), return_context=ctx)
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert "open return" in body["error"].lower()
+    assert _list_for_order() == []
+    audit = [rec.getMessage() for rec in caplog.records if "exchange_start" in rec.getMessage()]
+    assert any("blocked_by_return" in m for m in audit), audit
+
+
+def test_exchange_dialog_flags_open_return(client: TestClient) -> None:
+    """The dialog GET exposes blocked_by_return so the panel can hide the create form."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    ctx = ReturnContext(
+        open_returns=(ReturnInfo(gid="gid://shopify/Return/5", status="OPEN"),),
+        returnable_line_items=(),
+    )
+    _install(_order(), return_context=ctx)
+    r = client.get(f"{DIALOG}?thread_id={tid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["blocked_by_return"] is True
+
+
+def test_exchange_refused_when_return_check_scope_denied(client: TestClient, caplog) -> None:
+    """Reverse-rule FAIL CLOSED: a missing-scope ACCESS_DENIED on the returns read now REFUSES the
+    exchange (503), exactly like an unavailable read -- nothing is created -- but with a DISTINCT
+    return_scope_denied audit line so the owner can see the read_returns scope loss, and a warning
+    is logged."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
+    _install(_order(), return_context_error=denied)
+    with caplog.at_level("INFO"):
+        r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})
+    assert r.status_code == 503, r.text
+    assert r.json()["ok"] is False
+    assert _list_for_order() == []  # NOTHING created
+    audit = [rec.getMessage() for rec in caplog.records if "exchange_start" in rec.getMessage()]
+    assert any("return_scope_denied" in m for m in audit), audit
+    assert any("read_returns scope denied" in rec.getMessage() for rec in caplog.records)
+
+
+def test_exchange_refused_when_return_check_throttled(client: TestClient, caplog) -> None:
+    """Reverse-rule FAIL CLOSED: a throttle (NOT a scope denial) on the returns read must refuse the
+    exchange (503), not silently allow it; nothing is created and the refusal is audited."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), return_context_error=ShopifyThrottled("busy"))
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})
+    assert r.status_code == 503, r.text
+    assert r.json()["ok"] is False
+    assert _list_for_order() == []
+    audit = [rec.getMessage() for rec in caplog.records if "exchange_start" in rec.getMessage()]
+    assert any("return_check_failed" in m for m in audit), audit
+
+
+def test_exchange_refused_when_return_check_transport_error(client: TestClient) -> None:
+    """Reverse-rule FAIL CLOSED: a transport error (non-scope) also refuses (503), never allows."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), return_context_error=ShopifyUnavailable("network"))
+    r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})
+    assert r.status_code == 503, r.text
+    assert _list_for_order() == []
+
+
+def test_exchange_with_existing_request_does_not_read_returns(client: TestClient) -> None:
+    """When an exchange already exists for the order, the dialog blocks on the duplicate and must
+    NOT spend a Shopify returns read (cost guard)."""
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    asyncio.run(_exchanges().create(ORDER_GID, ORDER_NAME, THREAD_PHONE, "M"))
+    r = client.get(f"{DIALOG}?thread_id={tid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["already_exchanged"] is not None
+    assert fake.return_context_calls == 0
 
 
 # --------------------------------------------------------------------------- pure units

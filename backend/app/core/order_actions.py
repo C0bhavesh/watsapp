@@ -40,6 +40,7 @@ from app.core.address_rules import (
 )
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
+from app.core.health import KIND_RETURN_SCOPE_DENIED, record_event
 from app.core.language_switch import stored_language
 from app.core.memory import open_conversation
 from app.core.order_resolver import resolve_by_gid
@@ -53,6 +54,7 @@ from app.core.pincode_check import (
 )
 from app.core.pincode_payloads import decode_review_payload, encode_review_payload
 from app.core.pincode_sync import check_address
+from app.core.return_guard import classify_open_return
 from app.core.send_policy import send_decision
 from app.core.size_change import (
     SIZE_CHANGE_ACTION,
@@ -753,6 +755,52 @@ async def _handle_size_confirm(
         await _size_change_case(c, cfg, event, controls, gid, lang, reason, requested_size)
         return
 
+    # Reverse rule (sub-project C): a Shopify return opened between the offer and this tap makes a
+    # size change mutually exclusive with it -- refuse BEFORE the mutation (the deterministic
+    # button-only mutation rule is preserved; this only adds a block). Same shared classifier +
+    # fail-closed policy as the exchange surfaces: an OPEN return, an UNAVAILABLE read (throttle /
+    # transport / unreadable-null order), OR a read_returns SCOPE DENIAL all refuse and NO mutation
+    # happens. A scope denial additionally records an owner-visible scope-loss event.
+    return_status = await classify_open_return(c.shopify, gid)
+    if return_status in ("open", "unavailable", "scope_denied"):
+        if return_status == "scope_denied":
+            # Fail closed on a missing read_returns scope AND record a durable, owner-visible event
+            # ONCE per tap under the non-turn KIND_RETURN_SCOPE_DENIED so the scope loss is
+            # traceable without polluting the turn_degraded alert (security M5).
+            logger.warning("size-change tap: read_returns scope denied -- failing closed")
+            await record_event(
+                c,
+                KIND_RETURN_SCOPE_DENIED,
+                "size_change_return_scope_denied",
+                severity="warning",
+            )
+        # On refusal, OPEN A CASE / hand off (mirrors address_failed / _size_change_case): the
+        # customer is told we cannot change the size and the team will help, so the promise is kept.
+        # The message differs by classification -- the OPEN variant may say a return is open; the
+        # UNAVAILABLE / SCOPE-DENIED variant is NEUTRAL (state unknown or unreadable, so it must not
+        # claim an open return). Still BEFORE claim_size_edit, so no claim is made and no edit
+        # happens; a re-tap repeats the same refusal and hand_over_to_team merges into the one open
+        # case (no second page).
+        logger.info("size-change tap: declined (reverse rule) classification=%s", return_status)
+        refusal_reason = "open_return" if return_status == "open" else "return_check_unavailable"
+        refusal_message_key = (
+            "size_change_blocked_open_return"
+            if return_status == "open"
+            else "size_change_blocked_unavailable"
+        )
+        await _size_change_case(
+            c,
+            cfg,
+            event,
+            controls,
+            gid,
+            lang,
+            refusal_reason,
+            None,
+            message_key=refusal_message_key,
+        )
+        return
+
     # Eligible. Atomically claim the single allowed edit for this order (inserts `started`) BEFORE
     # the mutation, backed by the partial unique index ux_order_actions_size_change_started (one
     # `started` row per order for the size-change action, security Medium #1, owner-approved
@@ -879,8 +927,13 @@ async def _size_change_case(
     size: str | None,
     *,
     detail: str | None = None,
+    message_key: str | None = None,
 ) -> None:
-    """Record the failed size change, hand the customer to the team, and send the safe reply."""
+    """Record the failed size change, hand the customer to the team, and send the safe reply.
+
+    ``message_key`` overrides the customer reply with a specific copy key (e.g. the open-return
+    reverse-rule refusal variants); otherwise the generic size_change_unavailable/size_change_failed
+    copy is used."""
     await c.ingest.record_order_action(
         gid,
         SIZE_CHANGE_ACTION,
@@ -890,7 +943,9 @@ async def _size_change_case(
         detail if detail is not None else json.dumps({"reason": reason}),
     )
     await hand_over_to_team(c, cfg, controls, event.wa_id, lang)
-    if reason == "size_unavailable" and size is not None:
+    if message_key is not None:
+        await safe_send_text(c, cfg, event.wa_id, copy_for(message_key, lang))
+    elif reason == "size_unavailable" and size is not None:
         await safe_send_text(
             c, cfg, event.wa_id, copy_for("size_change_unavailable", lang).format(new=size)
         )

@@ -11,6 +11,7 @@ import httpx
 
 from app.config.settings import Settings
 from app.shopify.errors import (
+    ReturnReasonUnavailable,
     ShopifyAuthError,
     ShopifyError,
     ShopifyGraphQLError,
@@ -33,6 +34,10 @@ from app.shopify.models import (
     Order,
     Product,
     ProductVariantInfo,
+    ReturnableLineItem,
+    ReturnContext,
+    ReturnInfo,
+    ReturnLineItemInput,
     ShippingAddress,
     normalize_order_name,
 )
@@ -242,6 +247,69 @@ _ITEMS_EDIT_ADD_CUSTOM = (
 # shipping); also the description on a lowering line-item discount. No customer notice (owner).
 _PRICE_ADJUSTMENT_TITLE = "Price adjustment"
 
+# ------------------------------------------------------------------------- returns (sub-project C)
+# UNVERIFIED-AGAINST-LIVE-SCHEMA: the Shopify MCP schema tool is not available, so the
+# field/arg/enum names in THIS block (the returnable-fulfillments + returns read and the
+# returnCreate mutation) are taken from Shopify's public Admin API docs and have NOT been
+# introspected on this store. Every
+# guessed name is isolated here so a go-live verification touches one place; see the GO-LIVE
+# checklist in docs. Reading returns needs the ``read_returns`` scope and ``returnCreate`` needs
+# ``write_returns`` -- a missing scope surfaces as a generic ACCESS_DENIED / "Shopify rejected the
+# change", NOT as an empty result.
+#
+# One read gives both the order's existing returns (to refuse a second return/exchange on top of an
+# open one) and its still-returnable lines with their REMAINING returnable quantity (Shopify nets
+# out anything already returned/requested). ``returnableFulfillmentLineItems.quantity`` is that
+# remaining amount -- the authoritative upper bound for a new return of the line.
+# Connection page sizes are kept small to bound the GraphQL query cost (the EXCHANGE dialog runs
+# this query too): ``returns(first: 10, reverse: true)`` fetches the NEWEST returns first so an open
+# return on a heavily-returned order is never paged out and missed. VERIFY the real
+# ``extensions.cost`` live on go-live (page sizes may need tuning). The first:10 cap is safe
+# because a live (OPEN/REQUESTED) return is always among the newest and an order never accumulates
+# many returns, so "has an open return" is decided correctly without a larger page.
+_RETURN_CONTEXT_QUERY = (
+    "query($id: ID!) { order(id: $id) { "
+    "returns(first: 10, reverse: true) { nodes { id status } } "
+    "returnableFulfillments(first: 5) { nodes { "
+    "returnableFulfillmentLineItems(first: 20) { nodes { "
+    "quantity fulfillmentLineItem { id lineItem { title variant { title } } } } } } } } }"
+)
+# Admin ReturnReason enum value -> Shopify ReturnReasonDefinition HANDLE. The id is resolved from
+# the handle LIVE at request time (``_resolve_reason_definition_ids``), never hardcoded, because
+# definition ids are store-scoped records that can be edited/deleted. Keys MUST stay in sync with
+# ``app.admin.return_start.RETURN_REASONS`` (pinned by a test). Handles verified live 2026-12-23.
+REASON_HANDLES: dict[str, str] = {
+    "SIZE_TOO_SMALL": "too-small",
+    "SIZE_TOO_LARGE": "too-big",
+    "UNWANTED": "changed-my-mind",
+    "NOT_AS_DESCRIBED": "item-not-as-described",
+    "WRONG_ITEM": "received-the-wrong-item",
+    "DEFECTIVE": "damaged-or-defective",
+    "STYLE": "style",
+    "COLOR": "color",
+    "OTHER": "other-reason",
+    "UNKNOWN": "unknown",
+}
+
+# Resolve the DISTINCT handles used on a request to their live ReturnReasonDefinition ids. A deleted
+# (``deleted: true``) or missing definition is dropped, so a handle with no live id fails closed.
+_RETURN_REASON_DEFINITIONS = (
+    "query($handles: [String!]!, $first: Int!) { "
+    "returnReasonDefinitions(handles: $handles, first: $first) { "
+    "nodes { id handle deleted } } }"
+)
+# returnCreate records a return against fulfillment line items. Verified live 2026-12-23: the input
+# is ``ReturnInput { orderId, returnLineItems: [ReturnLineItemInput] }`` and ``ReturnLineItemInput``
+# carries ``returnReasonDefinitionId`` (an id, not an enum) + optional ``returnReasonNote`` -- there
+# is NO ``returnReason`` enum field on the input and NO ``notifyCustomer`` field on ReturnInput, so
+# neither is sent. No customer email is triggered by the mutation itself; whether Shopify emails the
+# customer on a return depends on the store's notification settings (watch for this on the go-live
+# test return). Records the return ONLY -- no refund, no restock.
+_RETURN_CREATE = (
+    "mutation($returnInput: ReturnInput!) { returnCreate(returnInput: $returnInput) { "
+    "return { id status } userErrors { field message } } }"
+)
+
 
 def _raise_on_user_errors(node: dict[str, Any]) -> None:
     errors = node.get("userErrors") or []
@@ -407,6 +475,48 @@ def _fulfillments_from_node(node: dict[str, Any]) -> tuple[Fulfillment, ...]:
     return tuple(result)
 
 
+def _return_context_from_node(node: dict[str, Any]) -> ReturnContext:
+    """Parse the order node of ``_RETURN_CONTEXT_QUERY`` into a ``ReturnContext``.
+
+    Every level is guarded so a short/odd payload degrades to empty tuples rather than raising. A
+    returnable line with no fulfillment-line-item id is skipped (it cannot be returned against)."""
+    return_nodes = (node.get("returns") or {}).get("nodes") or []
+    open_returns = tuple(
+        ReturnInfo(gid=str(r.get("id") or ""), status=r.get("status"))
+        for r in return_nodes
+        if isinstance(r, dict) and r.get("id")
+    )
+    lines: list[ReturnableLineItem] = []
+    fulfillment_nodes = (node.get("returnableFulfillments") or {}).get("nodes") or []
+    for rf in fulfillment_nodes:
+        if not isinstance(rf, dict):
+            continue
+        line_nodes = (rf.get("returnableFulfillmentLineItems") or {}).get("nodes") or []
+        for rl in line_nodes:
+            if not isinstance(rl, dict):
+                continue
+            fli = rl.get("fulfillmentLineItem")
+            if not isinstance(fli, dict) or not fli.get("id"):
+                continue
+            raw_line_item = fli.get("lineItem")
+            line_item: dict[str, Any] = raw_line_item if isinstance(raw_line_item, dict) else {}
+            raw_variant = line_item.get("variant")
+            variant: dict[str, Any] = raw_variant if isinstance(raw_variant, dict) else {}
+            try:
+                quantity = int(rl.get("quantity") or 0)
+            except (TypeError, ValueError):
+                quantity = 0
+            lines.append(
+                ReturnableLineItem(
+                    fulfillment_line_item_gid=str(fli["id"]),
+                    quantity=quantity,
+                    title=str(line_item.get("title") or ""),
+                    variant_title=variant.get("title"),
+                )
+            )
+    return ReturnContext(open_returns=open_returns, returnable_line_items=tuple(lines))
+
+
 def _shipping_address_from_node(node: dict[str, Any]) -> ShippingAddress | None:
     raw = node.get("shippingAddress")
     if not isinstance(raw, dict):
@@ -543,7 +653,17 @@ class ShopifyClient:
         s = self._settings
         return f"https://{s.shop_domain}/admin/api/{s.shopify_api_version}/graphql.json"
 
-    async def _graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _graphql_data_and_errors(
+        self, query: str, variables: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """The full GraphQL round trip, returning ``(data, partial_error_codes)``.
+
+        ``partial_error_codes`` are the ``extensions.code`` values of any top-level ``errors``
+        returned ALONGSIDE a non-null ``data`` (a PARTIAL response -- e.g. a field-level
+        ``ACCESS_DENIED`` that nulls just one field, which GraphQL's partial-data contract allows).
+        Most callers want ``_graphql`` (which discards them, behaviour unchanged);
+        ``get_return_context`` needs them so it can tell a DENIED field from one that is genuinely
+        empty. A throttle, or any error returned WITHOUT data, still raises exactly as before."""
         for attempt in (1, 2):
             token = await self._tokens.get_token()
             try:
@@ -572,17 +692,28 @@ class ShopifyClient:
                 raise ShopifyUnavailable("non-JSON response") from exc
             errors = payload.get("errors")
             data = payload.get("data")
+            codes: set[str] = set()
             if errors:
                 messages = [str(e.get("message", "")) for e in errors]
-                codes = {str(e.get("extensions", {}).get("code", "")) for e in errors}
+                # A malformed error entry may carry ``extensions: null`` (or a non-dict), so guard
+                # with ``or {}`` + an isinstance(dict) check before ``.get`` (never AttributeError).
+                codes = {
+                    str(ext.get("code", ""))
+                    for e in errors
+                    if isinstance((ext := e.get("extensions") or {}), dict)
+                }
                 if "THROTTLED" in codes:
                     raise ShopifyThrottled("; ".join(messages))
                 if data is None:
                     raise ShopifyGraphQLError(messages, tuple(c for c in codes if c))
             if data is None:
                 raise ShopifyGraphQLError(["empty response data"])
-            return dict(data)
+            return dict(data), tuple(c for c in codes if c)
         raise ShopifyAuthError("unreachable")  # pragma: no cover
+
+    async def _graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        data, _ = await self._graphql_data_and_errors(query, variables)
+        return data
 
     async def get_order_fulfillments(self, gid: str) -> tuple[Fulfillment, ...]:
         """Fetch ONLY an order's fulfillments (courier/tracking), fully isolated from the core
@@ -604,6 +735,34 @@ class ShopifyClient:
         if not isinstance(node, dict):
             return ()
         return _fulfillments_from_node(node)
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        """An order's existing returns + still-returnable lines, in one live read.
+
+        AUTHORITATIVE (unlike ``get_order_fulfillments``, which swallows errors): the admin return
+        gate must refuse on a failed read, never silently allow, so any ``ShopifyError`` (including
+        the ACCESS_DENIED a missing ``read_returns`` scope produces) propagates to the caller. See
+        ``_RETURN_CONTEXT_QUERY`` for the unverified-schema caveat. ``quantity`` on each returnable
+        line is the REMAINING returnable amount (Shopify nets out already-returned/requested).
+
+        A null ``order`` (the id does not resolve / is not visible right now) is a genuine read
+        failure, NOT "no returns" -- it is raised as a ``ShopifyGraphQLError`` so a gate reading it
+        is never tricked into treating an unreadable order as having no open return. The same holds
+        for a null/missing ``returns`` connection on an otherwise-present order: that is a PARTIAL
+        response (a field-level error, e.g. ACCESS_DENIED for ``read_returns``), never an empty
+        "no returns". Both carry any partial ``errors`` codes so the caller can classify a
+        missing-scope denial as ``scope_denied`` -- reported distinctly, but still FAILING CLOSED
+        (never trusted as an empty "no returns")."""
+        data, error_codes = await self._graphql_data_and_errors(_RETURN_CONTEXT_QUERY, {"id": gid})
+        node = data.get("order")
+        if not isinstance(node, dict):
+            raise ShopifyGraphQLError(["return context: order not found"], error_codes)
+        if not isinstance(node.get("returns"), dict):
+            # The order resolved but the `returns` connection is missing/null -- a field-level
+            # failure (e.g. a partial response with ACCESS_DENIED), NOT an empty result. A real
+            # order with no returns is a `{nodes: []}` object, which passes this check.
+            raise ShopifyGraphQLError(["return context: returns unavailable"], error_codes)
+        return _return_context_from_node(node)
 
     async def get_product_image_url(
         self, product_gid: str, variant_gid: str | None = None
@@ -1045,6 +1204,83 @@ class ShopifyClient:
             _ORDER_UPDATE_NOTE, {"input": {"id": auth.order.gid, "note": note}}
         )
         _raise_on_user_errors(data.get("orderUpdate") or {})
+
+    async def _resolve_reason_definition_ids(self, reasons: set[str]) -> dict[str, str]:
+        """Map each admin ``ReturnReason`` value to its live ``ReturnReasonDefinition`` id.
+
+        Queries ``returnReasonDefinitions`` ONCE for the distinct handles the reasons map to
+        (cost-minimal). A reason with no handle mapping, or a handle whose definition is missing or
+        ``deleted: true`` in the store, FAILS CLOSED with ``ReturnReasonUnavailable`` so the caller
+        never records a return against an unresolved reason. A transport/GraphQL failure of the
+        lookup propagates unchanged (``ShopifyError``) -- also before any ``returnCreate``."""
+        handle_by_reason: dict[str, str] = {}
+        unmapped: list[str] = []
+        for reason in reasons:
+            handle = REASON_HANDLES.get(reason)
+            if handle is None:
+                unmapped.append(reason)
+            else:
+                handle_by_reason[reason] = handle
+        if unmapped:
+            raise ReturnReasonUnavailable(sorted(unmapped))
+
+        distinct_handles = sorted(set(handle_by_reason.values()))
+        data = await self._graphql(
+            _RETURN_REASON_DEFINITIONS,
+            {"handles": distinct_handles, "first": len(distinct_handles)},
+        )
+        conn = data.get("returnReasonDefinitions")
+        nodes = conn.get("nodes") if isinstance(conn, dict) else None
+        id_by_handle: dict[str, str] = {}
+        for node in nodes or []:
+            if not isinstance(node, dict) or node.get("deleted"):
+                continue
+            handle, node_id = node.get("handle"), node.get("id")
+            if handle and node_id:
+                id_by_handle[str(handle)] = str(node_id)
+        missing = [h for h in distinct_handles if h not in id_by_handle]
+        if missing:
+            raise ReturnReasonUnavailable(sorted(missing))
+        return {reason: id_by_handle[handle] for reason, handle in handle_by_reason.items()}
+
+    async def create_return(
+        self, auth: AuthorizedOrder, items: Sequence[ReturnLineItemInput]
+    ) -> ReturnInfo:
+        """Record a Shopify return for ``auth.order`` against the given fulfillment line items.
+
+        Records the return ONLY -- no refund, no restock, no customer message (owner decision; the
+        mutation sends no notifyCustomer -- there is no such field on ReturnInput). Takes an
+        ``AuthorizedOrder`` (ADR-004 mutation gate). Each line's admin ``reason`` is resolved LIVE
+        to a ``ReturnReasonDefinition`` id (``_resolve_reason_definition_ids``) BEFORE the mutation;
+        an unresolvable reason raises ``ReturnReasonUnavailable`` and NO ``returnCreate`` is sent.
+        ``userErrors`` surface as ``ShopifyUserError`` (safe to show); a top-level GraphQL error
+        stays a ``ShopifyGraphQLError`` (never leaked). The returned ``ReturnInfo`` is Shopify's
+        committed return id + status."""
+        reason_ids = await self._resolve_reason_definition_ids({item.reason for item in items})
+        return_line_items: list[dict[str, Any]] = []
+        for item in items:
+            line: dict[str, Any] = {
+                "fulfillmentLineItemId": item.fulfillment_line_item_gid,
+                "quantity": item.quantity,
+                "returnReasonDefinitionId": reason_ids[item.reason],
+            }
+            if item.note:
+                line["returnReasonNote"] = item.note
+            return_line_items.append(line)
+        data = await self._graphql(
+            _RETURN_CREATE,
+            {"returnInput": {"orderId": auth.order.gid, "returnLineItems": return_line_items}},
+        )
+        node = data.get("returnCreate") or {}
+        _raise_on_user_errors(node)
+        created = node.get("return") or {}
+        return_id = created.get("id")
+        if not return_id:
+            # No userErrors AND no return id: Shopify neither rejected nor created the return (an
+            # unexpected shape / silent failure). Never report success with an empty id -- raise a
+            # top-level error (generic 502 upstream, text not leaked) so nothing is claimed done.
+            raise ShopifyGraphQLError(["returnCreate returned no return"])
+        return ReturnInfo(gid=str(return_id), status=created.get("status"))
 
     async def edit_order_items(
         self,

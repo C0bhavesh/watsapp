@@ -319,6 +319,7 @@ async function loadControls() {
   el("c-backup-model").value = c.llm_backup_model;
   el("c-delayed-days").value = c.delayed_transit_days;
   el("c-size-change").value = c.size_change;
+  el("c-return-button").value = c.return_button;
   el("c-template-fallback-image").value = c.template_fallback_image_url;
   el("c-rv-order").checked = c.reveal_fields.includes("order_number");
   el("c-rv-email").checked = c.reveal_fields.includes("email");
@@ -358,6 +359,7 @@ el("c-save").addEventListener("click", async () => {
     llm_backup_model: el("c-backup-model").value.trim(),
     delayed_transit_days: parseInt(el("c-delayed-days").value, 10),
     size_change: el("c-size-change").value,
+    return_button: el("c-return-button").value,
     template_fallback_image_url: el("c-template-fallback-image").value.trim(),
   };
   try {

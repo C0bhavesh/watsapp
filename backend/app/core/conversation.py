@@ -60,6 +60,7 @@ from app.core.case_triage import (
     is_strong_threat_language,
     is_threat_language,
 )
+from app.core.exchange_eligibility import check_exchange_eligibility
 from app.core.exchange_models import ExchangeRequest
 from app.core.greeting_menu import (
     MenuChoice,
@@ -70,6 +71,7 @@ from app.core.greeting_menu import (
     store_link_from_business,
 )
 from app.core.health import (
+    KIND_RETURN_SCOPE_DENIED,
     KIND_SLOW_TURN,
     KIND_TURN_FALLBACK,
     KIND_TURN_TIMEOUT,
@@ -92,6 +94,7 @@ from app.core.memory import history_for, inbound_created_at, open_conversation, 
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
+from app.core.return_guard import OpenReturnCheck, ReturnContextReader, classify_open_return
 from app.core.sanitize import strip_markdown, strip_reasoning
 from app.core.send_policy import send_decision
 from app.core.size_change_flow import evaluate_size_change
@@ -198,6 +201,83 @@ def _extract_order_number_candidate(text: str) -> str | None:
         if len(re.sub(r"[^0-9]", "", candidate)) == ORDER_NUMBER_DIGIT_LENGTH:
             return candidate
     return candidates[0]
+
+
+# At most this many eligible orders' return reads run concurrently in one exchange turn -- a small
+# bound so a customer with several eligible orders cannot fan out a burst of Shopify reads.
+_MAX_CONCURRENT_RETURN_READS = 3
+
+
+@dataclass(frozen=True)
+class _ExchangeReturnDecision:
+    """Outcome of the customer-path open-return reverse rule for one turn.
+
+    ``reply`` is a decline+handoff ``AgentReply`` when the exchange must be refused, else ``None``
+    to let the exchange agent proceed. ``scope_denied`` is True when a ``read_returns`` scope denial
+    was seen on an eligible order -- the exchange is declined (fail closed, same as an unavailable
+    read) AND the caller emits ONE owner-visible scope-loss health event for it, per turn."""
+
+    reply: AgentReply | None
+    scope_denied: bool = False
+
+
+async def _exchange_blocked_by_open_return(
+    reader: ReturnContextReader,
+    orders: list[AuthorizedOrder],
+    language: str,
+    now: datetime,
+) -> _ExchangeReturnDecision:
+    """Deterministic reverse rule for the CUSTOMER exchange path (gap M1 closed, owner decision
+    2026-12-23). Reads the open-return state ONLY of the orders the exchange flow could actually
+    act on -- not cancelled and inside the 48h window, per the SAME ``check_exchange_eligibility``
+    the exchange flow enforces -- so an old / cancelled / out-of-window order with an open return
+    can never block or hand off an exchange on a newer, eligible one. If the eligible set is empty
+    nothing is read.
+
+    Among the eligible orders ANY non-clear read DECLINES the exchange and hands off to a human (the
+    LLM is never asked, no exchange created): an OPEN return, an UNAVAILABLE read (throttle /
+    transport / unreadable-null order), or a ``read_returns`` SCOPE DENIAL -- all fail closed now.
+    A scope denial additionally sets ``scope_denied`` so the caller records one owner-visible
+    scope-loss health event for the turn. The reads run concurrently with a small bound. Ownership
+    is already enforced upstream: only the sender's own ``orders`` are ever read, so another
+    customer's open return can never affect this sender.
+
+    The decline reply carries ``handoff_pre_ack`` so the specific reason is sent as the first
+    message and the standard ``case_opened`` 48-hour ack follows (the same two-message handoff
+    shape the size-change offer uses)."""
+    eligible = [o for o in orders if check_exchange_eligibility(o.order, now).eligible]
+    if not eligible:
+        return _ExchangeReturnDecision(reply=None)
+
+    sem = asyncio.Semaphore(_MAX_CONCURRENT_RETURN_READS)
+
+    async def _status(order: AuthorizedOrder) -> OpenReturnCheck:
+        async with sem:
+            # log=False: a single de-duplicated warning (and one durable event, via the caller) is
+            # emitted per turn below -- never once per order on a multi-order turn.
+            return await classify_open_return(reader, order.order.gid, log=False)
+
+    statuses = await asyncio.gather(*(_status(o) for o in eligible))
+    scope_denied = "scope_denied" in statuses
+
+    if {"open", "unavailable", "scope_denied"} & set(statuses):
+        # An OPEN return wins the log classification; otherwise report the specific failure so the
+        # ops log distinguishes a scope loss from a transient unavailable read.
+        decisive = (
+            "open" if "open" in statuses else ("scope_denied" if scope_denied else "unavailable")
+        )
+        logger.info("exchange declined (reverse rule): classification=%s; handing off", decisive)
+        # Only a GENUINELY OPEN return may name a return; an unavailable / scope-denied read leaves
+        # the state UNKNOWN, so use the NEUTRAL copy (never claims a return is open).
+        copy_key = (
+            "exchange_blocked_open_return" if decisive == "open" else "exchange_blocked_unavailable"
+        )
+        message = copy_for(copy_key, language)
+        return _ExchangeReturnDecision(
+            reply=AgentReply(text=message, handoff=True, handoff_pre_ack=message),
+            scope_denied=scope_denied,
+        )
+    return _ExchangeReturnDecision(reply=None)
 
 
 async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> AgentReply:
@@ -1635,6 +1715,25 @@ async def _agent_reply(
                         event.message_id,
                         type(exc).__name__,
                     )
+    if intent == "exchange":
+        # Reverse rule (gap M1): an order the exchange flow could act on that already has an OPEN
+        # Shopify return cannot also be exchanged. Decided here in deterministic code BEFORE the
+        # exchange agent / LLM is reached, so the model never promises an exchange and no record is
+        # created. c.shopify satisfies the ReturnContextReader Protocol (get_return_context).
+        decision = await _exchange_blocked_by_open_return(
+            c.shopify, orders, language, datetime.now(UTC)
+        )
+        if decision.scope_denied:
+            # Owner-visible, once per turn: the returns read was denied for a missing read_returns
+            # scope, so the exchange was declined + handed off (fail closed). Record it under
+            # KIND_RETURN_SCOPE_DENIED (NOT a TURN_KIND): a scope-loss signal is traceable, never a
+            # turn failure, so it never drives the turn_degraded alert.
+            await record_event(
+                c, KIND_RETURN_SCOPE_DENIED, "exchange_return_scope_denied", severity="warning"
+            )
+        if decision.reply is not None:
+            return decision.reply
+
     async with timed("knowledge"):
         loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)
         knowledge = await loader.assemble_all()

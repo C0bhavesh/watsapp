@@ -45,6 +45,8 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.core.exchange_eligibility import check_exchange_eligibility
 from app.core.exchange_models import ExchangeRequest
+from app.core.health import KIND_RETURN_SCOPE_DENIED, record_event
+from app.core.return_guard import classify_open_return
 from app.core.size_change import (
     live_lines,
     non_size_options,
@@ -162,6 +164,25 @@ class ExchangeStoreError(ExchangeStartError):
     """The exchange store could not be read or written (-> clean 502, never a 500)."""
 
 
+class ExchangeBlockedByOpenReturn(ExchangeStartError):
+    """The order already has an OPEN Shopify return (sub-project C reverse rule): a return and an
+    exchange are mutually exclusive on an order, so the exchange is refused outright (-> 409)."""
+
+
+class ExchangeReturnCheckUnavailable(ExchangeStartError):
+    """Could not determine whether the order has an open return -- the returns read failed with
+    something OTHER than a missing-scope ACCESS_DENIED (throttle, transport, an unreadable order,
+    any other error). FAIL CLOSED: refuse rather than risk starting an exchange on an order that may
+    have an open return (-> 503, retryable)."""
+
+
+class ExchangeReturnScopeDenied(ExchangeReturnCheckUnavailable):
+    """The returns read was denied for a MISSING ``read_returns`` scope specifically. Fails closed
+    EXACTLY like ``ExchangeReturnCheckUnavailable`` (same 503), but a distinct type so the router
+    can record the owner-visible scope-loss signal (a distinct ``return_scope_denied`` admin audit).
+    The durable health event is recorded by ``_classify_open_return`` itself."""
+
+
 # --------------------------------------------------------------------------- pure helpers
 
 
@@ -250,6 +271,28 @@ def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
 # --------------------------------------------------------------------------- orchestration
 
 
+async def _classify_open_return(c: Container, order_gid: str) -> Literal["open", "clear"]:
+    """Decide the sub-project C reverse rule for an order, via the shared ``return_guard``
+    classifier (the same one the customer exchange path uses -- single source of truth): ``open``
+    (has an OPEN Shopify return, must refuse) or ``clear`` (no open return, proceed).
+
+    FAIL CLOSED on every read failure: a throttle / transport error / unreadable order
+    (``unavailable``) raises ``ExchangeReturnCheckUnavailable``; a missing ``read_returns`` scope
+    (``scope_denied``) raises ``ExchangeReturnScopeDenied`` AND records a durable owner-visible
+    scope-loss health event here (so it is captured whether the dialog GET or the create POST hit
+    it). Both refuse with a 503 rather than risk starting an exchange on an order that may have an
+    open return."""
+    status = await classify_open_return(c.shopify, order_gid)
+    if status == "scope_denied":
+        await record_event(
+            c, KIND_RETURN_SCOPE_DENIED, "admin_exchange_return_scope_denied", severity="warning"
+        )
+        raise ExchangeReturnScopeDenied("read_returns scope denied")
+    if status == "unavailable":
+        raise ExchangeReturnCheckUnavailable("could not check for an open return")
+    return status
+
+
 async def _existing_for_order(c: Container, order_gid: str) -> ExchangeRequest | None:
     """The exchange request already on this order (any phone, any status), or None. A genuine store
     failure becomes a clean ``ExchangeStoreError`` (5xx upstream) -- but the typed
@@ -269,8 +312,9 @@ async def build_exchange_dialog(
     check); this makes one ``get_product_variants`` call per distinct product on the order, run
     concurrently.
 
-    Raises ``ExchangeStoreError`` if the exchange store cannot be read and ``ShopifyError`` if a
-    variants read fails (both surfaced as a clean 5xx by the caller)."""
+    Raises ``ExchangeStoreError`` if the exchange store cannot be read, ``ShopifyError`` if a
+    variants read fails, and ``ExchangeReturnCheckUnavailable`` if the open-return check could not
+    be performed for a non-scope reason (all surfaced as a clean 5xx by the caller)."""
     order = auth.order
     eligibility = check_exchange_eligibility(order, now)
     existing = await _existing_for_order(c, order.gid)
@@ -282,8 +326,17 @@ async def build_exchange_dialog(
         # order is never overridable, so the box is hidden and the create is not offered.
         "eligibility_code": eligibility.code,
         "already_exchanged": exchange_dict(existing) if existing is not None else None,
+        # Sub-project C reverse rule: an order with an OPEN return cannot also be exchanged.
+        "blocked_by_return": False,
     }
     if existing is not None:
+        # An existing exchange already blocks a new one; skip the Shopify returns read entirely.
+        base["items"] = []
+        return base
+
+    blocked_by_return = await _classify_open_return(c, order.gid) == "open"
+    base["blocked_by_return"] = blocked_by_return
+    if blocked_by_return:
         base["items"] = []
         return base
 
@@ -341,16 +394,31 @@ async def start_exchange(
     (``ExchangeNotEligible`` otherwise). The record stores only order + size; the item title/variant
     ride back on the outcome for the audit log.
 
+    The sub-project C reverse rule runs right after the duplicate check: an OPEN Shopify return on
+    the order raises ``ExchangeBlockedByOpenReturn`` (409); a returns read that fails for a
+    non-scope reason raises ``ExchangeReturnCheckUnavailable`` (fail closed, 503); a missing-scope
+    denial raises ``ExchangeReturnScopeDenied`` (also fail closed, 503) and records a scope-loss
+    health event.
+
     Raises ``ExchangeStartDuplicate`` / ``ExchangeCancelled`` / ``ExchangeNotEligible`` /
-    ``ExchangeStartInvalid`` / ``ExchangeSizeUnavailable`` / ``ExchangeStoreError``; a
-    ``ShopifyError`` from the variants read propagates unchanged (clean 5xx upstream). Nothing is
-    created unless the final store write returns."""
+    ``ExchangeStartInvalid`` / ``ExchangeSizeUnavailable`` / ``ExchangeStoreError`` /
+    ``ExchangeBlockedByOpenReturn`` / ``ExchangeReturnCheckUnavailable`` (incl. its
+    ``ExchangeReturnScopeDenied`` subclass); a ``ShopifyError`` from
+    the variants read propagates unchanged (clean 5xx upstream). Nothing is created unless the final
+    store write returns."""
     order = auth.order
     phone = auth.verified_phone
 
     existing = await _existing_for_order(c, order.gid)
     if existing is not None:
         raise ExchangeStartDuplicate(existing)
+
+    # Reverse rule (sub-project C): a return and an exchange are mutually exclusive on an order.
+    # ``open`` -> refuse; any read failure already raised (fail closed): a missing read_returns
+    # scope as ``ExchangeReturnScopeDenied``, else ``ExchangeReturnCheckUnavailable``.
+    return_check = await _classify_open_return(c, order.gid)
+    if return_check == "open":
+        raise ExchangeBlockedByOpenReturn()
 
     line = _resolve_line(order, req.item_index)
     if line.product_gid is None:

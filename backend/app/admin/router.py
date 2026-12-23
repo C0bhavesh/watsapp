@@ -19,8 +19,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.admin.auth import check_password, issue_token, verify_token
 from app.admin.controls import AdminControls, load_controls, save_controls
 from app.admin.exchange_start import (
+    ExchangeBlockedByOpenReturn,
     ExchangeCancelled,
     ExchangeNotEligible,
+    ExchangeReturnCheckUnavailable,
+    ExchangeReturnScopeDenied,
     ExchangeSizeUnavailable,
     ExchangeStartDuplicate,
     ExchangeStartInvalid,
@@ -74,6 +77,19 @@ from app.admin.order_paid import (
     MarkPaidRequest,
     apply_mark_paid,
 )
+from app.admin.return_start import (
+    ReturnAlreadyOpen,
+    ReturnCancelled,
+    ReturnExchangeExists,
+    ReturnNotDelivered,
+    ReturnStartInvalid,
+    ReturnStartRequest,
+    ReturnStoreError,
+    build_return_dialog,
+    exchange_summary,
+    return_dict,
+    start_return,
+)
 from app.admin.template_cache import (
     WhatsAppNotConfigured,
     catalog_size,
@@ -121,6 +137,7 @@ from app.providers.registry import get_provider, list_providers
 from app.providers.verify import verify_key
 from app.ratelimit import limiter
 from app.shopify.errors import (
+    ReturnReasonUnavailable,
     ShopifyError,
     ShopifyGraphQLError,
     ShopifyThrottled,
@@ -707,6 +724,13 @@ async def set_provider(req: ProviderConfigRequest) -> dict[str, bool | str]:
 @admin_router.get("/controls", dependencies=[Depends(require_admin)])
 async def get_controls() -> AdminControls:
     return await load_controls(get_container().config)
+
+
+async def _return_button_enabled(c: Container) -> bool:
+    """The manual "Start return" feature switch (security M2, default OFF). Read live each call so a
+    toggle in the admin panel takes effect immediately without a redeploy."""
+    controls = await load_controls(c.config)
+    return controls.return_button == "on"
 
 
 @admin_router.put("/controls", dependencies=[Depends(require_admin)])
@@ -1354,12 +1378,23 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         await c.conversations.mark_read(thread_id, datetime.now(UTC))
     except Exception:
         logger.warning("failed to mark thread %s as read", thread_id)
+    # The manual "Start return" feature switch (security M2, default OFF) -- the panel hides the
+    # button when this is False. Fail CLOSED to hidden if controls cannot be read, so a config blip
+    # never surfaces a gated button; the server-side 409 gate on GET/POST is the real enforcement.
+    try:
+        return_button_enabled = await _return_button_enabled(c)
+    except Exception as exc:
+        logger.warning(
+            "return_button flag read failed for thread %s: type=%s", thread_id, type(exc).__name__
+        )
+        return_button_enabled = False
     return {
         "entries": entries,
         "orders": order_summaries,
         "paused_until": paused_until.isoformat() if paused_until else None,
         "ai_muted": ai_muted,
         "case_open": await _case_open(c, thread_id),
+        "return_button_enabled": return_button_enabled,
     }
 
 
@@ -1706,6 +1741,14 @@ async def get_exchange_dialog(
         return await build_exchange_dialog(c, auth, _now())
     except ExchangeStoreError as exc:
         raise HTTPException(status_code=503, detail="exchange store unavailable") from exc
+    except ExchangeReturnCheckUnavailable as exc:
+        # Reverse-rule check failed: FAIL CLOSED (do not show the form). This base handler also
+        # catches the ExchangeReturnScopeDenied subclass (a missing read_returns scope) -- the
+        # dialog GET makes no distinct audit, so scope-denied and other unavailable reasons share
+        # this one 503 (the scope-loss health event is still recorded in the classifier).
+        raise HTTPException(
+            status_code=503, detail="Could not check for an open return. Please try again."
+        ) from exc
     except ShopifyThrottled as exc:
         raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
     except ShopifyError as exc:
@@ -1757,6 +1800,35 @@ async def create_exchange_start(
         _audit("exchange_start", "cancelled", resource=res, detail=ov)
         response.status_code = 409
         return {"ok": False, "error": exc.reason}
+    except ExchangeBlockedByOpenReturn:
+        # Reverse rule (sub-project C): an order with an OPEN return cannot also be exchanged.
+        _audit("exchange_start", "blocked_by_return", resource=res, detail=ov)
+        response.status_code = 409
+        return {
+            "ok": False,
+            "error": (
+                "This order has an open return. Resolve the return before starting an exchange."
+            ),
+        }
+    except ExchangeReturnScopeDenied:
+        # Reverse-rule read denied for a missing read_returns scope: FAIL CLOSED (refuse,
+        # retryable), with a DISTINCT audit outcome so the scope loss is visible in the admin log.
+        # The durable health event was recorded in start_exchange's classifier. Caught before the
+        # base ExchangeReturnCheckUnavailable handler (it is a subclass).
+        _audit("exchange_start", "return_scope_denied", resource=res, detail=ov)
+        response.status_code = 503
+        return {
+            "ok": False,
+            "error": "Could not check for an open return. Please try again in a moment.",
+        }
+    except ExchangeReturnCheckUnavailable:
+        # Reverse-rule check failed for a non-scope reason: FAIL CLOSED (refuse, retryable).
+        _audit("exchange_start", "return_check_failed", resource=res, detail=ov)
+        response.status_code = 503
+        return {
+            "ok": False,
+            "error": "Could not check for an open return. Please try again in a moment.",
+        }
     except ExchangeNotEligible as exc:
         _audit("exchange_start", "ineligible", resource=res, detail=ov)
         response.status_code = 409
@@ -1796,6 +1868,179 @@ async def create_exchange_start(
         "override_used": outcome.override_used,
         "exchange": exchange_dict(outcome.exchange),
     }
+
+
+@admin_router.get("/orders/{order_name}/return", dependencies=[Depends(require_admin)])
+@limiter.limit("60/minute")
+async def get_return_dialog(
+    request: Request, order_name: str, thread_id: int = Query(..., ge=1, le=_MAX_THREAD_ID)
+) -> dict[str, object]:
+    """Dialog data for the manual "Start return" action (sub-project C).
+
+    Read-only: one live Shopify order read (ownership-checked) + one returns read (only for a
+    delivered order, which is the only case a return can be recorded). Returns the eligibility
+    result in plain words, any existing exchange or open return (so the panel refuses instead of
+    offering a return), the still-returnable lines with their remaining returnable quantity, and the
+    reason list. Rate-limited 60/minute (same as the sibling order-details prefill). Not audited:
+    like every other admin GET in this router, reads carry no audit line -- only mutations do.
+
+    Gated by the server-side ``return_button`` switch (security M2, default OFF): while off this
+    refuses with 409 BEFORE any Shopify call, so the feature cannot be driven even by a crafted
+    request. Only the manual-return feature is gated; the exchange / size-change open-return guards
+    are untouched (they only read returns)."""
+    c = get_container()
+    if not await _return_button_enabled(c):
+        raise HTTPException(
+            status_code=409, detail={"error": "return button disabled", "enabled": False}
+        )
+    auth = await _resolve_order_for_thread(c, thread_id, order_name)
+    if auth is None:
+        raise HTTPException(status_code=404, detail="order not found")
+    try:
+        dialog = await build_return_dialog(c, auth)
+        dialog["enabled"] = True
+        return dialog
+    except ReturnStoreError as exc:
+        # Same status + message style as the POST's ReturnStoreError branch (502), so the two
+        # endpoints report an exchange-store read failure identically.
+        raise HTTPException(
+            status_code=502, detail="Could not read the order's exchange state."
+        ) from exc
+    except ShopifyThrottled as exc:
+        raise HTTPException(status_code=503, detail="Shopify is busy right now.") from exc
+    except ShopifyError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Shopify.") from exc
+
+
+@admin_router.post("/orders/{order_name}/return", dependencies=[Depends(require_admin)])
+@limiter.limit("30/minute")
+async def create_return_start(
+    request: Request, order_name: str, body: ReturnStartRequest, response: Response
+) -> dict[str, object]:
+    """Record a Shopify return from the order panel -- an audited admin override of the store's
+    no-returns-after-delivery policy. Deterministic admin action, no LLM, and NO refund / restock /
+    customer WhatsApp message anywhere (owner decision): the return is recorded and nothing is sent.
+
+    Re-fetches the order LIVE and ownership-checks it (single non-enumerable 404) before anything.
+    Four hard refusals (409, none overridable): not delivered, cancelled, an exchange already exists
+    for the order (shown), or an OPEN Shopify return already exists (shown). Each requested line is
+    re-validated against the LIVE returnable set: a foreign/non-returnable line or a quantity above
+    the remaining returnable amount is a 422; the return commits only after Shopify confirms. EVERY
+    branch is audited with ``override=policy`` (this is a policy override by definition).
+
+    Gated by the server-side ``return_button`` switch (security M2, default OFF): while off this
+    refuses with an audited 409 BEFORE resolving the order, so NO Shopify call is made and nothing
+    can be created. Only the manual-return feature is gated."""
+    c = get_container()
+    if not await _return_button_enabled(c):
+        _audit(
+            "return_start",
+            "disabled",
+            resource=_sanitize_path(f"order:{order_name}"),
+            detail="override=policy",
+        )
+        response.status_code = 409
+        return {"ok": False, "error": "return button disabled", "enabled": False}
+    auth = await _resolve_order_for_thread(c, body.thread_id, order_name)
+    if auth is None:
+        _audit(
+            "return_start", "failure", resource=f"thread:{body.thread_id}", detail="override=policy"
+        )
+        raise HTTPException(status_code=404, detail="order not found")
+    res = _sanitize_path(f"order:{auth.order.name}")
+    ov = "override=policy"
+    try:
+        outcome = await start_return(c, auth, body)
+    except ReturnCancelled as exc:
+        _audit("return_start", "cancelled", resource=res, detail=ov)
+        response.status_code = 409
+        return {"ok": False, "error": exc.reason}
+    except ReturnNotDelivered as exc:
+        _audit("return_start", "not_delivered", resource=res, detail=ov)
+        response.status_code = 409
+        return {"ok": False, "error": exc.reason}
+    except ReturnExchangeExists as exc:
+        _audit("return_start", "exchange_exists", resource=res, detail=ov)
+        response.status_code = 409
+        return {
+            "ok": False,
+            "already_exchanged": exchange_summary(exc.existing),
+            "error": (
+                "An exchange request already exists for this order. "
+                "A return and an exchange cannot both be recorded."
+            ),
+        }
+    except ReturnAlreadyOpen as exc:
+        _audit("return_start", "already_open", resource=res, detail=ov)
+        response.status_code = 409
+        return {
+            "ok": False,
+            "open_return": return_dict(exc.existing),
+            "error": "This order already has an open return.",
+        }
+    except ReturnStartInvalid as exc:
+        _audit("return_start", "invalid", resource=res, detail=ov)
+        raise HTTPException(status_code=422, detail={"error": exc.message}) from exc
+    except ReturnStoreError:
+        _audit("return_start", "store_error", resource=res, detail=ov)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": "Could not read the order's exchange state. Nothing was created.",
+        }
+    except ReturnReasonUnavailable:
+        # A return reason could not be resolved to a live ReturnReasonDefinition id (missing/deleted
+        # handle). Fail closed: returnCreate was NEVER sent, so nothing was created. The handles are
+        # internal -- never leaked; show a generic, actionable message and audit the override.
+        _audit("return_start", "reason_unresolved", resource=res, detail=ov)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": (
+                "Could not determine the return reason in Shopify. Nothing was created. "
+                "Please try again, or check the store's return reasons."
+            ),
+        }
+    except ShopifyThrottled:
+        _audit("return_start", "throttled", resource=res, detail=ov)
+        response.status_code = 503
+        return {"ok": False, "error": "Shopify is busy right now. Please try again in a moment."}
+    except ShopifyUserError as exc:
+        # Field-level validation messages are meant for display -- safe.
+        _audit("return_start", "shopify_error", resource=res, detail=ov)
+        response.status_code = 502
+        message = "; ".join(exc.messages)[:500] or "Shopify rejected the change."
+        return {"ok": False, "error": message}
+    except ShopifyGraphQLError as exc:
+        # A TOP-LEVEL GraphQL error may carry internal detail (incl. a missing-scope ACCESS_DENIED)
+        # -- never leak its text; log only the codes and show a generic message.
+        logger.warning("return_start top-level graphql error codes=%s", exc.codes)
+        _audit("return_start", "shopify_error", resource=res, detail=ov)
+        response.status_code = 502
+        return {"ok": False, "error": "Shopify rejected the change."}
+    except ShopifyError:
+        # Catch-all = a TRANSPORT/outage error (ShopifyUnavailable and friends), distinct from the
+        # GraphQL/userError branches above where Shopify answered and definitely rejected the write.
+        # The mutation (returnCreate) may already have reached Shopify, so the outcome is UNKNOWN --
+        # never claim "Nothing was created". Audit it as shopify_unconfirmed, and tell the admin to
+        # verify in Shopify admin before retrying (security L3).
+        _audit("return_start", "shopify_unconfirmed", resource=res, detail=ov)
+        response.status_code = 502
+        return {
+            "ok": False,
+            "error": (
+                "Could not confirm with Shopify. Check the order in Shopify admin before retrying."
+            ),
+        }
+    detail = _sanitize_path(
+        f"override=policy return={outcome.return_info.gid} items={len(outcome.items)}"
+    )
+    _audit("return_start", "success", resource=res, detail=detail)
+    result: dict[str, object] = {"ok": True, "return": return_dict(outcome.return_info)}
+    if not outcome.confirmed:
+        result["saved_unconfirmed"] = True
+        result["note"] = _SAVED_UNCONFIRMED_NOTE
+    return result
 
 
 def _shopify_action_error(
@@ -1889,9 +2134,7 @@ async def cancel_order_action(
         outcome = await apply_cancel(c, auth, body)
     except CancelAlreadyCancelled as exc:
         _audit("order_cancel", "refused", resource=res, detail="reason=already_cancelled")
-        raise HTTPException(
-            status_code=409, detail="This order is already cancelled."
-        ) from exc
+        raise HTTPException(status_code=409, detail="This order is already cancelled.") from exc
     except CancelAlreadyPending as exc:
         _audit("order_cancel", "refused", resource=res, detail="reason=cancel_pending")
         raise HTTPException(status_code=409, detail=exc.hint) from exc

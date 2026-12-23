@@ -21,6 +21,12 @@ KIND_DB_ERROR = "db_error"
 KIND_TURN_TIMEOUT = "turn_timeout"
 KIND_TURN_FALLBACK = "turn_fallback"
 KIND_SLOW_TURN = "slow_turn"
+# The open-return reverse-rule read was denied for a MISSING read_returns scope, so the surface
+# FAILED CLOSED (refused the exchange / size change). Deliberately NOT one of
+# health_rules.TURN_KINDS: it is an owner-visible/traceable scope-loss signal, not a turn failure,
+# so it must never count toward the turn_degraded alert (security M1/M5). Recorded by all three
+# reverse-rule surfaces (admin exchange, customer exchange, size-change tap) when scope is denied.
+KIND_RETURN_SCOPE_DENIED = "return_scope_denied"
 
 _MAX_DETAIL = 200
 _RECORD_TIMEOUT_SECONDS = 1.0

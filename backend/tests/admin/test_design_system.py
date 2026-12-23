@@ -130,3 +130,15 @@ def test_section_head_aligns_button_on_heading_baseline(client: TestClient) -> N
 def test_cancel_order_confirm_is_danger_styled(client: TestClient) -> None:
     body = _rule_for(client.get("/admin/ui/chats.css").text, "#order-cancel .oe-save-btn")
     assert "var(--c-danger)" in body
+
+
+def test_chats_js_marks_admin_sent_bubbles(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    assert re.search(r'entry\.sender === "admin"\) div\.classList\.add\("bubble-admin"\)', js)
+
+
+def test_admin_bubble_has_gold_edge_and_readable_label(client: TestClient) -> None:
+    css = client.get("/admin/ui/chats.css").text
+    assert "border-left: 3px solid var(--c-gold)" in _rule_for(css, ".bubble-admin")
+    assert "var(--c-gold-text)" in _rule_for(css, ".bubble-out.bubble-admin .bubble-label")
+    assert re.search(r"--c-gold-text:\s*#[0-9a-f]{6}", client.get("/admin/ui/tokens.css").text)

@@ -76,6 +76,9 @@
     .bubble-out .bubble-label, .bubble-out .bubble-ts, .bubble-out .bubble-status,
     .bubble-out .tmpl-footer, .bubble-out .tmpl-header-placeholder { color: var(--c-text); }
     .bubble-out .bubble-status-error { color: var(--c-danger); }
+    /* admin-sent: gold edge; label uses --c-gold-text (5.0:1 on the bot tint, brand gold is 2.1:1) */
+    .bubble-admin { border-left: 3px solid var(--c-gold); }
+    .bubble-out.bubble-admin .bubble-label { color: var(--c-gold-text); }
     .bubble-image { max-width: 240px; border-radius: var(--r-md); display: block; margin-top: 4px; }
     .tmpl-header-img { max-width: 240px; width: 100%; border-radius: var(--r-sm); display: block;
       margin-bottom: .35rem; }

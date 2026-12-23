@@ -232,7 +232,7 @@
     .oe-save-btn:disabled { opacity: .45; cursor: not-allowed; }
     /* Cancel-order confirm (order_cancel.js reuses oe-save-btn inside #order-cancel). */
     #order-cancel .oe-save-btn { background: var(--c-danger); }
-    #order-cancel .oe-save-btn:hover:not(:disabled) { background: #861f19; }
+    #order-cancel .oe-save-btn:hover:not(:disabled) { background: var(--c-danger-hover); }
     .oe-field { margin-bottom: .6rem; }
     .oe-label { display: block; font-size: .75rem; color: var(--c-muted); margin-bottom: .2rem; }
     .oe-input { font-size: .8rem; padding: .4rem .5rem; }

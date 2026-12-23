@@ -13,7 +13,7 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; color: var(--c-
 .btn-ghost { background: transparent; color: var(--c-primary); border-color: var(--c-primary); }
 .btn-ghost:hover:not(:disabled) { background: var(--c-primary-tint); }
 .btn-danger { background: var(--c-danger); }
-.btn-danger:hover:not(:disabled) { background: #861f19; }
+.btn-danger:hover:not(:disabled) { background: var(--c-danger-hover); }
 .btn-sm { padding: 0.25rem 0.7rem; font-size: 0.78rem; }
 
 input, select, textarea { font: inherit; width: 100%; padding: 0.5rem 0.7rem;

@@ -25,7 +25,7 @@ def test_tokens_define_brand_palette(client: TestClient) -> None:
         assert value in css
 
 
-@pytest.mark.parametrize("path", ["tokens.css", "base.css"])
+@pytest.mark.parametrize("path", ["tokens.css", "base.css", "chats.css", "admin.css"])
 def test_css_has_no_external_urls(client: TestClient, path: str) -> None:
     css = client.get(f"/admin/ui/{path}").text
     assert not re.search(r"https?://|//fonts\.", css)
@@ -200,9 +200,7 @@ def test_narrow_viewport_media_query_shrinks_side_panes(client: TestClient) -> N
 def test_base_inputs_keep_a_visible_focus_ring(client: TestClient) -> None:
     css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/base.css").text, flags=re.S)
     assert "outline: none" not in css
-    ring = _rule_for(
-        css, "input:focus-visible, select:focus-visible, textarea:focus-visible"
-    )
+    ring = _rule_for(css, "input:focus-visible, select:focus-visible, textarea:focus-visible")
     assert "outline: 2px solid var(--c-focus)" in ring
 
 
@@ -222,3 +220,27 @@ def test_action_section_heads_have_gap_to_content(client: TestClient) -> None:
             assert "margin-bottom: var(--s-3)" in body
             return
     raise AssertionError("no spacing rule for fulfil/paid/cancel heads")
+
+
+def test_danger_hover_colour_lives_only_in_tokens(client: TestClient) -> None:
+    assert _token(client, "--c-danger-hover") == "#861f19"
+    for path in ("base.css", "chats.css", "admin.css"):
+        assert "#861f19" not in client.get(f"/admin/ui/{path}").text.lower()
+    assert "var(--c-danger-hover)" in client.get("/admin/ui/base.css").text
+    assert "var(--c-danger-hover)" in client.get("/admin/ui/chats.css").text
+
+
+def test_every_knowledge_tab_button_carries_the_data_kind_admin_js_reads(
+    client: TestClient,
+) -> None:
+    js = client.get("/admin/ui/admin.js").text
+    html = client.get("/admin/ui/index.html").text
+    assert '"pane-" + btn.dataset.kind' in js
+    tabs = re.search(r'<div class="tabs">(.*?)</div>', html, flags=re.S)
+    assert tabs
+    buttons = re.findall(r"<button\b[^>]*>", tabs.group(1))
+    assert buttons
+    for tag in buttons:
+        m = re.search(r'data-kind="([a-z_]+)"', tag)
+        assert m, tag
+        assert f'id="pane-{m.group(1)}"' in html

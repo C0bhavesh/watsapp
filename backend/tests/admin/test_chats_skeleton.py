@@ -98,3 +98,19 @@ def test_header_bar_is_labelled_region_and_primary_is_hidden_by_default(
 
 def test_order_body_starts_hidden(client: TestClient) -> None:
     assert re.search(r'id="order-body"[^>]*\bhidden\b', _html(client))
+
+
+def test_header_bar_lives_inside_app_bar_after_the_nav(client: TestClient) -> None:
+    html = _html(client)
+    bar_start = html.index('<header id="app-bar">')
+    bar_end = html.index("</header>", bar_start)
+    bar = html[bar_start:bar_end]
+    assert bar.index("<img") < bar.index("<nav") < bar.index('id="chat-header"')
+    assert 'aria-label="Customer and order"' in bar
+    assert "Settings" in bar and 'id="bar-primary"' in bar
+
+
+def test_chats_grid_has_no_separate_header_row(client: TestClient) -> None:
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
+    assert re.search(r"grid-template-rows:\s*64px minmax\(0, 1fr\)", css)
+    assert "grid-row: 3" not in css and "span 2" not in css

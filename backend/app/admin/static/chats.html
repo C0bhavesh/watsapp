@@ -24,6 +24,32 @@
         <a href="/admin/ui/chats.html" aria-current="page">Chats</a>
         <a href="/admin/ui/">Settings</a>
       </nav>
+      <div id="chat-header" role="region" aria-label="Customer and order">
+        <div class="bar-who">
+          <span id="chat-header-phone"></span>
+          <span id="chat-header-number"></span>
+        </div>
+        <span id="bar-sep" class="bar-sep" aria-hidden="true" hidden></span>
+        <div id="bar-order" class="bar-order" hidden>
+          <span id="bar-order-name"></span>
+          <span id="bar-pay"></span>
+        </div>
+        <span id="bar-amount" hidden></span>
+        <span id="bar-dots" class="bar-dots" role="img" hidden></span>
+        <span id="bar-stage" hidden></span>
+        <span class="bar-grow"></span>
+        <span id="chat-header-actions">
+          <span id="no-ai-indicator" style="display:none">No AI</span>
+          <span class="bar-more">
+            <button id="bar-more" type="button" hidden aria-expanded="false" aria-controls="bar-more-menu">More</button>
+            <div id="bar-more-menu" hidden>
+              <button id="no-more-ai-btn" style="display:none">No more AI</button>
+              <button id="resume-ai-btn" style="display:none">Resume AI</button>
+            </div>
+          </span>
+          <button id="bar-primary" type="button" hidden></button>
+        </span>
+      </div>
     </header>
     <div id="thread-list-pane">
       <div id="queue-toolbar">
@@ -37,32 +63,6 @@
       <div id="thread-list"></div>
       <button id="load-older-btn" style="display:none">Load older chats</button>
       <div class="status" id="list-status" aria-live="polite"></div>
-    </div>
-    <div id="chat-header" role="region" aria-label="Customer and order">
-      <div class="bar-who">
-        <span id="chat-header-phone"></span>
-        <span id="chat-header-number"></span>
-      </div>
-      <span id="bar-sep" class="bar-sep" aria-hidden="true" hidden></span>
-      <div id="bar-order" class="bar-order" hidden>
-        <span id="bar-order-name"></span>
-        <span id="bar-pay"></span>
-      </div>
-      <span id="bar-amount" hidden></span>
-      <span id="bar-dots" class="bar-dots" role="img" hidden></span>
-      <span id="bar-stage" hidden></span>
-      <span class="bar-grow"></span>
-      <span id="chat-header-actions">
-        <span id="no-ai-indicator" style="display:none">No AI</span>
-        <span class="bar-more">
-          <button id="bar-more" type="button" hidden aria-expanded="false" aria-controls="bar-more-menu">More</button>
-          <div id="bar-more-menu" hidden>
-            <button id="no-more-ai-btn" style="display:none">No more AI</button>
-            <button id="resume-ai-btn" style="display:none">Resume AI</button>
-          </div>
-        </span>
-        <button id="bar-primary" type="button" hidden></button>
-      </span>
     </div>
     <div id="chat-pane">
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>

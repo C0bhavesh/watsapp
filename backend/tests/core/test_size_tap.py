@@ -315,34 +315,56 @@ async def test_open_return_between_offer_and_tap_refuses_no_mutation(
     master_key: str, sends, handovers
 ) -> None:
     # A return was opened on the order between the size offer and the Confirm tap. The reverse rule
-    # (shared classify_open_return) must refuse with the fixed customer message and perform NO edit,
-    # no tag, no case -- a return and a size change are mutually exclusive on one order.
+    # (shared classify_open_return) must refuse and perform NO edit and NO tag -- a return and a
+    # size change are mutually exclusive on one order. On refusal a case is OPENED / handed off
+    # (finding 2) with the OPEN-variant copy (which may say a return is already open), and an error
+    # audit row (reason open_return) is written BEFORE any claim -- no claim leaked, no edit.
     shopify = SizeShopify(_size_order(), return_ctx=_OPEN_RETURNS)
     c = await _container_on(master_key, shopify)
     await dispatch_button(c, _button(CONFIRM))
     assert sends.last_text == copy_for("size_change_blocked_open_return", "en")
     assert shopify.return_reads == [GID]
     assert shopify.edit_calls == [] and shopify.add_tags_calls == []
-    assert c.ingest.order_actions == [] and handovers == []
+    assert handovers == [OWNER]
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "open_return" in detail
 
 
 async def test_unavailable_return_read_refuses_no_mutation(
     master_key: str, sends, handovers
 ) -> None:
     # The returns read fails on a throttle/transport error (UNKNOWN state) -> fail closed: refuse
-    # the size change rather than silently mutate an order that may have an open return.
+    # the size change rather than silently mutate an order that may have an open return. A case is
+    # opened / handed off (finding 2) with the NEUTRAL copy -- it must NOT claim a return is open,
+    # only that the size cannot be changed now. Error audit row reason return_check_unavailable.
     shopify = SizeShopify(_size_order(), return_raises=ShopifyUnavailable("returns down"))
     c = await _container_on(master_key, shopify)
     await dispatch_button(c, _button(CONFIRM))
-    assert sends.last_text == copy_for("size_change_blocked_open_return", "en")
-    assert shopify.edit_calls == [] and c.ingest.order_actions == [] and handovers == []
+    assert sends.last_text == copy_for("size_change_blocked_unavailable", "en")
+    assert shopify.edit_calls == [] and shopify.add_tags_calls == []
+    assert handovers == [OWNER]
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "return_check_unavailable" in detail
 
 
-async def test_scope_denied_return_read_proceeds_with_edit(
-    master_key: str, sends, handovers
+async def test_scope_denied_return_read_proceeds_with_edit_and_records_degraded_event(
+    master_key: str, sends, handovers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A missing-scope ACCESS_DENIED returns read degrades (same policy as the exchange surfaces):
-    # the size change proceeds as today until read_returns is granted.
+    # the size change proceeds as today until read_returns is granted. A single durable, owner-
+    # visible health event is recorded for the tap under the non-turn KIND_RETURN_CHECK_DEGRADED
+    # (findings 1 + 3) so it is traceable without polluting the turn_degraded alert.
+    from app.core.health import KIND_RETURN_CHECK_DEGRADED
+    from app.core.health_rules import TURN_KINDS
+
+    events: list[tuple[str, str]] = []
+
+    async def _fake_record(c, kind, detail="", severity="error") -> None:  # type: ignore[no-untyped-def]
+        events.append((kind, detail))
+
+    monkeypatch.setattr(order_actions, "record_event", _fake_record)
     shopify = SizeShopify(
         _size_order(),
         return_raises=ShopifyGraphQLError(["returns: access denied"], ("ACCESS_DENIED",)),
@@ -356,6 +378,8 @@ async def test_scope_denied_return_read_proceeds_with_edit(
         order="tavas1", product="Kurta", new="L"
     )
     assert handovers == []
+    assert events == [(KIND_RETURN_CHECK_DEGRADED, "size_change_return_check_degraded")]
+    assert KIND_RETURN_CHECK_DEGRADED not in TURN_KINDS
 
 
 async def test_line_gone_refuses_as_already_changed(master_key: str, sends, handovers) -> None:

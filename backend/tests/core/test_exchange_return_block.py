@@ -166,6 +166,36 @@ async def test_old_order_with_open_return_does_not_block_a_newer_eligible_order(
     assert GID in reader.seen
 
 
+async def test_eligible_return_reads_respect_the_concurrency_bound() -> None:
+    # finding 5: with many eligible orders the open-return reads are concurrent but bounded by
+    # Semaphore(_MAX_CONCURRENT_RETURN_READS) so a customer with several eligible orders cannot fan
+    # out an unbounded burst of Shopify reads. A slow fake reader records the max simultaneous
+    # in-flight reads; with 6 eligible orders it must never exceed the bound (3).
+    import asyncio
+
+    from app.core.conversation import _MAX_CONCURRENT_RETURN_READS
+
+    class _SlowCounting:
+        def __init__(self) -> None:
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def get_return_context(self, gid: str) -> ReturnContext:
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                self.in_flight -= 1
+            return ReturnContext(open_returns=(), returnable_line_items=())
+
+    reader = _SlowCounting()
+    orders = [_eligible(f"gid://shopify/Order/{i}") for i in range(6)]
+    decision = await _decide(reader, orders)
+    assert decision.reply is None
+    assert reader.max_in_flight <= _MAX_CONCURRENT_RETURN_READS == 3
+
+
 async def test_throttle_on_an_ineligible_order_does_not_hand_off() -> None:
     # item 1: an ineligible order is never read, so even a throttle on it cannot force a hand off.
     reader = _FakeReturns(error=ShopifyThrottled("busy"))
@@ -281,10 +311,10 @@ async def test_run_turn_declines_without_invoking_the_llm_or_creating_an_exchang
 async def test_run_turn_scope_denied_reaches_the_agent_and_records_a_degraded_event(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    events: list[str] = []
+    events: list[tuple[str, str]] = []
 
     async def _fake_record(c: object, kind: str, detail: str = "", severity: str = "error") -> None:
-        events.append(detail)
+        events.append((kind, detail))
 
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
     monkeypatch.setattr(conv, "classify_intent", lambda *a, **k: _intent("exchange"))
@@ -295,9 +325,14 @@ async def test_run_turn_scope_denied_reaches_the_agent_and_records_a_degraded_ev
     await conv.run_turn(h.c, event("exchange please", "wamid.deg"))
 
     # Scope-denied degrades to allow: the agent IS reached (the exchange proceeds as today) and a
-    # single owner-visible health event is recorded.
+    # single owner-visible health event is recorded -- under KIND_RETURN_CHECK_DEGRADED (security
+    # M1), NOT a TURN_KIND, so it can never drive the turn_degraded alert.
+    from app.core.health import KIND_RETURN_CHECK_DEGRADED
+    from app.core.health_rules import TURN_KINDS
+
     assert len(h.contexts) == 1
-    assert events.count("exchange_return_check_degraded") == 1
+    assert events == [(KIND_RETURN_CHECK_DEGRADED, "exchange_return_check_degraded")]
+    assert KIND_RETURN_CHECK_DEGRADED not in TURN_KINDS
 
 
 async def test_run_turn_unavailable_hands_off(

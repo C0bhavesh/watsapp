@@ -667,7 +667,13 @@ class ShopifyClient:
             codes: set[str] = set()
             if errors:
                 messages = [str(e.get("message", "")) for e in errors]
-                codes = {str(e.get("extensions", {}).get("code", "")) for e in errors}
+                # A malformed error entry may carry ``extensions: null`` (or a non-dict), so guard
+                # with ``or {}`` + an isinstance(dict) check before ``.get`` (never AttributeError).
+                codes = {
+                    str(ext.get("code", ""))
+                    for e in errors
+                    if isinstance((ext := e.get("extensions") or {}), dict)
+                }
                 if "THROTTLED" in codes:
                     raise ShopifyThrottled("; ".join(messages))
                 if data is None:

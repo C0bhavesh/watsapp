@@ -41,8 +41,21 @@ FLI_2 = "gid://shopify/FulfillmentLineItem/2"
 RETURN = f"/admin/orders/{ORDER_NAME}/return"
 
 
+def _set_return_button(value: str) -> None:
+    asyncio.run(get_container().config.set_plain("return_button", value))
+
+
 def login(client: TestClient) -> None:
+    """Log in AND enable the manual-return feature switch (security M2, default OFF): the feature
+    tests below all exercise the enabled behaviour. The dedicated off-switch tests use login_off."""
     assert client.post("/admin/login", json={"password": ADMIN_PW}).status_code == 200
+    _set_return_button("on")
+
+
+def login_off(client: TestClient) -> None:
+    """Log in with the manual-return switch left at its default OFF state."""
+    assert client.post("/admin/login", json={"password": ADMIN_PW}).status_code == 200
+    _set_return_button("off")
 
 
 def _delivered_fulfillment() -> Fulfillment:
@@ -141,8 +154,10 @@ class FakeShopify:
         self.refresh_error = refresh_error
         self.create_call: list = []
         self._created = False
+        self.reads = 0  # any Shopify read (order lookup or returns read) increments this
 
     async def get_order(self, gid: str) -> Order | None:
+        self.reads += 1
         if self.refresh_error is not None and self._created:
             raise self.refresh_error
         return self._order if self._order is not None and self._order.gid == gid else None
@@ -150,14 +165,17 @@ class FakeShopify:
     async def find_order_by_name(self, raw_name: str) -> Order | None:
         from app.shopify.models import normalize_order_name
 
+        self.reads += 1
         if self._order is not None and normalize_order_name(raw_name) == self._order.name:
             return self._order
         return None
 
     async def find_customer_orders_by_phone(self, phone_e164: str) -> list[Order]:
+        self.reads += 1
         return []
 
     async def get_return_context(self, gid: str) -> ReturnContext:
+        self.reads += 1
         if self.context_error is not None:
             raise self.context_error
         return self._context
@@ -521,6 +539,67 @@ def test_read_back_failure_marks_saved_unconfirmed(client: TestClient) -> None:
     assert body["ok"] is True
     assert body["saved_unconfirmed"] is True
     assert len(fake.create_call) == 1  # the return WAS created despite the read-back failure
+
+
+def test_transport_failure_after_mutation_is_ambiguous_not_nothing_created(
+    client: TestClient, caplog
+) -> None:
+    # security L3: a TRANSPORT/outage error from create_return (the mutation may have reached
+    # Shopify) has an UNKNOWN outcome. The admin message must NOT claim "Nothing was created"; it
+    # must tell the admin to check the order in Shopify admin before retrying, and the audit line
+    # records the ambiguous outcome (shopify_unconfirmed), not a plain error.
+    login(client)
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order(), create_error=ShopifyUnavailable("timeout mid-mutation"))
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(RETURN, json={"thread_id": tid, "items": [_item()]})
+    assert r.status_code == 502, r.text
+    error = r.json()["error"]
+    assert "Nothing was created" not in error
+    assert "Could not confirm with Shopify" in error and "Shopify admin" in error
+    assert "timeout" not in error  # the raw transport detail is never leaked
+    audit = [rec.getMessage() for rec in caplog.records if "return_start" in rec.getMessage()]
+    assert any("outcome=shopify_unconfirmed" in m and "override=policy" in m for m in audit), audit
+
+
+# --------------------------------------------------------------------------- off switch (M2)
+
+
+def test_switch_off_get_refuses_409_and_makes_no_shopify_call(client: TestClient) -> None:
+    login_off(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    r = client.get(f"{RETURN}?thread_id={tid}")
+    assert r.status_code == 409, r.text
+    assert fake.create_call == []  # no mutation
+    assert fake.reads == 0  # the gate is BEFORE any order resolution / Shopify read
+    detail = r.json()["detail"]
+    assert detail["enabled"] is False and "disabled" in detail["error"]
+
+
+def test_switch_off_post_refuses_409_and_creates_nothing(client: TestClient, caplog) -> None:
+    login_off(client)
+    tid = _thread_for(THREAD_PHONE)
+    fake = _install(_order())
+    with caplog.at_level("INFO", logger="app.admin"):
+        r = client.post(RETURN, json={"thread_id": tid, "items": [_item()]})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["ok"] is False and body["enabled"] is False
+    assert "disabled" in body["error"]
+    assert fake.create_call == [] and fake.reads == 0  # no mutation, no Shopify call at all
+    # The refusal is audited (override=policy, like every other return_start branch).
+    audit = [rec.getMessage() for rec in caplog.records if "return_start" in rec.getMessage()]
+    assert any("outcome=disabled" in m and "override=policy" in m for m in audit), audit
+
+
+def test_switch_on_get_carries_enabled_true(client: TestClient) -> None:
+    login(client)  # login() enables the switch
+    tid = _thread_for(THREAD_PHONE)
+    _install(_order())
+    r = client.get(f"{RETURN}?thread_id={tid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is True
 
 
 # --------------------------------------------------------------------------- pure units

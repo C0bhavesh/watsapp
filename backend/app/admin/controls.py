@@ -86,6 +86,14 @@ class AdminControls(BaseModel):
     # the live drill; while off the exchange agent behaves exactly as before (no offer, no button,
     # no edit) and the Confirm tap refuses to mutate. The feature's only mutation gate at runtime.
     size_change: Literal["off", "on"] = "off"
+    # Manual admin "Start return" feature (sub-project C), server-side kill switch (security M2).
+    # OFF by default: while off, GET/POST /admin/orders/{name}/return refuse with 409 and make NO
+    # Shopify call, and the panel hides the button. Only the manual-return FEATURE is gated -- the
+    # exchange / admin-exchange / size-change-tap open-return guards are unaffected (they only READ
+    # returns). Enable ONLY after the live Shopify return-schema check (returnCreate / ReturnInput /
+    # ReturnLineItemInput / ReturnReason / notifyCustomer:false). Toggle in the admin panel (no
+    # redeploy, no migration).
+    return_button: Literal["off", "on"] = "off"
     # The fallback image fills v2 image-header templates when a product has no photo.
     template_fallback_image_url: str = Field(default="", max_length=500)
 
@@ -144,6 +152,7 @@ _STR_KEYS: tuple[str, ...] = (
     "owner_alert_number",
     "llm_backup_model",
     "size_change",
+    "return_button",
     "template_fallback_image_url",
 )
 _INT_KEYS: tuple[str, ...] = (

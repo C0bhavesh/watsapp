@@ -236,6 +236,32 @@ def test_size_change_copy_has_no_emoji() -> None:
             assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
 
 
+# The open-return reverse-rule refusal variants on the size-change tap (sub-project C / finding 2).
+# "return word" per language: the OPEN variant names an open return; the NEUTRAL (unavailable)
+# variant must NOT -- the state is unknown, so it only says the size cannot be changed now.
+_RETURN_WORD = {"en": "return", "hinglish": "return", "hi": "रिटर्न", "gu": "રિટર્ન"}
+
+
+_SIZE_REFUSAL_KEYS = ("size_change_blocked_open_return", "size_change_blocked_unavailable")
+
+
+@pytest.mark.parametrize("key", _SIZE_REFUSAL_KEYS)
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_size_change_refusal_variants_present_no_emoji(key: str, language: str) -> None:
+    text = copy_for(key, language)
+    assert isinstance(text, str) and text.strip(), (key, language)
+    assert all(ord(ch) < 0x1F000 for ch in text), (key, language)
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "hinglish", "gu"])
+def test_size_change_open_variant_names_a_return_neutral_variant_does_not(language: str) -> None:
+    word = _RETURN_WORD[language]
+    assert word in copy_for("size_change_blocked_open_return", language), language
+    # The NEUTRAL variant (used when the returns read was UNAVAILABLE) must never claim a return is
+    # open -- it could not read one, so saying so would be a false statement to the customer.
+    assert word not in copy_for("size_change_blocked_unavailable", language), language
+
+
 # Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
 ADDRESS_KEYS_WITH_ORDER = [
     "address_confirmed",

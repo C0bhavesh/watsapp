@@ -627,6 +627,28 @@ _COPY: Final[dict[str, dict[str, str]]] = {
             "અમારી ટીમ આમાં તમારી મદદ કરશે."
         ),
     },
+    # Size-change confirm tap refused because the open-return reverse-rule read was UNAVAILABLE
+    # (throttle / transport / unreadable order) -- the state is UNKNOWN, so we fail closed. NEUTRAL
+    # copy: it must NOT claim a return is open (we could not read it), only that the size cannot be
+    # changed right now and the team will help. Fixed copy, no emoji. No mutation happens.
+    "size_change_blocked_unavailable": {
+        "en": (
+            "We cannot change the size on this order right now. "
+            "Our team will help you with this."
+        ),
+        "hi": (
+            "हम अभी इस ऑर्डर पर साइज़ नहीं बदल सकते। "
+            "हमारी टीम इसमें आपकी मदद करेगी।"
+        ),
+        "hinglish": (
+            "Hum abhi is order par size nahi badal sakte. "
+            "Hamari team isme aapki madad karegi."
+        ),
+        "gu": (
+            "અમે અત્યારે આ ઓર્ડર પર સાઇઝ બદલી શકતા નથી. "
+            "અમારી ટીમ આમાં તમારી મદદ કરશે."
+        ),
+    },
     # --- Address confirmation / change (Plan 3, 2026-12-20): fixed copy, never LLM-written.
     "address_confirmed": {
         "en": "Thank you! Your delivery address for order {order_name} is confirmed.",

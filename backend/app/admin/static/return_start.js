@@ -267,12 +267,13 @@
   // ----------------------------------------------------------------- public API
 
   // `order` is the mirror order dict from GET /admin/conversations/{id}; `ctx` supplies
-  // { threadId, reload }. Renders the collapsed "Start return" button into #order-return - but only
-  // for a delivered, non-cancelled order (the server re-checks eligibility too).
+  // { threadId, enabled, reload }. Renders the collapsed "Start return" button into #order-return -
+  // but only when the server-side return_button switch is ON (ctx.enabled, security M2, default OFF)
+  // AND for a delivered, non-cancelled order (the server re-checks eligibility + the switch too).
   function render(order, ctx) {
     const container = document.getElementById("order-return");
     if (!container) return;
-    if (!isReturnable(order)) {
+    if (!ctx.enabled || !isReturnable(order)) {
       container.innerHTML = "";
       container.style.display = "none";
       return;

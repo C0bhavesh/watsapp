@@ -21,6 +21,11 @@ KIND_DB_ERROR = "db_error"
 KIND_TURN_TIMEOUT = "turn_timeout"
 KIND_TURN_FALLBACK = "turn_fallback"
 KIND_SLOW_TURN = "slow_turn"
+# A degraded open-return reverse-rule check (the read_returns scope is missing, so the rule was
+# skipped and the flow allowed to proceed). Deliberately NOT one of health_rules.TURN_KINDS: it is
+# an owner-visible/traceable signal, not a turn failure, so it must never count toward the
+# turn_degraded alert (security M1). Recorded by the customer exchange path and the size-change tap.
+KIND_RETURN_CHECK_DEGRADED = "return_check_degraded"
 
 _MAX_DETAIL = 200
 _RECORD_TIMEOUT_SECONDS = 1.0

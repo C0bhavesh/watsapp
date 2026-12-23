@@ -71,6 +71,7 @@ from app.core.greeting_menu import (
     store_link_from_business,
 )
 from app.core.health import (
+    KIND_RETURN_CHECK_DEGRADED,
     KIND_SLOW_TURN,
     KIND_TURN_FALLBACK,
     KIND_TURN_TIMEOUT,
@@ -1717,9 +1718,12 @@ async def _agent_reply(
         )
         if decision.degraded_allow:
             # Owner-visible, once per turn: the reverse rule was skipped for a missing read_returns
-            # scope (the per-order warning is suppressed in the helper to avoid duplicates).
+            # scope (the per-order warning is suppressed in the helper to avoid duplicates). It is
+            # recorded under KIND_RETURN_CHECK_DEGRADED (NOT a TURN_KIND): a degraded return check
+            # is a traceable signal, never a turn failure, so it never drives the turn_degraded
+            # alert.
             await record_event(
-                c, KIND_TURN_FALLBACK, "exchange_return_check_degraded", severity="warning"
+                c, KIND_RETURN_CHECK_DEGRADED, "exchange_return_check_degraded", severity="warning"
             )
         if decision.reply is not None:
             return decision.reply

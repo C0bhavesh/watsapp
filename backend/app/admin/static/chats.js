@@ -37,6 +37,9 @@ async function api(path, method = "GET", body = null) {
 let currentThreadId = null;
 let currentPhone = null;
 let currentOrders = [];
+// Manual "Start return" feature switch (security M2), mirrored from the thread-detail response.
+// Default false so the button stays hidden until the server confirms the switch is ON.
+let returnButtonEnabled = false;
 // Tracks whether the currently-loaded thread is still inside the 24h reply window. Set by
 // loadThread; read by the send handler's finally so it re-enables Send only when a reply is allowed.
 let replyWithinWindow = false;
@@ -497,10 +500,12 @@ function renderOrderDetail(order) {
   }
 
   // Manual "Start return" action (return_start.js, sub-project C). Guarded like the others; the
-  // module itself only renders the button for a delivered, non-cancelled order.
+  // module itself only renders the button for a delivered, non-cancelled order AND only when the
+  // server-side return_button switch is ON (security M2, default OFF -> button hidden).
   if (window.ReturnStart) {
     window.ReturnStart.render(order, {
       threadId: currentThreadId,
+      enabled: returnButtonEnabled,
       reload: () => loadThread(currentThreadId, currentPhone),
     });
   }
@@ -707,6 +712,7 @@ async function loadThread(threadId, phone, silent = false) {
       }
       container.scrollTop = container.scrollHeight;
     }
+    returnButtonEnabled = data.return_button_enabled === true;
     renderOrderPanel(data.orders);
     const resumeBtn = el("resume-ai-btn");
     const noMoreAiBtn = el("no-more-ai-btn");

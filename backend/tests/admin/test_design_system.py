@@ -145,7 +145,8 @@ def test_admin_bubble_has_gold_edge_and_readable_label(client: TestClient) -> No
 
 
 def _token(client: TestClient, name: str) -> str:
-    m = re.search(rf"{re.escape(name)}:\s*(#[0-9a-fA-F]{{6}})", client.get("/admin/ui/tokens.css").text)
+    css = client.get("/admin/ui/tokens.css").text
+    m = re.search(rf"{re.escape(name)}:\s*(#[0-9a-fA-F]{{6}})", css)
     assert m, name
     return m.group(1).lower()
 

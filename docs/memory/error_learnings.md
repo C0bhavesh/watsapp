@@ -11,6 +11,11 @@
 ---
 <!-- entries below -->
 
+## [2026-12-23] Preserving focus across a list re-render also requires preserving scroll — opt in per call site
+**Mistake/Issue:** The thread list re-render clears its container with `innerHTML = ""`, which resets `scrollTop` to 0 and drops focus. After restoring focus to the same row, the 5s poll still snapped the list back to the top (focus restore scrolls nothing back; fixed in `61ee835`).
+**Correct:** Capture `scrollTop` before the clear and restore it after, then restore focus (only if a row had focus and still exists). Make it opt-in (`renderThreadRows(threads, keepScroll = false)`): poll, Refresh and "Load older" keep scroll; filter/search must still reset to top.
+**Pattern:** A re-render that clears a container loses focus AND scroll; once you preserve one, preserve the other, but decide per call site since some callers legitimately reset position.
+
 ## [2026-12-23] Extracting inline CSS from an HTML file broke tests that grep the HTML for CSS strings
 **Mistake/Issue:** Moving the inline `<style>` of `chats.html` into `chats.css` broke 4 existing tests that asserted CSS strings against the served HTML; they had to be repointed to `chats.css`.
 **Correct:** Before extracting CSS, grep `tests/` for assertions on the HTML's CSS content and repoint them in the same change.

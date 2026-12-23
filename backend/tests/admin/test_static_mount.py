@@ -1,3 +1,5 @@
+import re
+
 from fastapi.testclient import TestClient
 
 
@@ -154,12 +156,12 @@ def test_chats_js_calls_the_resume_endpoint(client: TestClient) -> None:
     assert "paused_until" in js
 
 
-def test_chats_page_has_no_more_ai_button_and_indicator(client: TestClient) -> None:
-    # "No more AI" mute (owner decision 2026-12-13): a button next to Resume AI plus a header
-    # "No AI" indication shown while the chat is muted.
+def test_chats_page_has_no_more_ai_button_pressed_when_muted(client: TestClient) -> None:
+    # "No more AI" mute (owner decision 2026-12-13): the No AI button sits above Resume AI in the
+    # header bar and shows the muted state itself (aria-pressed); there is no separate pill.
     html = client.get("/admin/ui/chats.html").text
-    assert 'id="no-more-ai-btn"' in html
-    assert 'id="no-ai-indicator"' in html
+    assert re.search(r'id="no-more-ai-btn"[^>]*aria-pressed="false"', html)
+    assert 'id="no-ai-indicator"' not in html
 
 
 def test_chats_js_calls_the_no_more_ai_endpoint(client: TestClient) -> None:
@@ -168,12 +170,12 @@ def test_chats_js_calls_the_no_more_ai_endpoint(client: TestClient) -> None:
     assert "no-more-ai-btn" in js
 
 
-def test_chats_js_uses_ai_muted_for_button_visibility(client: TestClient) -> None:
-    # Resume AI must stay visible for a muted chat; No more AI shows only when not already muted;
-    # the "No AI" indicator shows while muted.
+def test_chats_js_uses_ai_muted_for_button_state(client: TestClient) -> None:
+    # Both buttons always show; the muted state drives aria-pressed / aria-disabled through ChatBar.
     js = client.get("/admin/ui/chats.js").text
     assert "ai_muted" in js
-    assert "no-ai-indicator" in js
+    assert "ChatBar.setAi" in js
+    assert "no-ai-indicator" not in js
 
 
 def test_chats_js_has_no_ai_filter_chip_and_folds_into_human(client: TestClient) -> None:

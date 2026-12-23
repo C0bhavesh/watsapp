@@ -1,8 +1,7 @@
-// Draws the header bar (customer, order, amount, progress dots, one primary action).
+// Draws the header bar (customer, order, amount, progress dots, AI buttons).
 // All wording and rules come from ChatState; this file only maps the model onto the DOM.
 (function (root) {
   const byId = (id) => document.getElementById(id);
-  let primary = null; // the action currently shown on the primary button
 
   function setText(id, text) {
     const node = byId(id);
@@ -40,30 +39,18 @@
     renderDots(model);
     setText("bar-stage", model.stageLabel);
     byId("order-next-step").textContent = model.nextStep;
-
-    primary = model.primary;
-    const btn = byId("bar-primary");
-    btn.hidden = !primary;
-    btn.textContent = primary ? primary.label : "";
-    if (primary) btn.setAttribute("aria-describedby", "order-next-step");
-    else btn.removeAttribute("aria-describedby");
+    setAi(ChatState.aiControlsOf(thread || {}));
   }
 
-  function runPrimary() {
-    if (!primary) return;
-    if (primary.id === "track") {
-      // Only ever open a plain web link from the store's tracking data.
-      if (/^https?:\/\//i.test(primary.url)) window.open(primary.url, "_blank", "noopener,noreferrer");
-      return;
-    }
-    OrderTabs.select("fulfilment");
-    OrderTabs.focusFirstControl(primary.id === "exchange" ? "order-exchange" : "order-fulfil");
+  // The AI buttons belong to the chat, not the order. Both always show; the one that would do
+  // nothing is dimmed (aria-disabled, kept focusable), and a muted chat shows No AI as pressed.
+  function setAi(state) {
+    byId("bar-ai").hidden = false;
+    const mute = byId("no-more-ai-btn");
+    mute.setAttribute("aria-pressed", state.muted ? "true" : "false");
+    mute.setAttribute("aria-disabled", state.canMute ? "false" : "true");
+    byId("resume-ai-btn").setAttribute("aria-disabled", state.canResume ? "false" : "true");
   }
 
-  function init() {
-    byId("bar-primary").addEventListener("click", runPrimary);
-  }
-
-  root.ChatBar = { render };
-  if (typeof document !== "undefined") init();
+  root.ChatBar = { render, setAi };
 })(typeof window !== "undefined" ? window : globalThis);

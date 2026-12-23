@@ -126,6 +126,7 @@ const mkEl = (tag) => ({
   tag, children: [],
   appendChild(c) { this.children.push(c); },
   addEventListener() {},
+  setAttribute() {},
 });
 const document = { createElement: mkEl };
 

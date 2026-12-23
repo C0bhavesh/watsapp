@@ -713,7 +713,7 @@ async function loadThread(threadId, phone, silent = false) {
   const threadMeta = allThreads.find((t) => t.thread_id === threadId);
   if (isThreadSwitch) {
     // Instant header for the new thread; same-thread reloads leave the bar alone until
-    // renderOrderDetail re-draws it (no blanking, no lost focus on the primary button).
+    // renderOrderDetail re-draws it (no blanking).
     currentOrder = null;
     ChatBar.render(threadMeta || { phone: phone }, null);
   }
@@ -737,17 +737,11 @@ async function loadThread(threadId, phone, silent = false) {
     }
     returnButtonEnabled = data.return_button_enabled === true;
     renderOrderPanel(data.orders, isThreadSwitch);
-    const resumeBtn = el("resume-ai-btn");
-    const noMoreAiBtn = el("no-more-ai-btn");
-    const noAiIndicator = el("no-ai-indicator");
     const isPaused = (data.paused_until && new Date(data.paused_until) > new Date()) || data.case_open;
     const isMuted = !!data.ai_muted;
-    // "No more AI" mute (owner decision 2026-12-13). Resume AI clears BOTH the pause and the mute,
-    // so it is shown whenever either is active. "No more AI" offers muting only when not already
-    // muted; the "No AI" header indicator shows while the chat is muted.
-    resumeBtn.style.display = (isPaused || isMuted) ? "inline-block" : "none";
-    noMoreAiBtn.style.display = isMuted ? "none" : "inline-block";
-    noAiIndicator.style.display = isMuted ? "inline-block" : "none";
+    // "No more AI" mute (owner decision 2026-12-13). Resume AI clears BOTH the pause and the mute.
+    // Both header buttons always show; ChatState decides which one is dimmed as a no-op.
+    ChatBar.setAi(ChatState.aiControlsOf({ ai_muted: isMuted, ai_paused: isPaused }));
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
     // Remember the window state so the send handler's finally re-enables the button only when a
@@ -829,9 +823,8 @@ function distinctTemplateNames(threads) {
 }
 
 function renderTemplateFilter(container) {
-  // Appended after the chips so it wraps onto its own line with them at the narrow (~400px) pane
-  // width. Like the chips, this filter is purely client-side: it narrows the LOADED threads (see
-  // applyThreadFilters), it does not re-query the server. Options are the distinct template names
+  // Appended after the chips and the More filters dropdown. Like them, this filter is purely
+  // client-side: it narrows the LOADED threads (see applyThreadFilters), it does not re-query the server. Options are the distinct template names
   // seen across all loaded threads PLUS the current selection even when no loaded thread carries it
   // right now (a poll refreshing only newer rows must never drop the chosen option and silently
   // widen the view back to "All templates"); selection is restored from templateFilterValue.
@@ -843,6 +836,7 @@ function renderTemplateFilter(container) {
   const select = document.createElement("select");
   select.id = "template-filter";
   select.className = "template-filter";
+  select.setAttribute("aria-label", "Template");
   const allOpt = document.createElement("option");
   allOpt.value = "";
   allOpt.textContent = "All templates";
@@ -861,24 +855,50 @@ function renderTemplateFilter(container) {
   container.appendChild(select);
 }
 
+// "All" and "Unread" stay as chips; every other filter lives in one "More filters" dropdown so the
+// whole filter area (two chips + two selects) fits on a single line of the queue column.
+const CHIP_FILTER_IDS = ["all", "unread"];
+
+function filterLabel(f) {
+  // Count how many CURRENTLY LOADED threads match (recomputed on every render, since allThreads
+  // grows as pages/polls arrive). "All" never shows a count; a 0 count shows the plain label.
+  const count = f.id === "all" ? 0 : allThreads.filter(f.predicate).length;
+  return count > 0 ? f.label + " " + count : f.label;
+}
+
+function selectFilter(id) {
+  activeFilterId = id;
+  renderFilterChips();
+  renderThreadRows(applyThreadFilters(allThreads));
+}
+
 function renderFilterChips() {
   const container = el("thread-filters");
   container.innerHTML = "";
-  for (const f of FILTERS) {
+  for (const f of FILTERS.filter((x) => CHIP_FILTER_IDS.includes(x.id))) {
     const btn = document.createElement("button");
     btn.className = "filter-chip" + (f.id === activeFilterId ? " active" : "");
-    // Count how many CURRENTLY LOADED threads match this chip (recomputed on every render, since
-    // allThreads grows as pages/polls arrive). "All" never shows a count; a 0 count shows the plain
-    // label with no number (matching WhatsApp's own filter chips).
-    const count = f.id === "all" ? 0 : allThreads.filter(f.predicate).length;
-    btn.textContent = count > 0 ? f.label + " " + count : f.label;
-    btn.addEventListener("click", () => {
-      activeFilterId = f.id;
-      renderFilterChips();
-      renderThreadRows(applyThreadFilters(allThreads));
-    });
+    btn.textContent = filterLabel(f);
+    btn.addEventListener("click", () => selectFilter(f.id));
     container.appendChild(btn);
   }
+  const more = document.createElement("select");
+  more.id = "more-filters";
+  more.className = "more-filter" + (CHIP_FILTER_IDS.includes(activeFilterId) ? "" : " active");
+  more.setAttribute("aria-label", "More filters");
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "More filters";
+  more.appendChild(none);
+  for (const f of FILTERS.filter((x) => !CHIP_FILTER_IDS.includes(x.id))) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = filterLabel(f);
+    more.appendChild(opt);
+  }
+  more.value = CHIP_FILTER_IDS.includes(activeFilterId) ? "" : activeFilterId;
+  more.addEventListener("change", () => selectFilter(more.value || "all"));
+  container.appendChild(more);
   renderTemplateFilter(container);
 }
 
@@ -950,15 +970,7 @@ function markActiveThreadRow(threadId) {
   });
 }
 
-// Lanes the operator collapsed; survives the full re-render done on every poll/page/filter change.
-const collapsedLanes = new Set();
-
-function visibleThreadRows() {
-  return [...el("thread-list").querySelectorAll(".lane:not(.collapsed) .thread-row")];
-}
-
-// Enter/Space run the same activation as a click; arrows/Home/End move focus between the visible rows
-// in visual order across lanes (no wrap; rows of a collapsed lane are skipped).
+// Enter/Space run the same activation as a click; arrows/Home/End move focus between rows (no wrap).
 function onThreadRowKeydown(e, row, activate) {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   let target = null;
@@ -967,12 +979,10 @@ function onThreadRowKeydown(e, row, activate) {
     activate();
     return;
   }
-  const rows = visibleThreadRows();
-  const i = rows.indexOf(row);
-  if (e.key === "ArrowDown") target = rows[i + 1] || null;
-  else if (e.key === "ArrowUp") target = rows[i - 1] || null;
-  else if (e.key === "Home") target = rows[0] || null;
-  else if (e.key === "End") target = rows[rows.length - 1] || null;
+  if (e.key === "ArrowDown") target = row.nextElementSibling;
+  else if (e.key === "ArrowUp") target = row.previousElementSibling;
+  else if (e.key === "Home") target = row.parentElement.firstElementChild;
+  else if (e.key === "End") target = row.parentElement.lastElementChild;
   else return;
   e.preventDefault();
   if (target) target.focus();
@@ -1035,44 +1045,10 @@ function renderThreadRows(threads, keepScroll = false) {
   const focusedThreadId = focusedRow ? focusedRow.dataset.threadId : null;
   let rowToFocus = null;
   list.innerHTML = "";
-  for (const group of ChatState.groupByLane(threads)) {
-    const lane = document.createElement("section");
-    lane.className = "lane lane-" + group.id + (collapsedLanes.has(group.id) ? " collapsed" : "");
-    lane.dataset.lane = group.id;
-    const title = document.createElement("h2");
-    title.className = "lane-title";
-    const head = document.createElement("button");
-    head.className = "lane-head";
-    head.type = "button";
-    head.setAttribute("aria-expanded", collapsedLanes.has(group.id) ? "false" : "true");
-    head.setAttribute("aria-controls", "lane-rows-" + group.id);
-    const laneName = document.createElement("span");
-    laneName.className = "lane-name";
-    laneName.textContent = group.label;
-    const laneCount = document.createElement("span");
-    laneCount.className = "lane-count";
-    laneCount.textContent = String(group.threads.length);
-    head.appendChild(laneName);
-    head.appendChild(laneCount);
-    head.addEventListener("click", () => {
-      const nowCollapsed = !lane.classList.contains("collapsed");
-      lane.classList.toggle("collapsed", nowCollapsed);
-      if (nowCollapsed) collapsedLanes.add(group.id);
-      else collapsedLanes.delete(group.id);
-      head.setAttribute("aria-expanded", nowCollapsed ? "false" : "true");
-    });
-    title.appendChild(head);
-    lane.appendChild(title);
-    const rowsBox = document.createElement("div");
-    rowsBox.className = "lane-rows";
-    rowsBox.id = "lane-rows-" + group.id;
-    for (const t of group.threads) {
-      const row = buildThreadRow(t);
-      rowsBox.appendChild(row);
-      if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
-    }
-    lane.appendChild(rowsBox);
-    list.appendChild(lane);
+  for (const t of threads) {
+    const row = buildThreadRow(t);
+    list.appendChild(row);
+    if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
   }
   if (keepScroll) list.scrollTop = savedScroll;
   if (rowToFocus) rowToFocus.focus({ preventScroll: true });
@@ -1085,8 +1061,7 @@ async function loadThreadList() {
   // to us, or its own first-page fetch is about to fail before ever reaching autoLoadRemainingThreads).
   loadingOlder = false;
   updateLoadOlderButton();
-  // A fresh load of the FIRST page (initial load or a search-term change -- NOT the Refresh button,
-  // which calls refreshFirstPage() instead). Resets the paging state -- any previously appended
+  // A fresh load of the FIRST page (initial load or a search-term change). Resets the paging state -- any previously appended
   // older pages are discarded and re-fetched on demand.
   try {
     const body = await api(conversationsUrl({ q: currentQuery }));
@@ -1216,20 +1191,6 @@ async function loadOlderThreads() {
   }
 }
 
-async function refreshFirstPage() {
-  // Refresh the newest page WITHOUT resetting: merge the fresh first-page rows into the loaded set
-  // (mergeThreads keeps every "Load older" page already appended) and leave the paging cursor
-  // (nextCursor/hasMore, which belong to the DEEPEST loaded page) untouched. Used by the Refresh
-  // button so a manual refresh never silently discards the operator's scroll depth.
-  const body = await api(conversationsUrl({ q: currentQuery }));
-  allThreads = mergeThreads(allThreads, body.threads);
-  listSnapshotKey = threadListKey(body.threads);
-  renderThreadRows(applyThreadFilters(allThreads), true);
-  renderFilterChips();
-  refreshHeaderBar();
-  el("list-status").textContent = "";
-}
-
 let searchDebounce = null;
 el("thread-search").addEventListener("input", () => {
   // Debounce: search is a server round trip now, so don't fire one per keystroke.
@@ -1242,25 +1203,14 @@ el("thread-search").addEventListener("input", () => {
 
 el("load-older-btn").addEventListener("click", loadOlderThreads);
 
-el("refresh-btn").addEventListener("click", async () => {
-  try {
-    await refreshFirstPage();
-  } catch (e) {
-    el("list-status").textContent = e.message;
-  }
-  if (currentThreadId !== null) {
-    await loadThread(currentThreadId, currentPhone);
-  }
-});
-
 el("resume-ai-btn").addEventListener("click", async () => {
-  if (currentThreadId === null) return;
+  if (currentThreadId === null || el("resume-ai-btn").getAttribute("aria-disabled") === "true") return;
   await api("/admin/conversations/" + encodeURIComponent(currentThreadId) + "/resume", "POST");
   await loadThread(currentThreadId, currentPhone);
 });
 
 el("no-more-ai-btn").addEventListener("click", async () => {
-  if (currentThreadId === null) return;
+  if (currentThreadId === null || el("no-more-ai-btn").getAttribute("aria-disabled") === "true") return;
   await api("/admin/conversations/" + encodeURIComponent(currentThreadId) + "/no-more-ai", "POST");
   await loadThread(currentThreadId, currentPhone);
 });

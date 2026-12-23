@@ -5,18 +5,18 @@ from fastapi.testclient import TestClient
 
 CHATS_IDS = (
     "app chat-empty chat-header chat-header-actions chat-header-phone chat-messages chat-pane "
-    "emoji-btn emoji-popup list-status load-older-btn no-ai-indicator no-more-ai-btn "
+    "emoji-btn emoji-popup list-status load-older-btn no-more-ai-btn "
     "order-cancel order-customer order-detail order-empty order-exchange order-exchange-start "
     "order-fulfil order-items-edit order-number order-paid order-panel order-products "
-    "order-return order-select order-tags refresh-btn reply-bar reply-input reply-send-btn "
+    "order-return order-select order-tags reply-bar reply-input reply-send-btn "
     "reply-status resume-ai-btn template-btn template-dialog template-dialog-body "
     "template-dialog-close template-dialog-header template-dialog-inner thread-filters thread-list "
-    "thread-list-header thread-list-pane thread-search thread-status "
+    "thread-list-pane thread-search thread-status "
     "app-bar queue-toolbar order-next-step order-pick order-body order-tabs "
     "tabbtn-customer tabbtn-items tabbtn-fulfilment tabbtn-tags "
     "tab-customer tab-items tab-fulfilment tab-tags "
     "chat-header-number bar-order bar-order-name bar-pay bar-amount bar-dots bar-stage "
-    "bar-primary ai-controls"
+    "bar-ai"
 ).split()
 
 INDEX_IDS = (

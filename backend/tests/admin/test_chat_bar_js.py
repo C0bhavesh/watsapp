@@ -1,4 +1,4 @@
-"""Behaviour of chat_bar.js (primary action, bar content) with a tiny stub DOM under node."""
+"""Behaviour of chat_bar.js (bar content, AI buttons) with a tiny stub DOM under node."""
 # ruff: noqa: E501
 
 import json
@@ -31,33 +31,31 @@ function mk(id, parent) {
   return e;
 }
 for (const id of ["chat-header-phone", "chat-header-number", "bar-order", "bar-sep", "bar-order-name",
-  "bar-pay", "bar-amount", "bar-dots", "bar-stage", "order-next-step", "bar-primary"]) mk(id);
-const opened = [], tabs = [], focusedIds = [];
+  "bar-pay", "bar-amount", "bar-dots", "bar-stage", "order-next-step", "bar-ai", "no-more-ai-btn",
+  "resume-ai-btn"]) mk(id);
+els["bar-ai"].hidden = true;
 globalThis.document = { getElementById: (id) => els[id], createElement: () => mk("x" + Math.random()),
   handlers: {}, addEventListener(t, f) { (this.handlers[t] = this.handlers[t] || []).push(f); } };
 globalThis.window = globalThis;
-globalThis.window.open = (...a) => opened.push(a);
-globalThis.OrderTabs = { select: (t) => tabs.push(t), focusFirstControl: (id) => focusedIds.push(id) };
 let model = {};
-globalThis.ChatState = { barModel: () => model };
+globalThis.ChatState = { barModel: () => model, aiControlsOf: (t) => ({ muted: !!t.m, canMute: !t.m, canResume: !!(t.m || t.r) }) };
 eval(fs.readFileSync(process.argv[1], "utf8"));
 const base = { name: "A", phone: "1", hasOrder: true, orderName: "#1", payLine: "", amount: "", stageLabel: "",
   dots: [], nextStep: "" };
 const out = {};
-function press(primary) {
-  model = { ...base, primary };
-  ChatBar.render({}, {});
-  els["bar-primary"].fire("click", {});
-}
-press({ id: "track", label: "Track parcel", url: "javascript:alert(1)" });
-out.badOpened = opened.length;
-press({ id: "track", label: "Track parcel", url: "https://t.example/x" });
-out.goodOpened = opened.length ? opened[0] : null;
-press({ id: "exchange", label: "Process exchange" });
-out.tabs = tabs; out.focusedIds = focusedIds;
-model = { ...base, hasOrder: false, primary: null };
-ChatBar.render({}, null);
+const snap = () => ({ hidden: els["bar-ai"].hidden, pressed: els["no-more-ai-btn"].attrs["aria-pressed"],
+  muteDisabled: els["no-more-ai-btn"].attrs["aria-disabled"], resumeDisabled: els["resume-ai-btn"].attrs["aria-disabled"] });
+model = { ...base, hasOrder: false };
+ChatBar.render({}, null);  // a thread with no orders still gets the AI buttons
 out.sepHidden = els["bar-sep"].hidden;
+out.noOrder = snap();
+model = base;
+ChatBar.render({ m: true }, {});
+out.muted = snap();
+ChatBar.render({ r: true }, {});
+out.paused = snap();
+ChatBar.setAi({ muted: false, canMute: true, canResume: false });
+out.reset = snap();
 out.noMore = typeof ChatBar.syncMore;
 console.log(JSON.stringify(out));
 """
@@ -74,8 +72,9 @@ def test_chat_bar_behaviour() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["badOpened"] == 0
-    assert out["goodOpened"] == ["https://t.example/x", "_blank", "noopener,noreferrer"]
-    assert out["tabs"] == ["fulfilment"] and out["focusedIds"] == ["order-exchange"]
     assert out["sepHidden"] is True
+    assert out["noOrder"] == {"hidden": False, "pressed": "false", "muteDisabled": "false", "resumeDisabled": "true"}
+    assert out["muted"] == {"hidden": False, "pressed": "true", "muteDisabled": "true", "resumeDisabled": "false"}
+    assert out["paused"] == {"hidden": False, "pressed": "false", "muteDisabled": "false", "resumeDisabled": "false"}
+    assert out["reset"]["resumeDisabled"] == "true"
     assert out["noMore"] == "undefined"  # the More menu plumbing is gone

@@ -64,9 +64,8 @@ def test_new_scripts_load_before_chats_js(client: TestClient) -> None:
         assert client.get(f"/admin/ui/{s}").status_code == 200
 
 
-def test_app_bar_links_and_no_inline_script_or_style_block(client: TestClient) -> None:
+def test_page_has_no_inline_script_or_style_block(client: TestClient) -> None:
     html = _html(client)
-    assert 'href="/admin/ui/"' in html
     assert "<style>" not in html
     assert not re.search(r"<script(?![^>]*\ssrc=)[^>]*>", html)
     assert "Sign out" not in html
@@ -74,8 +73,7 @@ def test_app_bar_links_and_no_inline_script_or_style_block(client: TestClient) -
 
 BAR_IDS = (
     "chat-header-phone chat-header-number bar-order bar-order-name bar-pay bar-amount "
-    "bar-dots bar-stage bar-primary ai-controls chat-header-actions "
-    "no-ai-indicator no-more-ai-btn resume-ai-btn"
+    "bar-dots bar-stage bar-ai chat-header-actions no-more-ai-btn resume-ai-btn"
 ).split()
 
 
@@ -83,38 +81,45 @@ def test_header_bar_markup(client: TestClient) -> None:
     html = _html(client)
     assert [i for i in BAR_IDS if f'id="{i}"' not in html] == []
     pane = html[html.index('id="chat-pane"') : html.index('id="order-panel"')]
-    stack = pane[pane.index('id="ai-controls"') : pane.index('id="emoji-btn"')]
-    assert 'id="no-more-ai-btn"' in stack and 'id="resume-ai-btn"' not in stack
     header = pane[pane.index('id="chat-header"') : pane.index('id="chat-messages"')]
     ai = header[header.index('id="bar-ai"') :]
-    pill, resume, primary = (ai.index(f'id="{i}"') for i in
-                             ("no-ai-indicator", "resume-ai-btn", "bar-primary"))
-    assert pill < resume < primary
+    assert ai.index('id="no-more-ai-btn"') < ai.index('id="resume-ai-btn"')  # No AI above Resume AI
+    reply = pane[pane.index('id="reply-bar"') : pane.index('id="template-dialog"')]
+    assert "-ai-btn" not in reply and 'id="ai-controls"' not in reply
+    assert 'id="bar-primary"' not in html and 'id="no-ai-indicator"' not in html
     assert "bar-more" not in html
 
 
-def test_header_bar_is_labelled_region_and_primary_is_hidden_by_default(
+def test_header_bar_is_labelled_region_and_ai_buttons_start_hidden(
     client: TestClient,
 ) -> None:
     html = _html(client)
     assert 'id="chat-header"' in html and 'aria-label="Customer and order"' in html
-    assert re.search(r'id="bar-primary"[^>]*\bhidden\b', html)
+    assert re.search(r'id="bar-ai"[^>]*\bhidden\b', html)
+
+
+def test_queue_column_has_no_heading_row_or_refresh_button(client: TestClient) -> None:
+    html = _html(client)
+    js = client.get("/admin/ui/chats.js").text
+    assert "Conversations" not in html and 'id="refresh-btn"' not in html
+    assert "refresh-btn" not in js and "refreshFirstPage" not in js
 
 
 def test_order_body_starts_hidden(client: TestClient) -> None:
     assert re.search(r'id="order-body"[^>]*\bhidden\b', _html(client))
 
 
-def test_logo_and_nav_sit_in_left_column_and_bar_tops_the_chat_pane(client: TestClient) -> None:
+def test_logo_sits_in_left_column_and_bar_tops_the_chat_pane(client: TestClient) -> None:
     html = _html(client)
     bar = html[html.index('<header id="app-bar">') : html.index("</header>")]
-    assert bar.index("<img") < bar.index("<nav") and "Settings" in bar
+    assert "<img" in bar and "<nav" not in bar and "<a " not in bar
     assert 'id="chat-header"' not in bar
     pane = html[html.index('id="chat-pane"') : html.index('id="order-panel"')]
     assert pane.index('id="chat-header"') < pane.index('id="chat-messages"')
-    assert 'aria-label="Customer and order"' in pane and 'id="bar-primary"' in pane
+    assert 'aria-label="Customer and order"' in pane and 'id="bar-ai"' in pane
     order = [html.index(m) for m in ('id="app-bar"', 'id="queue-toolbar"', 'id="chat-header"',
-             'id="chat-messages"', 'id="no-more-ai-btn"', 'id="reply-input"', 'id="order-panel"')]
+             'id="no-more-ai-btn"', 'id="resume-ai-btn"', 'id="chat-messages"',
+             'id="reply-input"', 'id="order-panel"')]
     assert order == sorted(order)
 
 
@@ -126,3 +131,12 @@ def test_chats_columns_run_full_height_and_scrollbars_are_slim(client: TestClien
     assert re.search(r"::-webkit-scrollbar-button \{[^}]*display:\s*none", css)
     assert re.search(r"::-webkit-scrollbar \{[^}]*width:\s*6px", css)
     assert not re.search(r"(?<!\{\s)scrollbar-width", css.split("@supports")[0])
+
+
+def test_filter_row_is_two_chips_plus_two_dropdowns(client: TestClient) -> None:
+    js = client.get("/admin/ui/chats.js").text
+    css = re.sub(r"/\*.*?\*/", "", client.get("/admin/ui/chats.css").text, flags=re.S)
+    assert 'const CHIP_FILTER_IDS = ["all", "unread"];' in js
+    assert 'setAttribute("aria-label", "More filters")' in js
+    assert 'setAttribute("aria-label", "Template")' in js
+    assert re.search(r"#thread-filters \{[^}]*flex-wrap:\s*nowrap", css)

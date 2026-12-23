@@ -56,26 +56,6 @@ def order(**kw: object) -> dict[str, object]:
 
 @needs_node
 @pytest.mark.parametrize(
-    "thread,lane",
-    [
-        ({"ai_paused": True}, "needs"),
-        ({"case_open": True, "order_state": "delivered"}, "needs"),
-        ({"exchange_unprocessed": True, "order_state": "delivered"}, "needs"),
-        ({"ai_muted": True, "order_state": "open"}, "needs"),
-        ({"order_state": "delivered"}, "done"),
-        ({"order_state": "cancelled"}, "done"),
-        ({"order_state": "open"}, "bot"),
-        ({"order_state": "dispatched"}, "bot"),
-        ({"order_state": None}, "bot"),
-        ({}, "bot"),
-    ],
-)
-def test_lane_of(thread: dict[str, object], lane: str) -> None:
-    assert call("laneOf", thread) == lane
-
-
-@needs_node
-@pytest.mark.parametrize(
     "thread,reason",
     [
         ({"case_open": True, "ai_paused": True}, "Complaint open"),
@@ -94,21 +74,21 @@ def test_reason_of(thread: dict[str, object], reason: str) -> None:
 
 
 @needs_node
-def test_group_by_lane_keeps_order_and_drops_empty_lanes() -> None:
-    threads = [
-        {"thread_id": 1, "order_state": "delivered"},
-        {"thread_id": 2, "ai_paused": True},
-        {"thread_id": 3, "order_state": "open"},
-        {"thread_id": 4, "case_open": True},
-    ]
-    groups = call("groupByLane", threads)
-    assert [(g["id"], g["label"], [t["thread_id"] for t in g["threads"]]) for g in groups] == [
-        ("needs", "Needs you", [2, 4]),
-        ("bot", "Bot handling", [3]),
-        ("done", "Done", [1]),
-    ]
-    assert [g["id"] for g in call("groupByLane", [{"thread_id": 9}])] == ["bot"]
-    assert call("groupByLane", []) == []
+@pytest.mark.parametrize(
+    "thread,controls",
+    [
+        ({}, {"muted": False, "canMute": True, "canResume": False}),
+        ({"ai_paused": True}, {"muted": False, "canMute": True, "canResume": True}),
+        ({"case_open": True}, {"muted": False, "canMute": True, "canResume": True}),
+        ({"ai_muted": True}, {"muted": True, "canMute": False, "canResume": True}),
+        (
+            {"ai_muted": True, "ai_paused": True},
+            {"muted": True, "canMute": False, "canResume": True},
+        ),
+    ],
+)
+def test_ai_controls_of(thread: dict[str, object], controls: dict[str, bool]) -> None:
+    assert call("aiControlsOf", thread) == controls
 
 
 @needs_node
@@ -138,27 +118,6 @@ def test_stage_of_cancelled_and_no_order() -> None:
         "label": "Cancelled",
     }
     assert call("stageOf", None) is None
-
-
-@needs_node
-def test_primary_action_of() -> None:
-    open_order = order()
-    assert call("primaryActionOf", open_order, {}) == {"id": "dispatch", "label": "Dispatch"}
-    assert call("primaryActionOf", open_order, {"exchange_unprocessed": True}) == {
-        "id": "exchange",
-        "label": "Process exchange",
-    }
-    dispatched = order(fulfillment_status="fulfilled", tracking_url="https://track.example/AWB1")
-    assert call("primaryActionOf", dispatched, {}) == {
-        "id": "track",
-        "label": "Track parcel",
-        "url": "https://track.example/AWB1",
-    }
-    assert call("primaryActionOf", order(fulfillment_status="fulfilled"), {}) is None
-    assert call("primaryActionOf", order(cancelled_at="2026-08-01T00:00:00Z"), {}) is None
-    delivered = order(fulfillments=[{"shipment_status": "delivered"}])
-    assert call("primaryActionOf", delivered, {"exchange_unprocessed": True}) is None
-    assert call("primaryActionOf", None, {}) is None
 
 
 @needs_node
@@ -234,7 +193,7 @@ def test_bar_model_with_order() -> None:
         "Dispatched",
         "Delivered",
     ]
-    assert model["primary"] == {"id": "dispatch", "label": "Dispatch"}
+    assert "primary" not in model
     assert model["nextStep"] == "Not dispatched yet."
 
 
@@ -242,7 +201,7 @@ def test_bar_model_with_order() -> None:
 def test_bar_model_without_order_and_cancelled() -> None:
     model = call("barModel", {"phone": "+919876500002"}, None)
     assert model["name"] == "+919876500002" and model["hasOrder"] is False
-    assert model["primary"] is None and model["dots"] == [] and model["nextStep"] == ""
+    assert model["dots"] == [] and model["nextStep"] == ""
     cancelled = call("barModel", {"phone": "+91"}, order(cancelled_at="2026-08-01T00:00:00Z"))
     assert cancelled["cancelled"] is True and cancelled["stageLabel"] == "Cancelled"
-    assert cancelled["dots"] == [] and cancelled["primary"] is None
+    assert cancelled["dots"] == []

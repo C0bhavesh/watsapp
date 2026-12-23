@@ -17,12 +17,6 @@
     }
   }
 
-  function focusFirstControl(containerId) {
-    const box = document.getElementById(containerId);
-    const first = box && box.querySelector("button, input, select, textarea, a[href]");
-    if (first) first.focus();
-  }
-
   function onKeydown(e) {
     const i = IDS.indexOf(e.target.id.replace("tabbtn-", ""));
     if (i < 0 || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -48,6 +42,6 @@
     select("customer");
   }
 
-  root.OrderTabs = { select, focusFirstControl };
+  root.OrderTabs = { select };
   if (typeof document !== "undefined") init();
 })(typeof window !== "undefined" ? window : globalThis);

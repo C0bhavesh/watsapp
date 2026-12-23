@@ -20,17 +20,9 @@
   <div id="app">
     <header id="app-bar">
       <img src="brand-mark-dark.png" alt="Thetavas" width="94" height="20" />
-      <nav aria-label="Sections">
-        <a href="/admin/ui/chats.html" aria-current="page">Chats</a>
-        <a href="/admin/ui/">Settings</a>
-      </nav>
     </header>
     <div id="thread-list-pane">
       <div id="queue-toolbar">
-        <div id="thread-list-header">
-          <span class="brand"><span>Conversations</span></span>
-          <button id="refresh-btn" class="btn btn-sm">Refresh</button>
-        </div>
         <input id="thread-search" type="text" name="thread-search" autocomplete="off" spellcheck="false" aria-label="Search chats" placeholder="Search name, phone, or order #" />
         <div id="thread-filters"></div>
       </div>
@@ -54,19 +46,15 @@
         <span id="bar-stage" hidden></span>
         <span class="bar-grow"></span>
         <span id="chat-header-actions">
-          <span id="bar-ai">
-            <span id="no-ai-indicator" style="display:none">No AI</span>
-            <button id="resume-ai-btn" type="button" style="display:none">Resume AI</button>
+          <span id="bar-ai" role="group" aria-label="AI controls" hidden>
+            <button id="no-more-ai-btn" type="button" aria-pressed="false">No AI</button>
+            <button id="resume-ai-btn" type="button" aria-disabled="true">Resume AI</button>
           </span>
-          <button id="bar-primary" type="button" hidden></button>
         </span>
       </div>
       <div id="chat-messages"><div id="chat-empty">Select a chat to view it</div></div>
       <div class="status" id="thread-status" aria-live="polite"></div>
       <div id="reply-bar">
-        <div id="ai-controls" aria-label="AI controls" role="group">
-          <button id="no-more-ai-btn" type="button" style="display:none">No more AI</button>
-        </div>
         <button id="emoji-btn" type="button" title="Emoji" aria-label="Insert emoji">😊</button>
         <button id="template-btn" type="button" title="Send a template" aria-label="Send a template">📋</button>
         <textarea id="reply-input" name="reply" aria-label="Message" placeholder="Type a message" rows="1"></textarea>

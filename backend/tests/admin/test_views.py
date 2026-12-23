@@ -3654,3 +3654,62 @@ def test_conversations_list_degrades_when_templates_lookup_raises(
     assert resp.status_code == 200
     by_phone = {r["phone"]: r for r in resp.json()["threads"]}
     assert by_phone[phone]["templates_sent"] == []
+
+
+def _list_row(client: TestClient, phone: str) -> dict[str, object]:
+    rows = client.get("/admin/conversations").json()["threads"]
+    return next(r for r in rows if r["phone"] == phone)
+
+
+def test_conversations_list_order_state_open_for_unfulfilled_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500101"
+    _seed_order_for_thread(
+        order_name="tavas9101", phone=phone, order_gid="gid://shopify/Order/9101"
+    )
+    assert _list_row(client, phone)["order_state"] == "open"
+
+
+def test_conversations_list_order_state_dispatched_for_fulfilled_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500102"
+    _seed_order_for_thread(
+        order_name="tavas9102", phone=phone, order_gid="gid://shopify/Order/9102", fulfilled=True
+    )
+    assert _list_row(client, phone)["order_state"] == "dispatched"
+
+
+def test_conversations_list_order_state_delivered_shipment_reads_dispatched(
+    client: TestClient,
+) -> None:
+    login(client)
+    phone = "+919876500103"
+    _seed_order_for_thread(
+        order_name="tavas9103",
+        phone=phone,
+        order_gid="gid://shopify/Order/9103",
+        fulfilled=True,
+        shipment_status="delivered",
+    )
+    assert _list_row(client, phone)["order_state"] == "dispatched"
+
+
+def test_conversations_list_order_state_cancelled_wins(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500104"
+    _seed_order_for_thread(
+        order_name="tavas9104",
+        phone=phone,
+        order_gid="gid://shopify/Order/9104",
+        cancelled_at="2026-08-20T10:00:00+05:30",
+        fulfilled=True,
+        shipment_status="delivered",
+    )
+    assert _list_row(client, phone)["order_state"] == "cancelled"
+
+
+def test_conversations_list_order_state_null_without_an_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500105"
+    _send_ai_message(phone, "hi", "hello")
+    assert _list_row(client, phone)["order_state"] is None

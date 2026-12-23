@@ -21,7 +21,7 @@ from app.core.conversation import (
     _recover_order_by_name,
 )
 from app.deps import get_container, reset_container
-from app.shopify.models import ORDER_NUMBER_DIGIT_LENGTH, Order
+from app.shopify.models import ORDER_NUMBER_DIGIT_LENGTH, Order, ReturnContext
 from app.store.base import MappingView, OrderActionEntry
 
 
@@ -304,6 +304,12 @@ class _FakeLiveShopify:
     async def find_customer_orders_by_phone(self, phone_e164: str) -> list[Order]:
         self.calls.append("find_customer_orders_by_phone")
         return []
+
+    async def get_return_context(self, gid: str) -> ReturnContext:
+        # The customer-path reverse rule (gap M1) reads this for the exchange intent; a clear
+        # context lets these order-resolution tests proceed exactly as before the rule existed.
+        self.calls.append("get_return_context")
+        return ReturnContext(open_returns=(), returnable_line_items=())
 
 
 async def test_agent_reply_order_tracking_reads_from_mirror_not_shopify(

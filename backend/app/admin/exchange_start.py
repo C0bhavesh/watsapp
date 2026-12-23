@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.core.exchange_eligibility import check_exchange_eligibility
 from app.core.exchange_models import ExchangeRequest
+from app.core.return_guard import classify_open_return
 from app.core.size_change import (
     live_lines,
     non_size_options,
@@ -53,7 +54,6 @@ from app.core.size_change import (
     variant_in_stock,
 )
 from app.deps import Container
-from app.shopify.errors import ShopifyError, ShopifyGraphQLError
 from app.shopify.models import AuthorizedOrder, LineItem, Order, ProductVariantInfo
 from app.store.base import ExchangeOrderConflict
 
@@ -266,36 +266,24 @@ def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
 # --------------------------------------------------------------------------- orchestration
 
 
-def _is_scope_denied(exc: ShopifyError) -> bool:
-    """True only for a missing-scope ACCESS_DENIED top-level GraphQL error (not a throttle/transport
-    error -- ``ShopifyThrottled``/``ShopifyUnavailable`` are separate subclasses, not
-    ``ShopifyGraphQLError``). This is the ONLY failure the reverse rule may degrade (allow) on."""
-    return isinstance(exc, ShopifyGraphQLError) and "ACCESS_DENIED" in exc.codes
-
-
 async def _classify_open_return(
     c: Container, order_gid: str
 ) -> Literal["open", "clear", "degraded"]:
-    """Decide the sub-project C reverse rule for an order: ``open`` (has an OPEN Shopify return,
-    must refuse), ``clear`` (no open return, proceed), or ``degraded`` (the returns read was denied
-    for MISSING SCOPE only -- allow, so the existing exchange flow is not broken before
-    ``read_returns`` is granted; a degraded allow is audited by the caller).
+    """Decide the sub-project C reverse rule for an order, via the shared ``return_guard``
+    classifier (the same one the customer exchange path uses -- single source of truth): ``open``
+    (has an OPEN Shopify return, must refuse), ``clear`` (no open return, proceed), or ``degraded``
+    (the returns read was denied for MISSING SCOPE only -- allow, so the existing exchange flow is
+    not broken before ``read_returns`` is granted; a degraded allow is audited by the caller).
 
-    FAIL CLOSED on everything else: a throttle / transport error / unreadable order / any non-scope
-    ``ShopifyError`` raises ``ExchangeReturnCheckUnavailable`` so the exchange is refused (503)
-    rather than risk starting it on an order that may have an open return. (Once ``read_returns`` is
-    granted the scope-degrade path should also become fail-closed -- see the GO-LIVE note.)"""
-    try:
-        ctx = await c.shopify.get_return_context(order_gid)
-    except ShopifyError as exc:
-        if _is_scope_denied(exc):
-            logger.warning(
-                "exchange: open-return check degraded (missing scope) type=%s", type(exc).__name__
-            )
-            return "degraded"
-        logger.warning("exchange: open-return check failed type=%s", type(exc).__name__)
-        raise ExchangeReturnCheckUnavailable("could not check for an open return") from exc
-    return "open" if ctx.has_open_return() else "clear"
+    FAIL CLOSED on everything else: a throttle / transport error / unreadable order (the shared
+    classifier returns ``unavailable``) raises ``ExchangeReturnCheckUnavailable`` so the exchange
+    is refused (503) rather than risk starting it on an order that may have an open return. (Once
+    ``read_returns`` is granted the scope-degrade path should also become fail-closed -- see the
+    GO-LIVE note.)"""
+    status = await classify_open_return(c.shopify, order_gid)
+    if status == "unavailable":
+        raise ExchangeReturnCheckUnavailable("could not check for an open return")
+    return status
 
 
 async def _existing_for_order(c: Container, order_gid: str) -> ExchangeRequest | None:

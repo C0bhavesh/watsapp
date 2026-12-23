@@ -92,6 +92,7 @@ from app.core.memory import history_for, inbound_created_at, open_conversation, 
 from app.core.mirror_order_source import MirrorOrderSource
 from app.core.order_resolver import OrderSource, resolve_by_order_name, resolve_by_phone
 from app.core.phone import normalize_phone
+from app.core.return_guard import ReturnContextReader, classify_open_return
 from app.core.sanitize import strip_markdown, strip_reasoning
 from app.core.send_policy import send_decision
 from app.core.size_change_flow import evaluate_size_change
@@ -198,6 +199,39 @@ def _extract_order_number_candidate(text: str) -> str | None:
         if len(re.sub(r"[^0-9]", "", candidate)) == ORDER_NUMBER_DIGIT_LENGTH:
             return candidate
     return candidates[0]
+
+
+async def _exchange_blocked_by_open_return(
+    reader: ReturnContextReader, orders: list[AuthorizedOrder], language: str
+) -> AgentReply | None:
+    """Deterministic reverse rule for the CUSTOMER exchange path (gap M1 closed, owner decision
+    2026-12-23): if ANY of the sender's own ownership-checked orders already has an OPEN Shopify
+    return, DECLINE the exchange and hand off to a human. The LLM is never asked and no exchange
+    is created. Returns the handoff reply (fixed copy, so no mutation and no model promise), or
+    ``None`` to let the exchange agent proceed.
+
+    Failure policy for the returns read (shared ``return_guard`` classifier): a missing-scope
+    ``ACCESS_DENIED`` DEGRADES to allow (so the shipped exchange flow keeps working before
+    ``read_returns`` is granted -- logged); ANY other failure (throttle / transport / unreadable
+    null order) hands off too -- a human checks rather than the bot guessing. Ownership is already
+    enforced upstream: only the sender's own ``orders`` are ever read, so another customer's open
+    return can never affect this sender.
+
+    The reply carries ``handoff_pre_ack`` so the specific reason is sent as the first message and
+    the standard ``case_opened`` 48-hour ack follows (the same two-message handoff shape the
+    size-change offer uses)."""
+    hand_off = False
+    for order in orders:
+        status = await classify_open_return(reader, order.order.gid)
+        if status in ("open", "unavailable"):
+            hand_off = True
+            break
+        # "degraded" (missing scope) and "clear" both allow this order; keep checking the rest.
+    if not hand_off:
+        return None
+    logger.info("exchange declined: the order has an open return; handing off to a human")
+    message = copy_for("exchange_blocked_open_return", language)
+    return AgentReply(text=message, handoff=True, handoff_pre_ack=message)
 
 
 async def _run_agent(context: AgentContext, intent: Intent, c: Container) -> AgentReply:
@@ -1635,6 +1669,15 @@ async def _agent_reply(
                         event.message_id,
                         type(exc).__name__,
                     )
+    if intent == "exchange":
+        # Reverse rule (gap M1): an order with an OPEN Shopify return cannot also be exchanged.
+        # Decided here in deterministic code BEFORE the exchange agent / LLM is reached, so the
+        # model never promises an exchange and no record is created. c.shopify satisfies the
+        # ReturnContextReader Protocol (get_return_context).
+        blocked = await _exchange_blocked_by_open_return(c.shopify, orders, language)
+        if blocked is not None:
+            return blocked
+
     async with timed("knowledge"):
         loader = KnowledgeLoader(c.config_repo, SEEDS_DIR)
         knowledge = await loader.assemble_all()

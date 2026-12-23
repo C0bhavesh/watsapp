@@ -1154,6 +1154,7 @@ async def list_conversations(
             name = " ".join(p for p in (cust.first_name, cust.last_name) if p).strip()
             customer_name = name or None
         order_names = [o.name for o in orders_for_phone]
+        order_state = order_state_of(orders_sorted_for_name[0]) if orders_sorted_for_name else None
 
         unread_count = unread_by_thread.get(thread_id, 0)
         paused_until = paused_by_thread.get(thread_id)
@@ -1177,6 +1178,7 @@ async def list_conversations(
                 "preview": preview,
                 "customer_name": customer_name,
                 "order_names": order_names,
+                "order_state": order_state,
                 "unread_count": unread_count,
                 "ai_paused": ai_paused,
                 "ai_muted": ai_muted,
@@ -1193,6 +1195,21 @@ async def list_conversations(
     # boundary phone's MAX-across-sources stamp, so a source-straddling phone may reappear on the
     # next page with an older stamp -- the frontend dedupes by phone, so that is harmless.
     return {"threads": result, "next_cursor": next_cursor, "has_more": has_more}
+
+
+def order_state_of(order: Order) -> str:
+    """Coarse state of one order for the chat list: cancelled > dispatched > open.
+
+    Read-only, derived from fields the mirror already carries (no extra query). "dispatched" means a
+    fulfillment exists or Shopify reports the order fulfilled/partial.
+    """
+    # The batched list read does not hydrate fulfillments, so "delivered" (a per-fulfillment
+    # shipment_status) is only known in the thread detail; a delivered order reads "dispatched".
+    if order.cancelled_at:
+        return "cancelled"
+    if order.fulfillments or (order.fulfillment_status or "").lower() in {"fulfilled", "partial"}:
+        return "dispatched"
+    return "open"
 
 
 def _order_summary(
@@ -1365,7 +1382,11 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         logger.warning(
             "failed to load exchanges for thread %s: type=%s", thread_id, type(exc).__name__
         )
-    order_summaries = [_order_summary(o, exchanges_by_order_gid.get(o.gid)) for o in orders_sorted]
+    order_summaries: list[dict[str, object]] = []
+    for o in orders_sorted:
+        summary = _order_summary(o, exchanges_by_order_gid.get(o.gid))
+        summary["confirmation_status"] = await _confirmation_status(c, o.gid)
+        order_summaries.append(summary)
 
     paused_until = await c.conversations.get_paused_until(thread_id)
     ai_muted = await c.conversations.get_ai_muted(thread_id)
@@ -1396,6 +1417,19 @@ async def get_conversation_thread(thread_id: int) -> dict[str, object]:
         "case_open": await _case_open(c, thread_id),
         "return_button_enabled": return_button_enabled,
     }
+
+
+async def _confirmation_status(c: Container, order_gid: str) -> str | None:
+    """The order's confirmation status (order_mappings.status), or None if unknown.
+
+    Read-only and best-effort: a failed lookup degrades to None (the header bar then shows the
+    Confirmed step as not reached) and never fails the thread detail.
+    """
+    try:
+        return await c.ingest.get_mapping_status(order_gid)
+    except Exception as exc:
+        logger.warning("admin mapping-status lookup degraded: type=%s", type(exc).__name__)
+        return None
 
 
 async def _case_open(c: Container, thread_id: int) -> bool:

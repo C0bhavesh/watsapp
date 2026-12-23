@@ -53,7 +53,7 @@ LEGACY_PALETTE = (
 def test_chats_page_has_brand_mark_and_no_whatsapp_green(client: TestClient) -> None:
     html = client.get("/admin/ui/chats.html").text
     css = client.get("/admin/ui/chats.css").text.lower()
-    assert 'src="brand-mark.png"' in html
+    assert 'src="brand-mark-dark.png"' in html
     for legacy in LEGACY_PALETTE:
         assert legacy not in css
 
@@ -108,7 +108,7 @@ def test_read_tick_differs_from_delivered_by_more_than_colour(client: TestClient
 
 def test_order_panel_uses_serif_headings(client: TestClient) -> None:
     css = client.get("/admin/ui/chats.css").text
-    assert "#order-panel h3" in css and "var(--font-display)" in css
+    assert "#order-number" in css and "var(--font-display)" in css
     assert ".oe-section-head" in css and ".oe-status.oe-error" in css
 
 
@@ -193,8 +193,12 @@ def test_narrow_viewport_media_query_shrinks_side_panes(client: TestClient) -> N
     m = re.search(r"@media \(max-width: 1100px\)\s*\{(.*)\}\s*$", css, flags=re.S)
     assert m
     body = m.group(1)
-    assert re.search(r"#thread-list-pane\s*\{\s*width:\s*280px", body)
-    assert "#order-panel" not in body  # base width is already 300px
+    assert "#thread-list-pane" not in body  # column widths live in the grid, see 1180px rule
+    assert re.search(
+        r"@media \(max-width: 1180px\)\s*\{\s*#app\s*\{\s*grid-template-columns:"
+        r"\s*290px minmax\(0, 1fr\) 320px",
+        css,
+    )
 
 
 def test_base_inputs_keep_a_visible_focus_ring(client: TestClient) -> None:

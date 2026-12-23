@@ -36,6 +36,7 @@ async function api(path, method = "GET", body = null) {
 
 let currentThreadId = null;
 let currentPhone = null;
+let currentOrder = null; // the order the header bar is showing (null: none / not loaded yet)
 let currentOrders = [];
 // Manual "Start return" feature switch (security M2), mirrored from the thread-detail response.
 // Default false so the button stays hidden until the server confirms the switch is ON.
@@ -408,6 +409,8 @@ function renderDateDivider(dateLabel) {
 }
 
 function renderOrderDetail(order) {
+  currentOrder = order;
+  ChatBar.render(currentThreadMeta(), order);
   el("order-number").textContent = order.order_name;
 
   // Customer Details + Tags are rendered (and made editable) by order_edit.js at the end of this
@@ -631,8 +634,21 @@ function renderExchangeDetail(order) {
   container.appendChild(saveStatus);
 }
 
-function renderOrderPanel(orders) {
+function currentThreadMeta() {
+  return allThreads.find((t) => t.thread_id === currentThreadId) || { phone: currentPhone };
+}
+
+// Re-draws the header bar from what is already loaded (no refetch). Used when the list poll
+// changes the open thread's row fields (order_state, exchange_unprocessed).
+function refreshHeaderBar() {
+  if (currentThreadId === null) return;
+  ChatBar.render(currentThreadMeta(), currentOrder);
+}
+
+function renderOrderPanel(orders, isThreadSwitch) {
   currentOrders = orders;
+  el("order-body").hidden = !orders.length;
+  el("order-next-step").textContent = "";
   const empty = el("order-empty");
   const select = el("order-select");
   if (!orders.length) {
@@ -661,6 +677,8 @@ function renderOrderPanel(orders) {
       el("order-return").innerHTML = "";
       el("order-return").style.display = "none";
     }
+    currentOrder = null;
+    ChatBar.render(currentThreadMeta(), null);
     return;
   }
   empty.style.display = "none";
@@ -673,6 +691,9 @@ function renderOrderPanel(orders) {
     select.appendChild(opt);
   });
   select.onchange = () => renderOrderDetail(currentOrders[Number(select.value)]);
+  // Back to the Customer tab only when a different thread is opened; reloads of the same thread
+  // (order action, send, poll) must not bounce the operator out of the tab they are working in.
+  if (isThreadSwitch) OrderTabs.select("customer");
   renderOrderDetail(orders[0]);
 }
 
@@ -690,9 +711,12 @@ async function loadThread(threadId, phone, silent = false) {
   }
   markActiveThreadRow(threadId);
   const threadMeta = allThreads.find((t) => t.thread_id === threadId);
-  const headerName = threadMeta && threadMeta.customer_name;
-  el("chat-header-phone").textContent =
-    headerName ? headerName + " (" + (phone || "") + ")" : (phone || "");
+  if (isThreadSwitch) {
+    // Instant header for the new thread; same-thread reloads leave the bar alone until
+    // renderOrderDetail re-draws it (no blanking, no lost focus on the primary button).
+    currentOrder = null;
+    ChatBar.render(threadMeta || { phone: phone }, null);
+  }
   try {
     const data = await api("/admin/conversations/" + encodeURIComponent(threadId));
     const container = el("chat-messages");
@@ -712,7 +736,7 @@ async function loadThread(threadId, phone, silent = false) {
       container.scrollTop = container.scrollHeight;
     }
     returnButtonEnabled = data.return_button_enabled === true;
-    renderOrderPanel(data.orders);
+    renderOrderPanel(data.orders, isThreadSwitch);
     const resumeBtn = el("resume-ai-btn");
     const noMoreAiBtn = el("no-more-ai-btn");
     const noAiIndicator = el("no-ai-indicator");
@@ -724,6 +748,7 @@ async function loadThread(threadId, phone, silent = false) {
     resumeBtn.style.display = (isPaused || isMuted) ? "inline-block" : "none";
     noMoreAiBtn.style.display = isMuted ? "none" : "inline-block";
     noAiIndicator.style.display = isMuted ? "inline-block" : "none";
+    ChatBar.syncMore();
     const lastCustomerAt = lastCustomerMessageAt(data.entries);
     const withinWindow = lastCustomerAt && (Date.now() - lastCustomerAt.getTime()) < REPLY_WINDOW_MS;
     // Remember the window state so the send handler's finally re-enables the button only when a
@@ -926,7 +951,15 @@ function markActiveThreadRow(threadId) {
   });
 }
 
-// Enter/Space run the same activation as a click; arrows/Home/End move focus between rows (no wrap).
+// Lanes the operator collapsed; survives the full re-render done on every poll/page/filter change.
+const collapsedLanes = new Set();
+
+function visibleThreadRows() {
+  return [...el("thread-list").querySelectorAll(".lane:not(.collapsed) .thread-row")];
+}
+
+// Enter/Space run the same activation as a click; arrows/Home/End move focus between the visible rows
+// in visual order across lanes (no wrap; rows of a collapsed lane are skipped).
 function onThreadRowKeydown(e, row, activate) {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   let target = null;
@@ -935,13 +968,61 @@ function onThreadRowKeydown(e, row, activate) {
     activate();
     return;
   }
-  if (e.key === "ArrowDown") target = row.nextElementSibling;
-  else if (e.key === "ArrowUp") target = row.previousElementSibling;
-  else if (e.key === "Home") target = row.parentElement.firstElementChild;
-  else if (e.key === "End") target = row.parentElement.lastElementChild;
+  const rows = visibleThreadRows();
+  const i = rows.indexOf(row);
+  if (e.key === "ArrowDown") target = rows[i + 1] || null;
+  else if (e.key === "ArrowUp") target = rows[i - 1] || null;
+  else if (e.key === "Home") target = rows[0] || null;
+  else if (e.key === "End") target = rows[rows.length - 1] || null;
   else return;
   e.preventDefault();
   if (target) target.focus();
+}
+
+function buildThreadRow(t) {
+  const row = document.createElement("div");
+  row.className = "thread-row";
+  row.dataset.threadId = String(t.thread_id);
+  row.setAttribute("tabindex", "0");
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-label", threadRowLabel(t));
+  if (t.thread_id === currentThreadId) {
+    row.classList.add("active");
+    row.setAttribute("aria-current", "true");
+  }
+  const ts = document.createElement("span");
+  ts.className = "ts";
+  ts.textContent = t.last_active_at ? t.last_active_at.slice(0, 10) : "";
+  const phone = document.createElement("div");
+  phone.className = "phone";
+  phone.textContent = t.customer_name || t.phone;
+  if (t.unread_count > 0) {
+    const badge = document.createElement("span");
+    badge.className = "unread-badge";
+    badge.textContent = String(t.unread_count);
+    phone.appendChild(badge);
+  }
+  phone.appendChild(ts);
+  const preview = document.createElement("div");
+  preview.className = "preview";
+  preview.textContent = t.preview || "";
+  const reason = document.createElement("div");
+  reason.className = "reason";
+  reason.textContent = ChatState.reasonOf(t);
+  const orderName = (t.order_names || [])[0];
+  if (orderName) {
+    const ord = document.createElement("span");
+    ord.className = "reason-order";
+    ord.textContent = " " + orderName; // leading space keeps screen readers from fusing the words
+    reason.appendChild(ord);
+  }
+  row.appendChild(phone);
+  row.appendChild(preview);
+  row.appendChild(reason);
+  const open = () => loadThread(t.thread_id, t.phone);
+  row.addEventListener("click", open);
+  row.addEventListener("keydown", (e) => onThreadRowKeydown(e, row, open));
+  return row;
 }
 
 function renderThreadRows(threads, keepScroll = false) {
@@ -955,40 +1036,44 @@ function renderThreadRows(threads, keepScroll = false) {
   const focusedThreadId = focusedRow ? focusedRow.dataset.threadId : null;
   let rowToFocus = null;
   list.innerHTML = "";
-  for (const t of threads) {
-    const row = document.createElement("div");
-    row.className = "thread-row";
-    row.dataset.threadId = String(t.thread_id);
-    row.setAttribute("tabindex", "0");
-    row.setAttribute("role", "button");
-    row.setAttribute("aria-label", threadRowLabel(t));
-    if (t.thread_id === currentThreadId) {
-      row.classList.add("active");
-      row.setAttribute("aria-current", "true");
+  for (const group of ChatState.groupByLane(threads)) {
+    const lane = document.createElement("section");
+    lane.className = "lane lane-" + group.id + (collapsedLanes.has(group.id) ? " collapsed" : "");
+    lane.dataset.lane = group.id;
+    const title = document.createElement("h2");
+    title.className = "lane-title";
+    const head = document.createElement("button");
+    head.className = "lane-head";
+    head.type = "button";
+    head.setAttribute("aria-expanded", collapsedLanes.has(group.id) ? "false" : "true");
+    head.setAttribute("aria-controls", "lane-rows-" + group.id);
+    const laneName = document.createElement("span");
+    laneName.className = "lane-name";
+    laneName.textContent = group.label;
+    const laneCount = document.createElement("span");
+    laneCount.className = "lane-count";
+    laneCount.textContent = String(group.threads.length);
+    head.appendChild(laneName);
+    head.appendChild(laneCount);
+    head.addEventListener("click", () => {
+      const nowCollapsed = !lane.classList.contains("collapsed");
+      lane.classList.toggle("collapsed", nowCollapsed);
+      if (nowCollapsed) collapsedLanes.add(group.id);
+      else collapsedLanes.delete(group.id);
+      head.setAttribute("aria-expanded", nowCollapsed ? "false" : "true");
+    });
+    title.appendChild(head);
+    lane.appendChild(title);
+    const rowsBox = document.createElement("div");
+    rowsBox.className = "lane-rows";
+    rowsBox.id = "lane-rows-" + group.id;
+    for (const t of group.threads) {
+      const row = buildThreadRow(t);
+      rowsBox.appendChild(row);
+      if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
     }
-    const ts = document.createElement("span");
-    ts.className = "ts";
-    ts.textContent = t.last_active_at ? t.last_active_at.slice(0, 10) : "";
-    const phone = document.createElement("div");
-    phone.className = "phone";
-    phone.textContent = t.customer_name || t.phone;
-    if (t.unread_count > 0) {
-      const badge = document.createElement("span");
-      badge.className = "unread-badge";
-      badge.textContent = String(t.unread_count);
-      phone.appendChild(badge);
-    }
-    phone.appendChild(ts);
-    const preview = document.createElement("div");
-    preview.className = "preview";
-    preview.textContent = t.preview || "";
-    row.appendChild(phone);
-    row.appendChild(preview);
-    const open = () => loadThread(t.thread_id, t.phone);
-    row.addEventListener("click", open);
-    row.addEventListener("keydown", (e) => onThreadRowKeydown(e, row, open));
-    list.appendChild(row);
-    if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
+    lane.appendChild(rowsBox);
+    list.appendChild(lane);
   }
   if (keepScroll) list.scrollTop = savedScroll;
   if (rowToFocus) rowToFocus.focus({ preventScroll: true });
@@ -1142,6 +1227,7 @@ async function refreshFirstPage() {
   listSnapshotKey = threadListKey(body.threads);
   renderThreadRows(applyThreadFilters(allThreads), true);
   renderFilterChips();
+  refreshHeaderBar();
   el("list-status").textContent = "";
 }
 
@@ -1227,7 +1313,7 @@ function threadListKey(threads) {
   // and the poll re-renders -- keeping the Template dropdown's option list fresh (per the
   // error_learnings lesson: a diff key must cover every field the UI renders).
   return threads
-    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted + ":" + (t.templates_sent || []).join(","))
+    .map((t) => t.thread_id + ":" + (t.last_active_at || "") + ":" + t.unread_count + ":" + t.ai_paused + ":" + t.case_open + ":" + t.ai_muted + ":order_state:" + t.order_state + ":" + (t.templates_sent || []).join(","))
     .join("|");
 }
 
@@ -1265,6 +1351,7 @@ async function pollTick() {
       listSnapshotKey = nextListKey;
       renderThreadRows(applyThreadFilters(allThreads), true);
       renderFilterChips();
+      refreshHeaderBar();
     }
     if (currentThreadId !== null) {
       // Cheap "has this thread changed" check (2026-08-29 egress work): the open thread used to be

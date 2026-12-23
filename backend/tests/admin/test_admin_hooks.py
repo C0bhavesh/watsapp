@@ -11,7 +11,12 @@ CHATS_IDS = (
     "order-return order-select order-tags refresh-btn reply-bar reply-input reply-send-btn "
     "reply-status resume-ai-btn template-btn template-dialog template-dialog-body "
     "template-dialog-close template-dialog-header template-dialog-inner thread-filters thread-list "
-    "thread-list-header thread-list-pane thread-search thread-status"
+    "thread-list-header thread-list-pane thread-search thread-status "
+    "app-bar queue-toolbar order-next-step order-pick order-body order-tabs "
+    "tabbtn-customer tabbtn-items tabbtn-fulfilment tabbtn-tags "
+    "tab-customer tab-items tab-fulfilment tab-tags "
+    "chat-header-number bar-order bar-order-name bar-pay bar-amount bar-dots bar-stage "
+    "bar-more bar-more-menu bar-primary"
 ).split()
 
 INDEX_IDS = (

@@ -3654,3 +3654,101 @@ def test_conversations_list_degrades_when_templates_lookup_raises(
     assert resp.status_code == 200
     by_phone = {r["phone"]: r for r in resp.json()["threads"]}
     assert by_phone[phone]["templates_sent"] == []
+
+
+def _list_row(client: TestClient, phone: str) -> dict[str, object]:
+    rows = client.get("/admin/conversations").json()["threads"]
+    return next(r for r in rows if r["phone"] == phone)
+
+
+def test_conversations_list_order_state_open_for_unfulfilled_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500101"
+    _seed_order_for_thread(
+        order_name="tavas9101", phone=phone, order_gid="gid://shopify/Order/9101"
+    )
+    assert _list_row(client, phone)["order_state"] == "open"
+
+
+def test_conversations_list_order_state_dispatched_for_fulfilled_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500102"
+    _seed_order_for_thread(
+        order_name="tavas9102", phone=phone, order_gid="gid://shopify/Order/9102", fulfilled=True
+    )
+    assert _list_row(client, phone)["order_state"] == "dispatched"
+
+
+def test_conversations_list_order_state_delivered_shipment_reads_dispatched(
+    client: TestClient,
+) -> None:
+    login(client)
+    phone = "+919876500103"
+    _seed_order_for_thread(
+        order_name="tavas9103",
+        phone=phone,
+        order_gid="gid://shopify/Order/9103",
+        fulfilled=True,
+        shipment_status="delivered",
+    )
+    assert _list_row(client, phone)["order_state"] == "dispatched"
+
+
+def test_conversations_list_order_state_cancelled_wins(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500104"
+    _seed_order_for_thread(
+        order_name="tavas9104",
+        phone=phone,
+        order_gid="gid://shopify/Order/9104",
+        cancelled_at="2026-08-20T10:00:00+05:30",
+        fulfilled=True,
+        shipment_status="delivered",
+    )
+    assert _list_row(client, phone)["order_state"] == "cancelled"
+
+
+def test_conversations_list_order_state_null_without_an_order(client: TestClient) -> None:
+    login(client)
+    phone = "+919876500105"
+    _send_ai_message(phone, "hi", "hello")
+    assert _list_row(client, phone)["order_state"] is None
+
+
+def test_thread_detail_orders_carry_confirmation_status(client: TestClient) -> None:
+    login(client)
+    thread_id = _seed_order_for_thread(
+        order_name="tavas9201",
+        phone="+919876500201",
+        order_gid="gid://shopify/Order/9201",
+        mapping_status="confirmed",
+    )
+    order = client.get(f"/admin/conversations/{thread_id}").json()["orders"][0]
+    assert order["confirmation_status"] == "confirmed"
+
+
+def test_thread_detail_confirmation_status_pending_by_default(client: TestClient) -> None:
+    login(client)
+    thread_id = _seed_order_for_thread(
+        order_name="tavas9202", phone="+919876500202", order_gid="gid://shopify/Order/9202"
+    )
+    order = client.get(f"/admin/conversations/{thread_id}").json()["orders"][0]
+    assert order["confirmation_status"] == "pending"
+
+
+def test_thread_detail_confirmation_status_degrades_when_lookup_raises(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login(client)
+    thread_id = _seed_order_for_thread(
+        order_name="tavas9203", phone="+919876500203", order_gid="gid://shopify/Order/9203"
+    )
+
+    async def _boom(_gid: str) -> str | None:
+        raise RuntimeError("order_mappings unavailable")
+
+    monkeypatch.setattr(get_container().ingest, "get_mapping_status", _boom)
+
+    resp = client.get(f"/admin/conversations/{thread_id}")
+    assert resp.status_code == 200
+    assert resp.json()["orders"][0]["confirmation_status"] is None

@@ -165,7 +165,8 @@
     <div class="card" id="controls-card">
       <h2>Operational controls</h2>
       <p class="card-desc">Sending mode, order push rules, language and other operating settings.</p>
-      <div class="grid2">
+      <h3 class="sub-heading">Sending</h3>
+      <div class="kill-switch">
         <div class="field"><label for="c-send-mode">Send mode (kill switch)</label>
           <select id="c-send-mode">
             <option value="off">off - nothing is sent</option>
@@ -173,6 +174,8 @@
             <option value="allowlist">allowlist - send to listed numbers only</option>
             <option value="live">live - send to everyone</option>
           </select></div>
+      </div>
+      <div class="grid2">
         <div class="field"><label for="c-allowlist">Allowlist phones (comma separated, +91...)</label>
           <input type="text" id="c-allowlist" /></div>
         <div class="field"><label for="c-push-policy">Push policy</label>
@@ -181,32 +184,42 @@
             <option value="all">every order</option>
             <option value="all_prepaid_no_buttons">all, prepaid without buttons</option>
           </select></div>
+        <div class="field"><label for="c-staleness">Push staleness limit (hours)</label>
+          <input type="number" id="c-staleness" min="1" max="168" /></div>
+      </div>
+
+      <h3 class="sub-heading">Language and behaviour</h3>
+      <div class="grid2">
         <div class="field"><label for="c-language">Default language</label>
           <select id="c-language">
             <option value="en">English</option><option value="hi">Hindi</option>
             <option value="gu">Gujarati</option>
           </select></div>
-        <div class="field"><label for="c-staleness">Push staleness limit (hours)</label>
-          <input type="number" id="c-staleness" min="1" max="168" /></div>
-        <div class="field"><label for="c-retention">Retention window (days, 0 = disabled)</label>
-          <input type="number" id="c-retention" min="0" max="3650" /></div>
+        <div class="field"><label for="c-size-change">Automated pre-dispatch size change</label>
+          <select id="c-size-change">
+            <option value="off">off</option><option value="on">on</option>
+          </select></div>
+        <div class="field"><label for="c-delayed-days">"Delayed" after days without a courier scan</label>
+          <input type="number" id="c-delayed-days" min="2" max="10" /></div>
         <div class="field"><label for="c-vip-threshold">VIP threshold (orders)</label>
           <input type="number" id="c-vip-threshold" min="1" max="100" /></div>
+        <div class="field"><label for="c-retention">Retention window (days, 0 = disabled)</label>
+          <input type="number" id="c-retention" min="0" max="3650" /></div>
+      </div>
+
+      <h3 class="sub-heading">Endpoints and alerts</h3>
+      <div class="grid2">
         <div class="field"><label for="c-base-url">Public base URL (https://...)</label>
           <input type="text" id="c-base-url" /></div>
         <div class="field"><label for="c-owner-alert">Owner alert number (+91..., optional)</label>
           <input type="text" id="c-owner-alert" /></div>
         <div class="field"><label for="c-backup-model">Backup AI model (optional, e.g. vertex_ai/gemini-2.5-flash)</label>
           <input type="text" id="c-backup-model" /></div>
-        <div class="field"><label for="c-delayed-days">"Delayed" after days without a courier scan</label>
-          <input type="number" id="c-delayed-days" min="2" max="10" /></div>
-        <div class="field"><label for="c-size-change">Automated pre-dispatch size change</label>
-          <select id="c-size-change">
-            <option value="off">off</option><option value="on">on</option>
-          </select></div>
         <div class="field"><label for="c-template-fallback-image">Fallback template image URL (https)</label>
           <input type="text" id="c-template-fallback-image" /></div>
       </div>
+
+      <h3 class="sub-heading">What customers can see</h3>
       <div class="field" role="group" aria-labelledby="reveal-label"><span class="field-label" id="reveal-label">Reveal fields</span>
         <div class="checks">
         <label class="check"><input type="checkbox" id="c-rv-order" /> order number</label>
@@ -217,6 +230,8 @@
         <label class="check"><input type="checkbox" id="c-rv-amount" /> order total</label>
         </div>
       </div>
+
+      <h3 class="sub-heading">Order tags</h3>
       <div class="grid2">
         <div class="field"><label for="c-tags-pending">Tags: pending (comma separated)</label>
           <input type="text" id="c-tags-pending" /></div>
@@ -225,7 +240,9 @@
         <div class="field"><label for="c-tags-cancelled">Tags: cancelled</label>
           <input type="text" id="c-tags-cancelled" /></div>
       </div>
-      <button id="c-save" class="btn">Save controls</button>
+      <div class="save-row">
+        <button id="c-save" class="btn">Save controls</button>
+      </div>
       <div class="status" aria-live="polite" id="c-status"></div>
     </div>
 

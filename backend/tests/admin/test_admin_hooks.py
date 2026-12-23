@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -51,7 +53,7 @@ def test_settings_page_links_admin_css_and_has_no_inline_style_attribute(
 ) -> None:
     html = client.get("/admin/ui/").text
     assert 'href="admin.css"' in html
-    assert " style=" not in html
+    assert not re.search(r"\sstyle=", html)
 
 
 def test_settings_page_has_section_index_linking_every_card(client: TestClient) -> None:
@@ -98,3 +100,24 @@ def test_admin_css_keeps_js_toggled_classes_and_visible_focus(client: TestClient
         assert sel in css
     assert "outline: none" not in css and "outline:none" not in css
     assert "prefers-reduced-motion" in css
+
+
+def test_settings_sections_are_restyled(client: TestClient) -> None:
+    html = client.get("/admin/ui/").text
+    css = client.get("/admin/ui/admin.css").text
+    # kill switch is wrapped in a warning container; the select keeps its id
+    assert re.search(
+        r'<div class="kill-switch">\s*<div class="field"><label for="c-send-mode"', html
+    )
+    assert 'id="c-send-mode"' in html
+    assert html.count('class="sub-heading"') >= 6
+    assert ".kill-switch" in css and "border-left: 4px solid var(--c-warn)" in css
+    assert "min-height: 220px" in css
+    assert "#bv-content" in css and "ui-monospace" in css
+    assert "text-overflow: ellipsis" in css and "max-width: 14ch" in css
+    assert "auto-fill" in css  # size-chart rows wrap instead of overflowing
+
+
+def test_section_index_band_reaches_short_last_card(client: TestClient) -> None:
+    js = client.get("/admin/ui/section_index.js").text
+    assert '"-15% 0px -50% 0px"' in js

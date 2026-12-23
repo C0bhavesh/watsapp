@@ -37,7 +37,7 @@
   var observer = new IntersectionObserver(function (entries) {
     entries.forEach(function (entry) { visible[entry.target.id] = entry.isIntersecting; });
     mark();
-  }, { rootMargin: "-15% 0px -65% 0px", threshold: 0 });
+  }, { rootMargin: "-15% 0px -50% 0px", threshold: 0 });
 
   sections.forEach(function (section) { observer.observe(section); });
 })();

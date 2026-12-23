@@ -63,3 +63,31 @@ def test_app_bar_links_and_no_inline_script_or_style_block(client: TestClient) -
     assert "<style>" not in html
     assert not re.search(r"<script(?![^>]*\ssrc=)[^>]*>", html)
     assert "Sign out" not in html
+
+
+BAR_IDS = (
+    "chat-header-phone chat-header-number bar-order bar-order-name bar-pay bar-amount "
+    "bar-dots bar-stage bar-more bar-more-menu bar-primary chat-header-actions "
+    "no-ai-indicator no-more-ai-btn resume-ai-btn"
+).split()
+
+
+def test_header_bar_markup(client: TestClient) -> None:
+    html = _html(client)
+    assert [i for i in BAR_IDS if f'id="{i}"' not in html] == []
+    start = html.index('id="bar-more-menu"')
+    end = html.index("</div>", start)
+    menu = html[start:end]
+    assert 'id="no-more-ai-btn"' in menu and 'id="resume-ai-btn"' in menu
+
+
+def test_header_bar_is_labelled_region_and_primary_is_hidden_by_default(
+    client: TestClient,
+) -> None:
+    html = _html(client)
+    assert 'id="chat-header"' in html and 'aria-label="Customer and order"' in html
+    assert re.search(r'id="bar-primary"[^>]*\bhidden\b', html)
+
+
+def test_order_body_starts_hidden(client: TestClient) -> None:
+    assert re.search(r'id="order-body"[^>]*\bhidden\b', _html(client))

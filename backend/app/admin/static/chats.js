@@ -408,6 +408,7 @@ function renderDateDivider(dateLabel) {
 }
 
 function renderOrderDetail(order) {
+  ChatBar.render(currentThreadMeta(), order);
   el("order-number").textContent = order.order_name;
 
   // Customer Details + Tags are rendered (and made editable) by order_edit.js at the end of this
@@ -631,9 +632,13 @@ function renderExchangeDetail(order) {
   container.appendChild(saveStatus);
 }
 
+function currentThreadMeta() {
+  return allThreads.find((t) => t.thread_id === currentThreadId) || { phone: currentPhone };
+}
+
 function renderOrderPanel(orders) {
   currentOrders = orders;
-  el("order-body").style.display = orders.length ? "block" : "none";
+  el("order-body").hidden = !orders.length;
   el("order-next-step").textContent = "";
   const empty = el("order-empty");
   const select = el("order-select");
@@ -663,6 +668,7 @@ function renderOrderPanel(orders) {
       el("order-return").innerHTML = "";
       el("order-return").style.display = "none";
     }
+    ChatBar.render(currentThreadMeta(), null);
     return;
   }
   empty.style.display = "none";
@@ -693,9 +699,7 @@ async function loadThread(threadId, phone, silent = false) {
   }
   markActiveThreadRow(threadId);
   const threadMeta = allThreads.find((t) => t.thread_id === threadId);
-  const headerName = threadMeta && threadMeta.customer_name;
-  el("chat-header-phone").textContent =
-    headerName ? headerName + " (" + (phone || "") + ")" : (phone || "");
+  ChatBar.render(threadMeta || { phone: phone }, null);
   try {
     const data = await api("/admin/conversations/" + encodeURIComponent(threadId));
     const container = el("chat-messages");

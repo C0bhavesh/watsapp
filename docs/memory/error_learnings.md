@@ -11,6 +11,36 @@
 ---
 <!-- entries below -->
 
+## [2026-12-23] Preserving focus across a list re-render also requires preserving scroll — opt in per call site
+**Mistake/Issue:** The thread list re-render clears its container with `innerHTML = ""`, which resets `scrollTop` to 0 and drops focus. After restoring focus to the same row, the 5s poll still snapped the list back to the top (focus restore scrolls nothing back; fixed in `61ee835`).
+**Correct:** Capture `scrollTop` before the clear and restore it after, then restore focus (only if a row had focus and still exists). Make it opt-in (`renderThreadRows(threads, keepScroll = false)`): poll, Refresh and "Load older" keep scroll; filter/search must still reset to top.
+**Pattern:** A re-render that clears a container loses focus AND scroll; once you preserve one, preserve the other, but decide per call site since some callers legitimately reset position.
+
+## [2026-12-23] Extracting inline CSS from an HTML file broke tests that grep the HTML for CSS strings
+**Mistake/Issue:** Moving the inline `<style>` of `chats.html` into `chats.css` broke 4 existing tests that asserted CSS strings against the served HTML; they had to be repointed to `chats.css`.
+**Correct:** Before extracting CSS, grep `tests/` for assertions on the HTML's CSS content and repoint them in the same change.
+**Pattern:** Tests can pin implementation location, not just behaviour — search for them before moving code between files.
+
+## [2026-12-23] CSS cannot select on label text — a variant keyed to a text label needs a JS class hook
+**Mistake/Issue:** The spec promised a distinct admin-vs-bot bubble tint, but the DOM distinguished them only by label text, which CSS cannot match.
+**Correct:** Added a `bubble-admin` class in `chats.js` (one line, owner-approved exception to "no JS change").
+**Pattern:** Check the existing DOM hooks before promising a style in a spec; if the hook is missing, flag the JS dependency up front.
+
+## [2026-12-23] `outline: none` on `:focus` beat the global `:focus-visible` ring and left inputs with no visible focus
+**Mistake/Issue:** A component rule `:focus { outline: none }` outranks the global `:focus-visible` ring by specificity; combined with a near-identical border colour change, focused inputs showed no visible indicator (WCAG 1.4.11).
+**Correct:** Do not remove the outline on `:focus`; give inputs an explicit focus style (ring/box-shadow) that is clearly visible.
+**Pattern:** Audit `outline: none` against the global focus rule. Headless Edge screenshots cannot show `:focus-visible`, so focus rings need a manual keyboard check.
+
+## [2026-12-23] Hover-only expansion of truncated table cells hides data from keyboard/touch users
+**Mistake/Issue:** Truncating long outbox/activity cells with ellipsis and expanding on hover made the full value unreachable by keyboard/touch and reflowed rows.
+**Correct:** Wrap long values (`overflow-wrap`/`word-break`) instead of truncating.
+**Pattern:** Never make information hover-only; wrap it.
+
+## [2026-12-23] A text tint passing contrast on the page can fail on a tinted bubble — compute on the composited colour
+**Mistake/Issue:** The muted text colour passed contrast against the page background but failed once it sat on a role-tinted chat bubble.
+**Correct:** Compute contrast ratios against the actual composited background (bubble tint over page), per variant.
+**Pattern:** Contrast is per text/background pair as rendered, not per token.
+
 ## [2026-12-22] Admin Amount line showed only the order total on a partial-COD order — needed a display predicate distinct from cash_due_amount()
 **Mistake/Issue:** The admin panel's "Fulfillment Details" Amount line (built in `chats.js` from `_order_summary`) showed only `total_amount` (e.g. "1049.00 INR") for a partial-COD order where an advance was paid online, hiding the ₹950 still due on delivery. The existing `Order.cash_due_amount()` could NOT be reused directly for the display: it ALWAYS returns a figure (falling back to the total), so using it would show a "(1049.00 INR due on delivery)" suffix on fully-unpaid COD and prepaid orders — noise, not information. The gating logic (COD? finite non-negative outstanding? non-zero? differs from total?) involves `parse_amount`/`is_zero_amount`, which are Python helpers — replicating them in `chats.js` would duplicate and risk diverging from the Python rule.
 **Correct:** add a SEPARATE predicate `Order.cod_balance_due() -> str|None` next to `cash_due_amount()`: returns the outstanding only when `is_cod()` AND `parse_amount(total_outstanding)` is finite/non-negative AND NOT `is_zero_amount` AND `Decimal(outstanding) != Decimal(total)`, else None. Keep ALL gating in Python; `_order_summary` emits `amount_due_on_delivery` (string or null); `chats.js` only appends the suffix when the field is non-null (value through `createTextNode`, no XSS). Decimal-compare the equality so "1049" and "1049.00" count equal. The thread-DETAIL read path (`find_mirrored_orders_by_phone` → `_MIRROR_ORDER_SELECT`) ALREADY selected `total_outstanding` (added in the out-for-delivery fix same day) — only the thread-LIST query `find_mirrored_orders_by_phones` omits it, and it never builds `_order_summary`. No DB migration.

@@ -113,7 +113,7 @@ def test_wa_format_served_and_loaded_before_chats_js(client: TestClient) -> None
     assert js.status_code == 200 and "tokenize" in js.text
     html = client.get("/admin/ui/chats.html").text
     assert html.index("wa_format.js") < html.index("chats.js")
-    assert "white-space: pre-wrap" in html
+    assert "white-space: pre-wrap" in client.get("/admin/ui/chats.css").text
 
 
 def test_dom_builder_never_uses_innerhtml() -> None:

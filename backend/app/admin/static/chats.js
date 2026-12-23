@@ -315,6 +315,7 @@ function renderBubble(entry) {
       ? "bubble-in"
       : "bubble-out";
   div.className = "bubble " + side;
+  if (entry.type === "ai_reply" && entry.sender === "admin") div.classList.add("bubble-admin");
   const label = document.createElement("div");
   label.className = "bubble-label";
   label.textContent =
@@ -687,9 +688,7 @@ async function loadThread(threadId, phone, silent = false) {
     autoGrowReplyInput();
     el("reply-status").textContent = "";
   }
-  document.querySelectorAll(".thread-row").forEach((row) => {
-    row.classList.toggle("active", row.dataset.threadId === String(threadId));
-  });
+  markActiveThreadRow(threadId);
   const threadMeta = allThreads.find((t) => t.thread_id === threadId);
   const headerName = threadMeta && threadMeta.customer_name;
   el("chat-header-phone").textContent =
@@ -913,14 +912,60 @@ function updateLoadOlderButton() {
   btn.textContent = loadingOlder ? "Loading…" : "Load older chats";
 }
 
-function renderThreadRows(threads) {
+function threadRowLabel(t) {
+  const name = t.customer_name || t.phone;
+  return t.unread_count > 0 ? name + ", " + t.unread_count + " unread" : name;
+}
+
+function markActiveThreadRow(threadId) {
+  document.querySelectorAll(".thread-row").forEach((row) => {
+    const isActive = row.dataset.threadId === String(threadId);
+    row.classList.toggle("active", isActive);
+    if (isActive) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
+  });
+}
+
+// Enter/Space run the same activation as a click; arrows/Home/End move focus between rows (no wrap).
+function onThreadRowKeydown(e, row, activate) {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  let target = null;
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault(); // Space would otherwise scroll the list
+    activate();
+    return;
+  }
+  if (e.key === "ArrowDown") target = row.nextElementSibling;
+  else if (e.key === "ArrowUp") target = row.previousElementSibling;
+  else if (e.key === "Home") target = row.parentElement.firstElementChild;
+  else if (e.key === "End") target = row.parentElement.lastElementChild;
+  else return;
+  e.preventDefault();
+  if (target) target.focus();
+}
+
+function renderThreadRows(threads, keepScroll = false) {
   const list = el("thread-list");
+  // keepScroll is passed by in-place refreshes (poll, Refresh, "Load older"); filter/search changes
+  // omit it so they still start at the top.
+  const savedScroll = list.scrollTop;
+  // A re-render replaces every row, which would drop keyboard focus: remember which thread's row
+  // had it (only if focus was inside the list) and hand it back to the matching new row.
+  const focusedRow = list.contains(document.activeElement) ? document.activeElement : null;
+  const focusedThreadId = focusedRow ? focusedRow.dataset.threadId : null;
+  let rowToFocus = null;
   list.innerHTML = "";
   for (const t of threads) {
     const row = document.createElement("div");
     row.className = "thread-row";
     row.dataset.threadId = String(t.thread_id);
-    if (t.thread_id === currentThreadId) row.classList.add("active");
+    row.setAttribute("tabindex", "0");
+    row.setAttribute("role", "button");
+    row.setAttribute("aria-label", threadRowLabel(t));
+    if (t.thread_id === currentThreadId) {
+      row.classList.add("active");
+      row.setAttribute("aria-current", "true");
+    }
     const ts = document.createElement("span");
     ts.className = "ts";
     ts.textContent = t.last_active_at ? t.last_active_at.slice(0, 10) : "";
@@ -939,9 +984,14 @@ function renderThreadRows(threads) {
     preview.textContent = t.preview || "";
     row.appendChild(phone);
     row.appendChild(preview);
-    row.addEventListener("click", () => loadThread(t.thread_id, t.phone));
+    const open = () => loadThread(t.thread_id, t.phone);
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", (e) => onThreadRowKeydown(e, row, open));
     list.appendChild(row);
+    if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
   }
+  if (keepScroll) list.scrollTop = savedScroll;
+  if (rowToFocus) rowToFocus.focus({ preventScroll: true });
 }
 
 async function loadThreadList() {
@@ -1072,7 +1122,7 @@ async function loadOlderThreads() {
       addedNew = await fetchNextPage();
       if (!hasMore || nextCursor === null) break;
     }
-    renderThreadRows(applyThreadFilters(allThreads));
+    renderThreadRows(applyThreadFilters(allThreads), true);
     renderFilterChips();
   } catch (e) {
     el("list-status").textContent = e.message;
@@ -1090,7 +1140,7 @@ async function refreshFirstPage() {
   const body = await api(conversationsUrl({ q: currentQuery }));
   allThreads = mergeThreads(allThreads, body.threads);
   listSnapshotKey = threadListKey(body.threads);
-  renderThreadRows(applyThreadFilters(allThreads));
+  renderThreadRows(applyThreadFilters(allThreads), true);
   renderFilterChips();
   el("list-status").textContent = "";
 }
@@ -1213,7 +1263,7 @@ async function pollTick() {
     if (nextListKey !== listSnapshotKey) {
       allThreads = mergeThreads(allThreads, body.threads);
       listSnapshotKey = nextListKey;
-      renderThreadRows(applyThreadFilters(allThreads));
+      renderThreadRows(applyThreadFilters(allThreads), true);
       renderFilterChips();
     }
     if (currentThreadId !== null) {

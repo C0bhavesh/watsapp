@@ -14,8 +14,13 @@ TAB_CONTENT = {
     "tab-customer": ["order-customer"],
     "tab-items": ["order-products", "order-items-edit"],
     "tab-fulfilment": [
-        "order-detail", "order-fulfil", "order-paid", "order-exchange",
-        "order-exchange-start", "order-return", "order-cancel",
+        "order-detail",
+        "order-fulfil",
+        "order-paid",
+        "order-exchange",
+        "order-exchange-start",
+        "order-return",
+        "order-cancel",
     ],
     "tab-tags": ["order-tags"],
 }
@@ -50,8 +55,10 @@ def test_tabs_are_aria_tabs(client: TestClient) -> None:
 
 def test_new_scripts_load_before_chats_js(client: TestClient) -> None:
     html = _html(client)
-    order = [html.index(f'src="{s}"') for s in
-             ("chat_state.js", "order_tabs.js", "chat_bar.js", "chats.js")]
+    order = [
+        html.index(f'src="{s}"')
+        for s in ("chat_state.js", "order_tabs.js", "chat_bar.js", "chats.js")
+    ]
     assert order == sorted(order)
     for s in ("chat_state.js", "order_tabs.js", "chat_bar.js"):
         assert client.get(f"/admin/ui/{s}").status_code == 200

@@ -93,7 +93,10 @@ console.log(JSON.stringify(out));
 def test_chat_bar_behaviour() -> None:
     proc = subprocess.run(
         [NODE, "-e", RUNNER, str(STATIC / "chat_bar.js")],
-        capture_output=True, text=True, encoding="utf-8", timeout=20,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)

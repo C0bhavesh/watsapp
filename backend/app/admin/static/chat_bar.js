@@ -33,6 +33,7 @@
     byId("chat-header-phone").textContent = model.name;
     byId("chat-header-number").textContent = model.name === model.phone ? "" : model.phone;
     byId("bar-order").hidden = !model.hasOrder;
+    byId("bar-sep").hidden = !model.hasOrder;
     byId("bar-order-name").textContent = model.orderName;
     byId("bar-pay").textContent = model.payLine;
     setText("bar-amount", model.amount);
@@ -63,21 +64,26 @@
     const menu = byId("bar-more-menu");
     menu.hidden = !open;
     byId("bar-more").setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) {
-      const first = [...menu.querySelectorAll("button")].find((b) => b.style.display !== "none");
-      if (first) first.focus();
-    }
+  }
+
+  function closeAndRefocus() {
+    byId("bar-more").focus();
+    setMenu(false);
   }
 
   function init() {
+    const wrap = byId("bar-more").parentElement;
     byId("bar-primary").addEventListener("click", runPrimary);
     byId("bar-more").addEventListener("click", () => setMenu(byId("bar-more-menu").hidden));
-    byId("bar-more-menu").addEventListener("click", () => setMenu(false));
+    byId("bar-more-menu").addEventListener("click", closeAndRefocus);
     document.addEventListener("click", (e) => {
       if (!byId("bar-more-menu").hidden && !e.target.closest(".bar-more")) setMenu(false);
     });
-    byId("bar-more-menu").addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { setMenu(false); byId("bar-more").focus(); }
+    wrap.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !byId("bar-more-menu").hidden) closeAndRefocus();
+    });
+    wrap.addEventListener("focusout", (e) => {
+      if (e.relatedTarget && !wrap.contains(e.relatedTarget)) setMenu(false);
     });
   }
 

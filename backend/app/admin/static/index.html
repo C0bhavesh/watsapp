@@ -29,6 +29,7 @@
   </div>
 
   <div id="panel-screen" class="screen">
+    <a class="skip-link" href="#main-content">Skip to settings</a>
     <div class="shell">
     <nav class="section-index" aria-label="Settings sections">
       <img class="index-logo" src="brand-mark-dark.png" alt="Thetavas" width="170" height="31" />
@@ -42,7 +43,7 @@
         <li><a href="#views-card">Recent activity</a></li>
       </ul>
     </nav>
-    <main class="sections">
+    <main class="sections" id="main-content">
     <h1 class="page-title">Settings</h1>
 
     <div class="card" id="shopify-card">
@@ -51,11 +52,11 @@
       <span class="badge" id="shopify-badge">not configured</span>
       <div class="grid2">
         <div class="field"><label for="sh-client-id">Client ID</label>
-          <input type="password" id="sh-client-id" placeholder="leave blank to keep" /></div>
+          <input type="password" id="sh-client-id" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
         <div class="field"><label for="sh-client-secret">Client secret</label>
-          <input type="password" id="sh-client-secret" placeholder="leave blank to keep" /></div>
+          <input type="password" id="sh-client-secret" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
         <div class="field"><label for="sh-webhook-signing-secret">Webhook signing secret</label>
-          <input type="password" id="sh-webhook-signing-secret" placeholder="leave blank to keep" /></div>
+          <input type="password" id="sh-webhook-signing-secret" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
       </div>
       <button id="sh-save" class="btn">Save Shopify</button>
       <div class="status" aria-live="polite" id="sh-status"></div>
@@ -67,17 +68,17 @@
       <span class="badge" id="wa-badge">not configured</span>
       <div class="grid2">
         <div class="field"><label for="wa-phone-number-id">Phone Number ID</label>
-          <input type="text" id="wa-phone-number-id" /></div>
+          <input type="text" id="wa-phone-number-id" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="wa-waba-id">WABA ID</label>
-          <input type="text" id="wa-waba-id" /></div>
+          <input type="text" id="wa-waba-id" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="wa-api-version">API version</label>
-          <input type="text" id="wa-api-version" placeholder="v23.0" /></div>
+          <input type="text" id="wa-api-version" placeholder="v23.0" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="wa-access-token">Access token</label>
-          <input type="password" id="wa-access-token" placeholder="leave blank to keep" /></div>
+          <input type="password" id="wa-access-token" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
         <div class="field"><label for="wa-app-secret">App secret</label>
-          <input type="password" id="wa-app-secret" placeholder="leave blank to keep" /></div>
+          <input type="password" id="wa-app-secret" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
         <div class="field"><label for="wa-verify-token">Verify token</label>
-          <input type="password" id="wa-verify-token" placeholder="leave blank to keep" /></div>
+          <input type="password" id="wa-verify-token" placeholder="leave blank to keep" autocomplete="new-password" spellcheck="false" /></div>
       </div>
       <button id="wa-save" class="btn">Save WhatsApp</button>
       <div class="status" aria-live="polite" id="wa-status"></div>
@@ -91,7 +92,7 @@
         <div class="field"><label for="llm-provider">Provider</label>
           <select id="llm-provider"></select></div>
         <div class="field" id="llm-key-field"><label for="llm-key">API key</label>
-          <input type="password" id="llm-key" /></div>
+          <input type="password" id="llm-key" autocomplete="new-password" spellcheck="false" /></div>
       </div>
       <button id="llm-save" class="btn">Verify and save</button>
       <div class="status" aria-live="polite" id="llm-status"></div>
@@ -120,7 +121,7 @@
       </div>
       <div class="kn-pane" id="pane-business">
         <div class="grid2" id="biz-fields"></div>
-        <div class="field"><label for="biz-note">Note</label><input type="text" id="biz-note" /></div>
+        <div class="field"><label for="biz-note">Note</label><input type="text" id="biz-note" autocomplete="off" /></div>
         <button id="biz-save" class="btn">Save business info</button>
         <div class="status" aria-live="polite" id="biz-status"></div>
       </div>
@@ -131,11 +132,11 @@
         <div class="status" aria-live="polite" id="pat-status"></div>
       </div>
       <div class="kn-pane" id="pane-size_chart">
-        <div class="field"><label for="sc-unit">Unit</label><input type="text" id="sc-unit" /></div>
+        <div class="field"><label for="sc-unit">Unit</label><input type="text" id="sc-unit" autocomplete="off" /></div>
         <div id="sc-rows"></div>
         <button class="small" id="sc-add">Add size</button>
         <div class="field field-spaced"><label for="sc-note">Note</label>
-          <input type="text" id="sc-note" /></div>
+          <input type="text" id="sc-note" autocomplete="off" /></div>
         <div class="save-row"><button id="sc-save" class="btn">Save size chart</button></div>
         <div class="status" aria-live="polite" id="sc-status"></div>
       </div>
@@ -154,9 +155,9 @@
             <option value="district">District</option>
           </select></div>
         <div class="field"><label for="alias-key">Pincode or district</label>
-          <input type="text" id="alias-key" maxlength="200" /></div>
+          <input type="text" id="alias-key" maxlength="200" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="alias-name">Accepted name</label>
-          <input type="text" id="alias-name" maxlength="400" /></div>
+          <input type="text" id="alias-name" maxlength="400" autocomplete="off" /></div>
       </div>
       <button id="alias-add" class="btn">Add alias</button>
       <div class="status" aria-live="polite" id="alias-status"></div>
@@ -176,8 +177,8 @@
           </select></div>
       </div>
       <div class="grid2">
-        <div class="field"><label for="c-allowlist">Allowlist phones (comma separated, +91...)</label>
-          <input type="text" id="c-allowlist" /></div>
+        <div class="field"><label for="c-allowlist">Allowlist phones (comma separated, +91…)</label>
+          <input type="text" id="c-allowlist" autocomplete="off" spellcheck="false" inputmode="tel" /></div>
         <div class="field"><label for="c-push-policy">Push policy</label>
           <select id="c-push-policy">
             <option value="cod_only">COD orders only</option>
@@ -185,7 +186,7 @@
             <option value="all_prepaid_no_buttons">all, prepaid without buttons</option>
           </select></div>
         <div class="field"><label for="c-staleness">Push staleness limit (hours)</label>
-          <input type="number" id="c-staleness" min="1" max="168" /></div>
+          <input type="number" id="c-staleness" min="1" max="168" autocomplete="off" /></div>
       </div>
 
       <h3 class="sub-heading">Language and behaviour</h3>
@@ -199,24 +200,24 @@
           <select id="c-size-change">
             <option value="off">off</option><option value="on">on</option>
           </select></div>
-        <div class="field"><label for="c-delayed-days">"Delayed" after days without a courier scan</label>
-          <input type="number" id="c-delayed-days" min="2" max="10" /></div>
+        <div class="field"><label for="c-delayed-days">“Delayed” after days without a courier scan</label>
+          <input type="number" id="c-delayed-days" min="2" max="10" autocomplete="off" /></div>
         <div class="field"><label for="c-vip-threshold">VIP threshold (orders)</label>
-          <input type="number" id="c-vip-threshold" min="1" max="100" /></div>
+          <input type="number" id="c-vip-threshold" min="1" max="100" autocomplete="off" /></div>
         <div class="field"><label for="c-retention">Retention window (days, 0 = disabled)</label>
-          <input type="number" id="c-retention" min="0" max="3650" /></div>
+          <input type="number" id="c-retention" min="0" max="3650" autocomplete="off" /></div>
       </div>
 
       <h3 class="sub-heading">Endpoints and alerts</h3>
       <div class="grid2">
-        <div class="field"><label for="c-base-url">Public base URL (https://...)</label>
-          <input type="text" id="c-base-url" /></div>
-        <div class="field"><label for="c-owner-alert">Owner alert number (+91..., optional)</label>
-          <input type="text" id="c-owner-alert" /></div>
+        <div class="field"><label for="c-base-url">Public base URL (https://…)</label>
+          <input type="text" id="c-base-url" autocomplete="off" spellcheck="false" inputmode="url" /></div>
+        <div class="field"><label for="c-owner-alert">Owner alert number (+91…, optional)</label>
+          <input type="text" id="c-owner-alert" autocomplete="off" spellcheck="false" inputmode="tel" /></div>
         <div class="field"><label for="c-backup-model">Backup AI model (optional, e.g. vertex_ai/gemini-2.5-flash)</label>
-          <input type="text" id="c-backup-model" /></div>
+          <input type="text" id="c-backup-model" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="c-template-fallback-image">Fallback template image URL (https)</label>
-          <input type="text" id="c-template-fallback-image" /></div>
+          <input type="text" id="c-template-fallback-image" autocomplete="off" spellcheck="false" inputmode="url" /></div>
       </div>
 
       <h3 class="sub-heading">What customers can see</h3>
@@ -234,11 +235,11 @@
       <h3 class="sub-heading">Order tags</h3>
       <div class="grid2">
         <div class="field"><label for="c-tags-pending">Tags: pending (comma separated)</label>
-          <input type="text" id="c-tags-pending" /></div>
+          <input type="text" id="c-tags-pending" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="c-tags-confirmed">Tags: confirmed</label>
-          <input type="text" id="c-tags-confirmed" /></div>
+          <input type="text" id="c-tags-confirmed" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="c-tags-cancelled">Tags: cancelled</label>
-          <input type="text" id="c-tags-cancelled" /></div>
+          <input type="text" id="c-tags-cancelled" autocomplete="off" spellcheck="false" /></div>
       </div>
       <div class="save-row">
         <button id="c-save" class="btn">Save controls</button>
@@ -251,11 +252,11 @@
       <p class="card-desc">The latest order mappings and outgoing messages.</p>
       <button class="small" id="views-refresh">Refresh</button>
       <h3 class="sub-heading">Order mappings</h3>
-      <div class="scroll"><table class="table" id="mappings-table">
+      <div class="scroll scroll-activity"><table class="table" id="mappings-table">
         <thead><tr><th>Order</th><th>Phone</th><th>Status</th><th>COD</th><th>Created</th></tr></thead>
         <tbody></tbody></table></div>
       <h3 class="sub-heading">Outbox</h3>
-      <div class="scroll"><table class="table" id="outbox-table">
+      <div class="scroll scroll-activity"><table class="table" id="outbox-table">
         <thead><tr><th>Key</th><th>State</th><th>Delivery</th><th>Kind</th><th>Phone</th><th>Attempts</th><th>Error</th></tr></thead>
         <tbody></tbody></table></div>
       <div class="status" aria-live="polite" id="views-status"></div>

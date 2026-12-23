@@ -1,5 +1,10 @@
 /* Settings page (index.html). Tokens and shared components come from tokens.css / base.css. */
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; color-scheme: light; }
+button, select, input, textarea, a { touch-action: manipulation; }
+h1, h2, h3 { text-wrap: balance; }
+.skip-link { position: absolute; left: var(--s-3); top: -3rem; background: var(--c-primary);
+  color: #fff; padding: var(--s-2) var(--s-4); border-radius: var(--r-sm); z-index: 10; }
+.skip-link:focus { top: var(--s-3); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
 .screen { display: none; }
@@ -104,7 +109,8 @@ button.small:hover { background: var(--c-primary-tint); }
   padding: 0.6rem 0.7rem; }
 
 /* ---- tables ---- */
-.scroll { overflow: auto; max-height: 26rem; }
+.scroll { overflow: auto; }
+.scroll-activity { max-height: 26rem; }
 .table th { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em;
   white-space: nowrap; }
 .table tbody tr:hover { background: var(--c-primary-tint); }
@@ -113,10 +119,9 @@ button.small:hover { background: var(--c-primary-tint); }
 #outbox-table td:nth-child(5), #mappings-table td:nth-child(5) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   font-size: 0.78rem; }
-#outbox-table td:nth-child(1), #outbox-table td:nth-child(7) { max-width: 14ch; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-#outbox-table td:nth-child(1):hover, #outbox-table td:nth-child(7):hover { max-width: none;
-  overflow: visible; white-space: normal; word-break: break-all; }
+#outbox-table td:nth-child(1), #outbox-table td:nth-child(7) { max-width: 22ch;
+  white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.table td { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 1100px) {
   .shell { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); max-width: 860px; }

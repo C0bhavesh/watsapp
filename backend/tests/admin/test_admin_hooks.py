@@ -114,7 +114,13 @@ def test_settings_sections_are_restyled(client: TestClient) -> None:
     assert ".kill-switch" in css and "border-left: 4px solid var(--c-warn)" in css
     assert "min-height: 220px" in css
     assert "#bv-content" in css and "ui-monospace" in css
-    assert "text-overflow: ellipsis" in css and "max-width: 14ch" in css
+    # long outbox ids/errors wrap fully (no hover-only reveal, no ellipsis, no layout shift)
+    assert "overflow-wrap: anywhere" in css and "max-width: 22ch" in css
+    assert "text-overflow" not in css and "14ch" not in css
+    assert ":hover { max-width" not in css and "td:nth-child(1):hover" not in css
+    assert html.count("scroll-activity") == 2  # max-height only on the two activity tables
+    assert ".scroll-activity { max-height" in css and ".scroll { overflow: auto; }" in css
+    assert 'class="skip-link" href="#main-content"' in html and 'id="main-content"' in html
     assert "auto-fill" in css  # size-chart rows wrap instead of overflowing
 
 

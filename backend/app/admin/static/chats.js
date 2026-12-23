@@ -925,8 +925,11 @@ function onThreadRowKeydown(e, row, activate) {
   if (target) target.focus();
 }
 
-function renderThreadRows(threads) {
+function renderThreadRows(threads, keepScroll = false) {
   const list = el("thread-list");
+  // keepScroll is passed by in-place refreshes (poll, Refresh, "Load older"); filter/search changes
+  // omit it so they still start at the top.
+  const savedScroll = list.scrollTop;
   // A re-render replaces every row, which would drop keyboard focus: remember which thread's row
   // had it (only if focus was inside the list) and hand it back to the matching new row.
   const focusedRow = list.contains(document.activeElement) ? document.activeElement : null;
@@ -968,6 +971,7 @@ function renderThreadRows(threads) {
     list.appendChild(row);
     if (focusedThreadId !== null && row.dataset.threadId === focusedThreadId) rowToFocus = row;
   }
+  if (keepScroll) list.scrollTop = savedScroll;
   if (rowToFocus) rowToFocus.focus({ preventScroll: true });
 }
 
@@ -1099,7 +1103,7 @@ async function loadOlderThreads() {
       addedNew = await fetchNextPage();
       if (!hasMore || nextCursor === null) break;
     }
-    renderThreadRows(applyThreadFilters(allThreads));
+    renderThreadRows(applyThreadFilters(allThreads), true);
     renderFilterChips();
   } catch (e) {
     el("list-status").textContent = e.message;
@@ -1117,7 +1121,7 @@ async function refreshFirstPage() {
   const body = await api(conversationsUrl({ q: currentQuery }));
   allThreads = mergeThreads(allThreads, body.threads);
   listSnapshotKey = threadListKey(body.threads);
-  renderThreadRows(applyThreadFilters(allThreads));
+  renderThreadRows(applyThreadFilters(allThreads), true);
   renderFilterChips();
   el("list-status").textContent = "";
 }
@@ -1240,7 +1244,7 @@ async function pollTick() {
     if (nextListKey !== listSnapshotKey) {
       allThreads = mergeThreads(allThreads, body.threads);
       listSnapshotKey = nextListKey;
-      renderThreadRows(applyThreadFilters(allThreads));
+      renderThreadRows(applyThreadFilters(allThreads), true);
       renderFilterChips();
     }
     if (currentThreadId !== null) {

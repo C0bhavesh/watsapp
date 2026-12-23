@@ -83,6 +83,11 @@ class El {
 const doc = { focusCalls: 0, body: new El("body"), activeElement: null };
 doc.activeElement = doc.body;
 const list = new El("div");
+list.scrollTop = 0;
+const origSet = Object.getOwnPropertyDescriptor(El.prototype, "innerHTML").set;
+Object.defineProperty(list, "innerHTML", {
+  set(v) { origSet.call(this, v); this.scrollTop = 0; }, // a real clear resets the scroll offset
+});
 const search = new El("input");
 doc.createElement = (t) => new El(t);
 doc.getElementById = (id) => (id === "thread-list" ? list : null);
@@ -135,6 +140,11 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
       activeIsBody: doc.activeElement === doc.body,
       focusCalls: doc.focusCalls,
     };
+  } else if (job.op === "scroll") {
+    api.renderThreadRows(job.threads);
+    list.scrollTop = 240;
+    api.renderThreadRows(job.next, job.keep);
+    out = list.scrollTop;
   } else if (job.op === "mark") {
     api.renderThreadRows(job.threads);
     api.markActiveThreadRow(job.id);
@@ -147,19 +157,41 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 """
 
 T = [
-    {"thread_id": "a", "phone": "9111", "customer_name": "Asha", "unread_count": 3,
-     "preview": "hi", "last_active_at": "2026-12-01T00:00:00"},
-    {"thread_id": "b", "phone": "9222", "customer_name": None, "unread_count": 0,
-     "preview": "yo", "last_active_at": "2026-12-02T00:00:00"},
-    {"thread_id": "c", "phone": "9333", "customer_name": "Cy", "unread_count": 0,
-     "preview": "", "last_active_at": None},
+    {
+        "thread_id": "a",
+        "phone": "9111",
+        "customer_name": "Asha",
+        "unread_count": 3,
+        "preview": "hi",
+        "last_active_at": "2026-12-01T00:00:00",
+    },
+    {
+        "thread_id": "b",
+        "phone": "9222",
+        "customer_name": None,
+        "unread_count": 0,
+        "preview": "yo",
+        "last_active_at": "2026-12-02T00:00:00",
+    },
+    {
+        "thread_id": "c",
+        "phone": "9333",
+        "customer_name": "Cy",
+        "unread_count": 0,
+        "preview": "",
+        "last_active_at": None,
+    },
 ]
 
 
 def _run(job: dict[str, object]) -> object:
     proc = subprocess.run(
         [NODE, "-e", _HARNESS, str(CHATS_JS)],
-        input=json.dumps(job), capture_output=True, text=True, encoding="utf-8", timeout=20,
+        input=json.dumps(job),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
@@ -247,7 +279,7 @@ def test_mark_active_toggles_class_and_aria_current() -> None:
 
 def test_load_thread_uses_the_shared_active_marker() -> None:
     src = CHATS_JS.read_text(encoding="utf-8")
-    body = src[src.index("async function loadThread("):]
+    body = src[src.index("async function loadThread(") :]
     body = body[: body.index("const threadMeta")]
     assert "markActiveThreadRow(threadId)" in body
     assert 'classList.toggle("active"' not in body
@@ -259,3 +291,20 @@ def test_focus_ring_is_not_clipped_inside_scroll_container() -> None:
     assert rule is not None, ".thread-row:focus-visible rule missing"
     assert "outline-offset: -2px" in rule.group(1)
     assert not re.search(r"\.thread-row[^{]*\{[^}]*outline:\s*none", css)
+
+
+@needs_node
+def test_rerender_keeps_scroll_when_asked() -> None:
+    job = {"op": "scroll", "threads": T, "next": [T[1], *T], "keep": True}
+    assert _run(job) == 240
+
+
+@needs_node
+def test_rerender_resets_scroll_by_default() -> None:
+    # Filter / search changes are deliberate resets and must still start at the top.
+    assert _run({"op": "scroll", "threads": T, "next": T}) == 0
+
+
+def test_poll_and_load_older_refresh_keep_scroll() -> None:
+    src = CHATS_JS.read_text(encoding="utf-8")
+    assert src.count("renderThreadRows(applyThreadFilters(allThreads), true)") == 3

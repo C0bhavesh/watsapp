@@ -74,9 +74,7 @@
     .bubble-status-error { color: var(--c-danger); }
     /* muted grey fails 4.5:1 on the bot tint, so meta text inside .bubble-out uses body text */
     .bubble-out .bubble-label, .bubble-out .bubble-ts, .bubble-out .bubble-status,
-    .bubble-out .tmpl-footer, .bubble-out .tmpl-header-placeholder,
-    .bubble-out .delivery-mark-sent, .bubble-out .delivery-mark-delivered,
-    .bubble-out .delivery-mark-processing { color: var(--c-text); }
+    .bubble-out .tmpl-footer, .bubble-out .tmpl-header-placeholder { color: var(--c-text); }
     .bubble-out .bubble-status-error { color: var(--c-danger); }
     .bubble-image { max-width: 240px; border-radius: var(--r-md); display: block; margin-top: 4px; }
     .tmpl-header-img { max-width: 240px; width: 100%; border-radius: var(--r-sm); display: block;
@@ -93,10 +91,12 @@
       font-size: .68rem; font-weight: 600; font-variant: all-small-caps; letter-spacing: .06em;
       padding: .2rem .7rem; border-radius: 999px; margin: .2rem 0; }
     .delivery-mark { margin-left: .3rem; font-size: .7rem; font-weight: 700; }
-    .delivery-mark-sent, .delivery-mark-delivered { color: var(--c-muted); }
-    .delivery-mark-read { color: var(--c-primary); }
+    /* read is full-strength bold primary; pending ticks are dimmed and regular weight so the
+       states differ by more than hue (3.59:1 on the bot tint) */
+    .delivery-mark-sent, .delivery-mark-delivered, .delivery-mark-processing {
+      color: var(--c-text); font-weight: 400; opacity: .65; }
+    .delivery-mark-read { color: var(--c-primary); font-weight: 700; opacity: 1; }
     .delivery-mark-failed { color: var(--c-danger); font-weight: 700; }
-    .delivery-mark-processing { color: var(--c-muted); }
     #chat-empty { display: flex; align-items: center; justify-content: center; flex: 1;
       color: var(--c-muted); font-size: .9rem; }
     #reply-bar { display: flex; gap: var(--s-2); padding: var(--s-3) var(--s-5);

@@ -35,8 +35,8 @@ def test_chats_page_has_brand_mark_and_no_whatsapp_green(client: TestClient) -> 
     html = client.get("/admin/ui/chats.html").text
     css = client.get("/admin/ui/chats.css").text.lower()
     assert 'src="brand-mark.png"' in html
-    # Only the shell/thread-list rules (before #chat-pane) are restyled so far;
-    # conversation-pane and order-panel rules are migrated in Tasks 4-5.
+    # Only the shell/thread-list rules (before #chat-pane) are checked here; the
+    # conversation pane has its own test below and the order panel is migrated in Task 5.
     assert "#00a884" not in css.split("#chat-pane", 1)[0]
 
 
@@ -66,3 +66,23 @@ def test_conversation_pane_uses_brand_not_whatsapp_palette(client: TestClient) -
         assert legacy not in pane
     assert "var(--c-bg)" in pane
     assert "var(--font-display)" in pane
+
+
+def _rule_body(css: str, selector_prefix: str) -> str:
+    for block in css.split("}"):
+        head, _, body = block.partition("{")
+        if head.strip().startswith(selector_prefix) or selector_prefix in [
+            h.strip() for h in head.split(",")
+        ]:
+            return body
+    raise AssertionError(selector_prefix)
+
+
+def test_read_tick_differs_from_delivered_by_more_than_colour(client: TestClient) -> None:
+    css = client.get("/admin/ui/chats.css").text
+    read = _rule_body(css, ".delivery-mark-read")
+    delivered = _rule_body(css, ".delivery-mark-delivered")
+    assert "font-weight: 700" in read
+    assert "font-weight: 400" in delivered
+    assert "opacity: .65" in delivered
+    assert ".bubble-out .delivery-mark-delivered" not in css

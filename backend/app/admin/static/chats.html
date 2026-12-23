@@ -54,7 +54,10 @@
         <span id="bar-stage" hidden></span>
         <span class="bar-grow"></span>
         <span id="chat-header-actions">
-          <span id="no-ai-indicator" style="display:none">No AI</span>
+          <span id="bar-ai">
+            <span id="no-ai-indicator" style="display:none">No AI</span>
+            <button id="resume-ai-btn" type="button" style="display:none">Resume AI</button>
+          </span>
           <button id="bar-primary" type="button" hidden></button>
         </span>
       </div>
@@ -63,7 +66,6 @@
       <div id="reply-bar">
         <div id="ai-controls" aria-label="AI controls" role="group">
           <button id="no-more-ai-btn" type="button" style="display:none">No more AI</button>
-          <button id="resume-ai-btn" type="button" style="display:none">Resume AI</button>
         </div>
         <button id="emoji-btn" type="button" title="Emoji" aria-label="Insert emoji">😊</button>
         <button id="template-btn" type="button" title="Send a template" aria-label="Send a template">📋</button>

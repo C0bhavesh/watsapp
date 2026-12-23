@@ -84,7 +84,12 @@ def test_header_bar_markup(client: TestClient) -> None:
     assert [i for i in BAR_IDS if f'id="{i}"' not in html] == []
     pane = html[html.index('id="chat-pane"') : html.index('id="order-panel"')]
     stack = pane[pane.index('id="ai-controls"') : pane.index('id="emoji-btn"')]
-    assert stack.index('id="no-more-ai-btn"') < stack.index('id="resume-ai-btn"')
+    assert 'id="no-more-ai-btn"' in stack and 'id="resume-ai-btn"' not in stack
+    header = pane[pane.index('id="chat-header"') : pane.index('id="chat-messages"')]
+    ai = header[header.index('id="bar-ai"') :]
+    pill, resume, primary = (ai.index(f'id="{i}"') for i in
+                             ("no-ai-indicator", "resume-ai-btn", "bar-primary"))
+    assert pill < resume < primary
     assert "bar-more" not in html
 
 

@@ -118,7 +118,7 @@ async def _decide(reader: _FakeReturns, orders: list[AuthorizedOrder], language:
 async def test_no_orders_never_reads_and_proceeds() -> None:
     reader = _FakeReturns()
     decision = await _decide(reader, [])
-    assert decision.reply is None and decision.degraded_allow is False
+    assert decision.reply is None and decision.scope_denied is False
     assert reader.seen == []
 
 
@@ -139,11 +139,14 @@ async def test_eligible_open_return_declines_and_hands_off() -> None:
     assert decision.reply.handoff_pre_ack == decision.reply.text
 
 
-async def test_scope_denied_on_eligible_order_degrades_and_proceeds() -> None:
+async def test_scope_denied_on_eligible_order_hands_off_fail_closed() -> None:
+    # A missing read_returns scope now FAILS CLOSED exactly like an unavailable read: decline +
+    # hand off, and flag scope_denied so the caller records the owner-visible scope-loss event.
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
     decision = await _decide(_FakeReturns(error=denied), [_eligible()])
-    assert decision.reply is None
-    assert decision.degraded_allow is True
+    assert decision.reply is not None and decision.reply.handoff is True
+    assert decision.reply.text == copy_for("exchange_blocked_open_return", "en")
+    assert decision.scope_denied is True
 
 
 @pytest.mark.parametrize(
@@ -153,7 +156,7 @@ async def test_scope_denied_on_eligible_order_degrades_and_proceeds() -> None:
 async def test_unavailable_on_eligible_order_hands_off(error: Exception) -> None:
     decision = await _decide(_FakeReturns(error=error), [_eligible()])
     assert decision.reply is not None and decision.reply.handoff is True
-    assert decision.degraded_allow is False
+    assert decision.scope_denied is False
 
 
 async def test_old_order_with_open_return_does_not_block_a_newer_eligible_order() -> None:
@@ -218,14 +221,15 @@ async def test_eligible_open_blocks_in_a_multi_order_batch() -> None:
     assert decision.reply is not None and decision.reply.handoff is True
 
 
-async def test_degraded_first_then_open_second_hands_off() -> None:
-    # item 7: a scope-denied read on one eligible order plus an OPEN return on another -> the OPEN
-    # wins (hand off), and it is NOT recorded as a degraded allow.
+async def test_scope_denied_first_then_open_second_hands_off() -> None:
+    # item 7: a scope-denied read on one eligible order plus an OPEN return on another -> hand off
+    # either way. The scope_denied flag is still set (the scope loss is real and owner-visible),
+    # so the caller records the scope-loss event even when an OPEN return is also present.
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
     reader = _FakeReturns(by_gid={GID_B: _open_ctx()}, errors={GID: denied})
     decision = await _decide(reader, [_eligible(GID), _eligible(GID_B)])
     assert decision.reply is not None and decision.reply.handoff is True
-    assert decision.degraded_allow is False
+    assert decision.scope_denied is True
 
 
 async def test_only_the_senders_own_eligible_orders_are_read() -> None:
@@ -308,7 +312,7 @@ async def test_run_turn_declines_without_invoking_the_llm_or_creating_an_exchang
     assert len(h.ops_alerts) == 1
 
 
-async def test_run_turn_scope_denied_reaches_the_agent_and_records_a_degraded_event(
+async def test_run_turn_scope_denied_hands_off_and_records_a_scope_denied_event(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events: list[tuple[str, str]] = []
@@ -324,15 +328,19 @@ async def test_run_turn_scope_denied_reaches_the_agent_and_records_a_degraded_ev
     )
     await conv.run_turn(h.c, event("exchange please", "wamid.deg"))
 
-    # Scope-denied degrades to allow: the agent IS reached (the exchange proceeds as today) and a
-    # single owner-visible health event is recorded -- under KIND_RETURN_CHECK_DEGRADED (security
-    # M1), NOT a TURN_KIND, so it can never drive the turn_degraded alert.
-    from app.core.health import KIND_RETURN_CHECK_DEGRADED
+    # Scope-denied now FAILS CLOSED: the agent is NOT reached (no exchange is promised/created), the
+    # customer is declined + handed off, and a single owner-visible scope-loss event is recorded --
+    # under KIND_RETURN_SCOPE_DENIED (security M1/M5), NOT a TURN_KIND, so it never drives the
+    # turn_degraded alert.
+    from app.core.health import KIND_RETURN_SCOPE_DENIED
     from app.core.health_rules import TURN_KINDS
 
-    assert len(h.contexts) == 1
-    assert events == [(KIND_RETURN_CHECK_DEGRADED, "exchange_return_check_degraded")]
-    assert KIND_RETURN_CHECK_DEGRADED not in TURN_KINDS
+    assert h.contexts == []
+    assert h.sent[:1] == [copy_for("exchange_blocked_open_return", "en")]
+    cid = await h.conversation_id()
+    assert await h.c.cases.get_open(cid) is not None
+    assert events == [(KIND_RETURN_SCOPE_DENIED, "exchange_return_scope_denied")]
+    assert KIND_RETURN_SCOPE_DENIED not in TURN_KINDS
 
 
 async def test_run_turn_unavailable_hands_off(

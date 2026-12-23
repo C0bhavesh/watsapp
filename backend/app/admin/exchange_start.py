@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.core.exchange_eligibility import check_exchange_eligibility
 from app.core.exchange_models import ExchangeRequest
+from app.core.health import KIND_RETURN_SCOPE_DENIED, record_event
 from app.core.return_guard import classify_open_return
 from app.core.size_change import (
     live_lines,
@@ -103,16 +104,13 @@ class ItemOption:
 class ExchangeStartOutcome:
     """Result of a confirmed create. ``override_used`` is True when the order was ineligible and the
     admin ticked Start-anyway; ``item_title``/``item_variant_title`` are surfaced for the audit log
-    only (the record itself stores just order + size). ``return_check_degraded`` is True when the
-    open-return reverse-rule check was SKIPPED because the returns read was denied for missing scope
-    (the caller emits a separate audit line for it)."""
+    only (the record itself stores just order + size)."""
 
     exchange: ExchangeRequest
     override_used: bool
     eligibility_reason: str
     item_title: str
     item_variant_title: str | None
-    return_check_degraded: bool = False
 
 
 class ExchangeStartError(Exception):
@@ -176,6 +174,13 @@ class ExchangeReturnCheckUnavailable(ExchangeStartError):
     something OTHER than a missing-scope ACCESS_DENIED (throttle, transport, an unreadable order,
     any other error). FAIL CLOSED: refuse rather than risk starting an exchange on an order that may
     have an open return (-> 503, retryable)."""
+
+
+class ExchangeReturnScopeDenied(ExchangeReturnCheckUnavailable):
+    """The returns read was denied for a MISSING ``read_returns`` scope specifically. Fails closed
+    EXACTLY like ``ExchangeReturnCheckUnavailable`` (same 503), but a distinct type so the router
+    can record the owner-visible scope-loss signal (a distinct ``return_scope_denied`` admin audit).
+    The durable health event is recorded by ``_classify_open_return`` itself."""
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -266,21 +271,23 @@ def exchange_dict(exchange: ExchangeRequest) -> dict[str, object]:
 # --------------------------------------------------------------------------- orchestration
 
 
-async def _classify_open_return(
-    c: Container, order_gid: str
-) -> Literal["open", "clear", "degraded"]:
+async def _classify_open_return(c: Container, order_gid: str) -> Literal["open", "clear"]:
     """Decide the sub-project C reverse rule for an order, via the shared ``return_guard``
     classifier (the same one the customer exchange path uses -- single source of truth): ``open``
-    (has an OPEN Shopify return, must refuse), ``clear`` (no open return, proceed), or ``degraded``
-    (the returns read was denied for MISSING SCOPE only -- allow, so the existing exchange flow is
-    not broken before ``read_returns`` is granted; a degraded allow is audited by the caller).
+    (has an OPEN Shopify return, must refuse) or ``clear`` (no open return, proceed).
 
-    FAIL CLOSED on everything else: a throttle / transport error / unreadable order (the shared
-    classifier returns ``unavailable``) raises ``ExchangeReturnCheckUnavailable`` so the exchange
-    is refused (503) rather than risk starting it on an order that may have an open return. (Once
-    ``read_returns`` is granted the scope-degrade path should also become fail-closed -- see the
-    GO-LIVE note.)"""
+    FAIL CLOSED on every read failure: a throttle / transport error / unreadable order
+    (``unavailable``) raises ``ExchangeReturnCheckUnavailable``; a missing ``read_returns`` scope
+    (``scope_denied``) raises ``ExchangeReturnScopeDenied`` AND records a durable owner-visible
+    scope-loss health event here (so it is captured whether the dialog GET or the create POST hit
+    it). Both refuse with a 503 rather than risk starting an exchange on an order that may have an
+    open return."""
     status = await classify_open_return(c.shopify, order_gid)
+    if status == "scope_denied":
+        await record_event(
+            c, KIND_RETURN_SCOPE_DENIED, "admin_exchange_return_scope_denied", severity="warning"
+        )
+        raise ExchangeReturnScopeDenied("read_returns scope denied")
     if status == "unavailable":
         raise ExchangeReturnCheckUnavailable("could not check for an open return")
     return status
@@ -390,11 +397,13 @@ async def start_exchange(
     The sub-project C reverse rule runs right after the duplicate check: an OPEN Shopify return on
     the order raises ``ExchangeBlockedByOpenReturn`` (409); a returns read that fails for a
     non-scope reason raises ``ExchangeReturnCheckUnavailable`` (fail closed, 503); a missing-scope
-    denial is allowed through and flagged on the outcome (``return_check_degraded``) for the caller.
+    denial raises ``ExchangeReturnScopeDenied`` (also fail closed, 503) and records a scope-loss
+    health event.
 
     Raises ``ExchangeStartDuplicate`` / ``ExchangeCancelled`` / ``ExchangeNotEligible`` /
     ``ExchangeStartInvalid`` / ``ExchangeSizeUnavailable`` / ``ExchangeStoreError`` /
-    ``ExchangeBlockedByOpenReturn`` / ``ExchangeReturnCheckUnavailable``; a ``ShopifyError`` from
+    ``ExchangeBlockedByOpenReturn`` / ``ExchangeReturnCheckUnavailable`` (incl. its
+    ``ExchangeReturnScopeDenied`` subclass); a ``ShopifyError`` from
     the variants read propagates unchanged (clean 5xx upstream). Nothing is created unless the final
     store write returns."""
     order = auth.order
@@ -405,8 +414,8 @@ async def start_exchange(
         raise ExchangeStartDuplicate(existing)
 
     # Reverse rule (sub-project C): a return and an exchange are mutually exclusive on an order.
-    # ``open`` -> refuse; ``degraded`` -> missing-scope allow (audited by the caller); a non-scope
-    # failure raised ``ExchangeReturnCheckUnavailable`` already (fail closed).
+    # ``open`` -> refuse; any read failure already raised (fail closed): a missing read_returns
+    # scope as ``ExchangeReturnScopeDenied``, else ``ExchangeReturnCheckUnavailable``.
     return_check = await _classify_open_return(c, order.gid)
     if return_check == "open":
         raise ExchangeBlockedByOpenReturn()
@@ -449,5 +458,4 @@ async def start_exchange(
         eligibility_reason=eligibility.reason,
         item_title=line.title,
         item_variant_title=line.variant_title,
-        return_check_degraded=return_check == "degraded",
     )

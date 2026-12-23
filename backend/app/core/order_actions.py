@@ -40,7 +40,7 @@ from app.core.address_rules import (
 )
 from app.core.case_alerts import size_change_unknown_outcome_alert_text
 from app.core.case_handover import hand_over_to_team
-from app.core.health import KIND_RETURN_CHECK_DEGRADED, record_event
+from app.core.health import KIND_RETURN_SCOPE_DENIED, record_event
 from app.core.language_switch import stored_language
 from app.core.memory import open_conversation
 from app.core.order_resolver import resolve_by_gid
@@ -758,18 +758,29 @@ async def _handle_size_confirm(
     # Reverse rule (sub-project C): a Shopify return opened between the offer and this tap makes a
     # size change mutually exclusive with it -- refuse BEFORE the mutation (the deterministic
     # button-only mutation rule is preserved; this only adds a block). Same shared classifier +
-    # scope-degrade policy as the exchange surfaces: an OPEN return, or an UNAVAILABLE read
-    # (throttle / transport / unreadable-null order), refuses and NO mutation happens; a missing-
-    # scope ACCESS_DENIED (degraded) proceeds as today. (Owner follow-up: fail closed on degraded
-    # once read_returns is granted.)
+    # fail-closed policy as the exchange surfaces: an OPEN return, an UNAVAILABLE read (throttle /
+    # transport / unreadable-null order), OR a read_returns SCOPE DENIAL all refuse and NO mutation
+    # happens. A scope denial additionally records an owner-visible scope-loss event.
     return_status = await classify_open_return(c.shopify, gid)
-    if return_status in ("open", "unavailable"):
+    if return_status in ("open", "unavailable", "scope_denied"):
+        if return_status == "scope_denied":
+            # Fail closed on a missing read_returns scope AND record a durable, owner-visible event
+            # ONCE per tap under the non-turn KIND_RETURN_SCOPE_DENIED so the scope loss is
+            # traceable without polluting the turn_degraded alert (security M5).
+            logger.warning("size-change tap: read_returns scope denied -- failing closed")
+            await record_event(
+                c,
+                KIND_RETURN_SCOPE_DENIED,
+                "size_change_return_scope_denied",
+                severity="warning",
+            )
         # On refusal, OPEN A CASE / hand off (mirrors address_failed / _size_change_case): the
         # customer is told we cannot change the size and the team will help, so the promise is kept.
         # The message differs by classification -- the OPEN variant may say a return is open; the
-        # UNAVAILABLE variant is NEUTRAL (state unknown, so it must not claim an open return). Still
-        # BEFORE claim_size_edit, so no claim is made and no edit happens; a re-tap repeats the same
-        # refusal and hand_over_to_team merges into the one open case (no second page).
+        # UNAVAILABLE / SCOPE-DENIED variant is NEUTRAL (state unknown or unreadable, so it must not
+        # claim an open return). Still BEFORE claim_size_edit, so no claim is made and no edit
+        # happens; a re-tap repeats the same refusal and hand_over_to_team merges into the one open
+        # case (no second page).
         logger.info("size-change tap: declined (reverse rule) classification=%s", return_status)
         refusal_reason = "open_return" if return_status == "open" else "return_check_unavailable"
         refusal_message_key = (
@@ -789,16 +800,6 @@ async def _handle_size_confirm(
             message_key=refusal_message_key,
         )
         return
-    if return_status == "degraded":
-        # Missing-scope degrade: the reverse rule is skipped and the edit proceeds as today. Record
-        # a durable, owner-visible event ONCE per tap under the non-turn KIND_RETURN_CHECK_DEGRADED
-        # so it is traceable without polluting the turn_degraded alert (security L2/L3).
-        logger.warning(
-            "size-change tap: open-return reverse rule skipped (missing read_returns scope)"
-        )
-        await record_event(
-            c, KIND_RETURN_CHECK_DEGRADED, "size_change_return_check_degraded", severity="warning"
-        )
 
     # Eligible. Atomically claim the single allowed edit for this order (inserts `started`) BEFORE
     # the mutation, backed by the partial unique index ux_order_actions_size_change_started (one

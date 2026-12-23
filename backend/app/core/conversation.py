@@ -71,7 +71,7 @@ from app.core.greeting_menu import (
     store_link_from_business,
 )
 from app.core.health import (
-    KIND_RETURN_CHECK_DEGRADED,
+    KIND_RETURN_SCOPE_DENIED,
     KIND_SLOW_TURN,
     KIND_TURN_FALLBACK,
     KIND_TURN_TIMEOUT,
@@ -213,12 +213,12 @@ class _ExchangeReturnDecision:
     """Outcome of the customer-path open-return reverse rule for one turn.
 
     ``reply`` is a decline+handoff ``AgentReply`` when the exchange must be refused, else ``None``
-    to let the exchange agent proceed. ``degraded_allow`` is True when the rule was SKIPPED
-    (allowed) because the returns read was denied for a missing scope on an otherwise-eligible
-    order -- the caller emits ONE owner-visible health event for it, per turn."""
+    to let the exchange agent proceed. ``scope_denied`` is True when a ``read_returns`` scope denial
+    was seen on an eligible order -- the exchange is declined (fail closed, same as an unavailable
+    read) AND the caller emits ONE owner-visible scope-loss health event for it, per turn."""
 
     reply: AgentReply | None
-    degraded_allow: bool = False
+    scope_denied: bool = False
 
 
 async def _exchange_blocked_by_open_return(
@@ -234,12 +234,13 @@ async def _exchange_blocked_by_open_return(
     can never block or hand off an exchange on a newer, eligible one. If the eligible set is empty
     nothing is read.
 
-    Among the eligible orders: an OPEN return (or an UNAVAILABLE read -- throttle / transport /
-    unreadable-null order) DECLINES the exchange and hands off to a human (the LLM is never asked,
-    no exchange created); a missing-scope ``ACCESS_DENIED`` DEGRADES to allow (so the shipped flow
-    keeps working before ``read_returns`` is granted). The reads run concurrently with a small
-    bound. Ownership is already enforced upstream: only the sender's own ``orders`` are ever read,
-    so another customer's open return can never affect this sender.
+    Among the eligible orders ANY non-clear read DECLINES the exchange and hands off to a human (the
+    LLM is never asked, no exchange created): an OPEN return, an UNAVAILABLE read (throttle /
+    transport / unreadable-null order), or a ``read_returns`` SCOPE DENIAL -- all fail closed now.
+    A scope denial additionally sets ``scope_denied`` so the caller records one owner-visible
+    scope-loss health event for the turn. The reads run concurrently with a small bound. Ownership
+    is already enforced upstream: only the sender's own ``orders`` are ever read, so another
+    customer's open return can never affect this sender.
 
     The decline reply carries ``handoff_pre_ack`` so the specific reason is sent as the first
     message and the standard ``case_opened`` 48-hour ack follows (the same two-message handoff
@@ -257,19 +258,20 @@ async def _exchange_blocked_by_open_return(
             return await classify_open_return(reader, order.order.gid, log=False)
 
     statuses = await asyncio.gather(*(_status(o) for o in eligible))
+    scope_denied = "scope_denied" in statuses
 
-    if "open" in statuses or "unavailable" in statuses:
-        decisive = "open" if "open" in statuses else "unavailable"
+    if {"open", "unavailable", "scope_denied"} & set(statuses):
+        # An OPEN return wins the log classification; otherwise report the specific failure so the
+        # ops log distinguishes a scope loss from a transient unavailable read.
+        decisive = (
+            "open" if "open" in statuses else ("scope_denied" if scope_denied else "unavailable")
+        )
         logger.info("exchange declined (reverse rule): classification=%s; handing off", decisive)
         message = copy_for("exchange_blocked_open_return", language)
         return _ExchangeReturnDecision(
-            reply=AgentReply(text=message, handoff=True, handoff_pre_ack=message)
+            reply=AgentReply(text=message, handoff=True, handoff_pre_ack=message),
+            scope_denied=scope_denied,
         )
-    if "degraded" in statuses:
-        logger.warning(
-            "exchange: open-return reverse rule skipped (missing read_returns scope); proceeding"
-        )
-        return _ExchangeReturnDecision(reply=None, degraded_allow=True)
     return _ExchangeReturnDecision(reply=None)
 
 
@@ -1716,14 +1718,13 @@ async def _agent_reply(
         decision = await _exchange_blocked_by_open_return(
             c.shopify, orders, language, datetime.now(UTC)
         )
-        if decision.degraded_allow:
-            # Owner-visible, once per turn: the reverse rule was skipped for a missing read_returns
-            # scope (the per-order warning is suppressed in the helper to avoid duplicates). It is
-            # recorded under KIND_RETURN_CHECK_DEGRADED (NOT a TURN_KIND): a degraded return check
-            # is a traceable signal, never a turn failure, so it never drives the turn_degraded
-            # alert.
+        if decision.scope_denied:
+            # Owner-visible, once per turn: the returns read was denied for a missing read_returns
+            # scope, so the exchange was declined + handed off (fail closed). Record it under
+            # KIND_RETURN_SCOPE_DENIED (NOT a TURN_KIND): a scope-loss signal is traceable, never a
+            # turn failure, so it never drives the turn_degraded alert.
             await record_event(
-                c, KIND_RETURN_CHECK_DEGRADED, "exchange_return_check_degraded", severity="warning"
+                c, KIND_RETURN_SCOPE_DENIED, "exchange_return_scope_denied", severity="warning"
             )
         if decision.reply is not None:
             return decision.reply

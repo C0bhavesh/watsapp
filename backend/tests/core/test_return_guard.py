@@ -55,12 +55,14 @@ async def test_closed_return_is_clear() -> None:
     assert await classify_open_return(_FakeReturns(_open("CLOSED")), ORDER_GID) == "clear"
 
 
-async def test_missing_scope_access_denied_degrades() -> None:
+async def test_missing_scope_access_denied_is_scope_denied() -> None:
+    # A missing read_returns scope is a DISTINCT outcome (so callers can emit the scope-loss
+    # signal) but still fails closed -- it is never treated as "clear".
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
-    assert await classify_open_return(_FakeReturns(error=denied), ORDER_GID) == "degraded"
+    assert await classify_open_return(_FakeReturns(error=denied), ORDER_GID) == "scope_denied"
 
 
-async def test_throttle_is_unavailable_not_degraded() -> None:
+async def test_throttle_is_unavailable_not_scope_denied() -> None:
     assert (
         await classify_open_return(_FakeReturns(error=ShopifyThrottled("busy")), ORDER_GID)
         == "unavailable"

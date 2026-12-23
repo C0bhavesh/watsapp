@@ -74,15 +74,16 @@ async def test_turn_window_edge_is_inclusive_and_just_outside_excluded() -> None
     assert _by_key(await evaluate_rules(s2, NOW, GOLIVE))[RULE_TURN].firing is False
 
 
-async def test_return_check_degraded_events_alone_never_trip_turn_degraded() -> None:
-    # security M1: a degraded open-return check is recorded under KIND_RETURN_CHECK_DEGRADED, which
-    # is deliberately NOT in TURN_KINDS. A burst of them (even above the turn threshold) must never
-    # fire the turn_degraded owner alert -- they are traceable, not a turn failure.
-    from app.core.health import KIND_RETURN_CHECK_DEGRADED
+async def test_return_scope_denied_events_alone_never_trip_turn_degraded() -> None:
+    # security M1/M5: a read_returns scope-denied event is recorded under KIND_RETURN_SCOPE_DENIED,
+    # which is deliberately NOT in TURN_KINDS. A burst of them (even above the turn threshold) must
+    # never fire the turn_degraded owner alert -- they are a traceable scope-loss signal, not a
+    # turn failure.
+    from app.core.health import KIND_RETURN_SCOPE_DENIED
 
     s = InMemoryHealthStore()
     s.job_last_success = NOW
-    await _events(s, KIND_RETURN_CHECK_DEGRADED, 5, 1)
+    await _events(s, KIND_RETURN_SCOPE_DENIED, 5, 1)
     assert _by_key(await evaluate_rules(s, NOW, GOLIVE))[RULE_TURN].firing is False
 
 

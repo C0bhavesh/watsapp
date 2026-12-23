@@ -349,14 +349,15 @@ async def test_unavailable_return_read_refuses_no_mutation(
     assert detail is not None and "return_check_unavailable" in detail
 
 
-async def test_scope_denied_return_read_proceeds_with_edit_and_records_degraded_event(
+async def test_scope_denied_return_read_refuses_no_mutation_and_records_scope_event(
     master_key: str, sends, handovers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A missing-scope ACCESS_DENIED returns read degrades (same policy as the exchange surfaces):
-    # the size change proceeds as today until read_returns is granted. A single durable, owner-
-    # visible health event is recorded for the tap under the non-turn KIND_RETURN_CHECK_DEGRADED
-    # (findings 1 + 3) so it is traceable without polluting the turn_degraded alert.
-    from app.core.health import KIND_RETURN_CHECK_DEGRADED
+    # A missing-scope ACCESS_DENIED returns read now FAILS CLOSED (same as an unavailable read):
+    # the size change is refused, NO mutation happens, and a case is opened / handed off with the
+    # NEUTRAL copy (state unreadable -- it must not claim a return is open). A single durable,
+    # owner-visible scope-loss event is recorded under the non-turn KIND_RETURN_SCOPE_DENIED so it
+    # is traceable without polluting the turn_degraded alert.
+    from app.core.health import KIND_RETURN_SCOPE_DENIED
     from app.core.health_rules import TURN_KINDS
 
     events: list[tuple[str, str]] = []
@@ -371,15 +372,14 @@ async def test_scope_denied_return_read_proceeds_with_edit_and_records_degraded_
     )
     c = await _container_on(master_key, shopify)
     await dispatch_button(c, _button(CONFIRM))
-    assert shopify.edit_calls == [
-        dict(order=GID, old=OLD, new=NEW, quantity=1, total=Money("1099.00", "INR"))
-    ]
-    assert sends.last_text == copy_for("size_change_done", "en").format(
-        order="tavas1", product="Kurta", new="L"
-    )
-    assert handovers == []
-    assert events == [(KIND_RETURN_CHECK_DEGRADED, "size_change_return_check_degraded")]
-    assert KIND_RETURN_CHECK_DEGRADED not in TURN_KINDS
+    assert shopify.edit_calls == [] and shopify.add_tags_calls == []
+    assert sends.last_text == copy_for("size_change_blocked_unavailable", "en")
+    assert handovers == [OWNER]
+    action, result, detail = _rows(c)[-1]
+    assert (action, result) == ("size_change_requested", "error")
+    assert detail is not None and "return_check_unavailable" in detail
+    assert events == [(KIND_RETURN_SCOPE_DENIED, "size_change_return_scope_denied")]
+    assert KIND_RETURN_SCOPE_DENIED not in TURN_KINDS
 
 
 async def test_line_gone_refuses_as_already_changed(master_key: str, sends, handovers) -> None:

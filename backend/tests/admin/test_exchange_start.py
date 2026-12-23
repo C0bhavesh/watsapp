@@ -588,24 +588,23 @@ def test_exchange_dialog_flags_open_return(client: TestClient) -> None:
     assert r.json()["blocked_by_return"] is True
 
 
-def test_exchange_proceeds_when_return_check_denied_for_missing_scope(
-    client: TestClient, caplog
-) -> None:
-    """Reverse-rule DEGRADE: a missing-scope ACCESS_DENIED on the returns read must NOT break the
-    existing exchange flow -- the exchange proceeds, a degraded-allow audit line is written, and a
-    warning is logged. (Fail OPEN, scope-denied only.)"""
+def test_exchange_refused_when_return_check_scope_denied(client: TestClient, caplog) -> None:
+    """Reverse-rule FAIL CLOSED: a missing-scope ACCESS_DENIED on the returns read now REFUSES the
+    exchange (503), exactly like an unavailable read -- nothing is created -- but with a DISTINCT
+    return_scope_denied audit line so the owner can see the read_returns scope loss, and a warning
+    is logged."""
     login(client)
     tid = _thread_for(THREAD_PHONE)
     denied = ShopifyGraphQLError(["access denied"], ("ACCESS_DENIED",))
     _install(_order(), return_context_error=denied)
     with caplog.at_level("INFO"):
         r = client.post(DIALOG, json={"thread_id": tid, "item_index": 1, "size": "M"})
-    assert r.status_code == 200, r.text
-    assert r.json()["ok"] is True
-    assert len(_list_for_order()) == 1  # the exchange WAS created
+    assert r.status_code == 503, r.text
+    assert r.json()["ok"] is False
+    assert _list_for_order() == []  # NOTHING created
     audit = [rec.getMessage() for rec in caplog.records if "exchange_start" in rec.getMessage()]
-    assert any("return_check_degraded" in m for m in audit), audit
-    assert any("degraded (missing scope)" in rec.getMessage() for rec in caplog.records)
+    assert any("return_scope_denied" in m for m in audit), audit
+    assert any("read_returns scope denied" in rec.getMessage() for rec in caplog.records)
 
 
 def test_exchange_refused_when_return_check_throttled(client: TestClient, caplog) -> None:

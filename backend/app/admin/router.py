@@ -23,6 +23,7 @@ from app.admin.exchange_start import (
     ExchangeCancelled,
     ExchangeNotEligible,
     ExchangeReturnCheckUnavailable,
+    ExchangeReturnScopeDenied,
     ExchangeSizeUnavailable,
     ExchangeStartDuplicate,
     ExchangeStartInvalid,
@@ -1806,6 +1807,17 @@ async def create_exchange_start(
                 "This order has an open return. Resolve the return before starting an exchange."
             ),
         }
+    except ExchangeReturnScopeDenied:
+        # Reverse-rule read denied for a missing read_returns scope: FAIL CLOSED (refuse,
+        # retryable), with a DISTINCT audit outcome so the scope loss is visible in the admin log.
+        # The durable health event was recorded in start_exchange's classifier. Caught before the
+        # base ExchangeReturnCheckUnavailable handler (it is a subclass).
+        _audit("exchange_start", "return_scope_denied", resource=res, detail=ov)
+        response.status_code = 503
+        return {
+            "ok": False,
+            "error": "Could not check for an open return. Please try again in a moment.",
+        }
     except ExchangeReturnCheckUnavailable:
         # Reverse-rule check failed for a non-scope reason: FAIL CLOSED (refuse, retryable).
         _audit("exchange_start", "return_check_failed", resource=res, detail=ov)
@@ -1847,10 +1859,6 @@ async def create_exchange_start(
         f"override={'true' if outcome.override_used else 'false'} "
         f"item={outcome.item_title} variant={outcome.item_variant_title or ''}"
     )
-    # The open-return reverse-rule check was skipped for a missing scope -- record the degraded
-    # allow so it is traceable (the exchange proceeded without confirming there is no open return).
-    if outcome.return_check_degraded:
-        _audit("exchange_start", "return_check_degraded", resource=res, detail=ov)
     _audit("exchange_start", "success", resource=res, detail=detail)
     return {
         "ok": True,

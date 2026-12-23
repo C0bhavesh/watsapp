@@ -178,13 +178,13 @@ async def test_get_return_context_order_with_no_returns_is_empty(settings, maste
     assert ctx.has_open_return() is False
 
 
-async def test_get_return_context_partial_null_returns_with_access_denied_is_degraded(
+async def test_get_return_context_partial_null_returns_with_access_denied_is_scope_denied(
     settings, master_key
 ) -> None:
     """A PARTIAL response -- order present but the `returns` connection nulled by a field-level
     ACCESS_DENIED (missing read_returns) -- must NOT be read as an empty "no returns". It raises,
-    carrying the ACCESS_DENIED code, so the shared classifier treats it as degraded (missing scope)
-    rather than failing closed."""
+    carrying the ACCESS_DENIED code, so the shared classifier reports the DISTINCT scope_denied
+    outcome (which still fails closed), never "clear"."""
     from app.core.return_guard import classify_open_return, is_scope_denied
 
     def gql(request: httpx.Request) -> httpx.Response:
@@ -207,7 +207,7 @@ async def test_get_return_context_partial_null_returns_with_access_denied_is_deg
     with pytest.raises(ShopifyGraphQLError) as ei:
         await client.get_return_context("gid://shopify/Order/1")
     assert is_scope_denied(ei.value) is True
-    assert await classify_open_return(client, "gid://shopify/Order/1") == "degraded"
+    assert await classify_open_return(client, "gid://shopify/Order/1") == "scope_denied"
 
 
 async def test_get_return_context_partial_null_returns_without_codes_is_unavailable(

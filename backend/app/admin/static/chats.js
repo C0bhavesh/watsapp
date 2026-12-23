@@ -432,12 +432,23 @@ function renderOrderDetail(order) {
   const fulfillHeading = document.createElement("h4");
   fulfillHeading.textContent = "Fulfillment Details";
   container.appendChild(fulfillHeading);
+  // Amount shows the order total, plus the COD balance still due on delivery when the backend
+  // surfaced one (partial-COD: an advance paid online, the rest due at delivery). amount_due_on_
+  // delivery is null for prepaid, fully-unpaid COD and any missing/zero outstanding -> plain total.
+  let amountText = "-";
+  if (order.total_amount) {
+    const currency = order.total_currency || "";
+    amountText = order.total_amount + " " + currency;
+    if (order.amount_due_on_delivery) {
+      amountText += " (" + order.amount_due_on_delivery + " " + currency + " due on delivery)";
+    }
+  }
   const fields = [
     ["Payment status", order.financial_status || "-"],
     ["Fulfillment", order.fulfillment_status || "not dispatched"],
     ["Cancelled", order.cancelled_at ? "yes" : "no"],
     ["Payment", order.is_cod ? "COD" : "prepaid"],
-    ["Amount", order.total_amount ? order.total_amount + " " + (order.total_currency || "") : "-"],
+    ["Amount", amountText],
     ["Courier", order.tracking_company || "-"],
     ["Tracking #", order.tracking_number || "-"],
   ];
